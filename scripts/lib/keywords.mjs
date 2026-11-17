@@ -54,6 +54,8 @@ const KEYWORDS = [
     'Project wiki: use the wiki_add / wiki_query / wiki_lint / wiki_read tools (Make It Ship MCP server) — "wiki this" means capture the current finding as a page.'),
   K('analyze', /\b(deep[\s-]?analy[sz]e)\b|딥\s?분석|ディープ\s?アナライズ/i,
     'Deep analysis: invoke /make-it-ship:debug — reproduce, trace, test one hypothesis at a time, and record the root cause before any fix.'),
+  K('ui', null,
+    'Only if this asks to build or change screens: set "ui": true in the plan; in Standard the light design step (`mis design search` brief, `--stack` rules, 3D decision) comes before approval; screen tasks go to make-it-ship:designer.'),
 ];
 
 const SLOP_EXPLICIT = /\b(ai[\s-]?slop|anti[\s-]?slop|de[\s-]?slop)\b/i;
@@ -90,6 +92,22 @@ const mentionsRalph = (t) => /\bralph\b|랄프(?!로렌)|ラルフ(?!・?ロー�
 // (in the interview it means "stop asking"); "ship it" is a ship request.
 const VAGUE_EXEC = /^\s*(?:please\s+)?(?:(?:just|now|ok(?:ay)?|go)[\s,]+)?(?:build|make|implement|code|write|create)\s+(?:it|this|that|everything|the\s+thing|something)(?:\s+(?:now|please|already|for\s+me))?\s*[.!]*\s*$|^\s*(?:그냥|알아서|일단)\s*(?:다\s*)?(?:만들어|구현해|짜)\s?(?:줘|봐)[.!~]*\s*$/i;
 
+// UI words: English as whole words, AR/VR only in upper case (ARIA, array and "ar" stay out), Korean by substring
+// (particles attach: 화면을); \b also ends 3D/AR before Hangul (3D뷰어, AR로).
+const UI_WORD = /\b(?:screens?|pages?|ui|(?:re)?designs?|dashboards?|landing|layouts?|3d|games?)\b|화면|페이지|디자인|대시보드|랜딩|레이아웃|게임/i;
+const UI_XR = /\b(?:AR|VR)\b/;
+// sanitize drops UI/UX, UX/UI and AR/VR as paths. Outside a path (src/ui/ux.js, ui/ux.js, UI/UX가이드/x.md) the pair keeps
+// its words for the ui hint only: '+' instead of '/' is not whitespace, so code, quotes and URLs around it are still removed.
+const UI_PAIR = /(?<![\w./'-])(?:ui\/ux|ux\/ui|ar\/vr)(?![\w-]|\.\w|[가-힯]*\/)/gi;
+// sanitize keeps single quotes (apostrophes) and misses @/, ~/ and [ before a path: drop real single quotes (open after
+// start, space or "(", close before space, punctuation, a Korean particle or the end; "don't", "screen's" stay) and those paths.
+const UI_QUOTE = /(?<=^|[\s(])'[^'\n]*'(?=[\s.,;:!?)가-힯]|$)|‘[^‘’\n]*’/g; // ‘ outside the class: an unclosed ‘ never rescans the line
+const UI_PATH = /(?<=^|[\s"'([])[@~]?\/?(?:[\w.\-가-힯]+\/)+[\w.\-가-힯]*/gm;
+const uiWord = (raw) => {
+  const t = sanitize(raw.replace(UI_QUOTE, '').replace(UI_PAIR, (m) => m.replace('/', '+')).replace(UI_PATH, '')); // pairs before paths
+  return UI_WORD.test(t) || UI_XR.test(t);
+};
+
 const HELP_QUERY = /\b(what\s+is|what's|how\s+(do\s+i|to)\s+use|explain|describe|tell\s+me\s+about|why)\b|사용법|뭐야|뭐지|무엇|설명|왜/i;
 const DIRECTIVE = /\b(fix|implement|build|add|refactor)\b|해줘|하자|해 줘|부탁|돌려/i;
 
@@ -116,10 +134,11 @@ export function detectKeywords(prompt, { disabled = [] } = {}) {
     : k.name === 'loop' ? explicitLoop(raw) && !cancelOnly(raw)
     : k.name === 'loop-hint' ? mentionsRalph(text)
     : k.name === 'clarify' ? VAGUE_EXEC.test(text)
+    : k.name === 'ui' ? uiWord(raw)
     : k.re.test(text));
   hits = hits.filter((k) => !disabled.includes(k.name));
   if (hits.some((k) => k.name === 'cancel')) hits = hits.filter((k) => k.name === 'cancel');
-  if (hits.some((k) => k.name === 'loop')) hits = hits.filter((k) => k.name !== 'run' && k.name !== 'loop-hint');
+  if (hits.some((k) => k.name === 'loop')) hits = hits.filter((k) => k.name !== 'run' && k.name !== 'loop-hint' && k.name !== 'ui');
   return hits.map(({ name, context }) => ({ name, context }));
 }
 
@@ -130,6 +149,7 @@ const RULES = {
   cancel: '`cancelomc` or `stopomc` anywhere in the prompt, or a prompt made only of ralph words, filler and a closed list of off words ("turn off ralph", "ralph: stop", "랄프 꺼줘")',
   clarify: `an execution request with no goal or scope: /${VAGUE_EXEC.source}/`,
   simplify: `/${SLOP_EXPLICIT.source}/, or /${SLOP_ACTION.source}/ together with /${SLOP_SMELL.source}/`,
+  ui: `a UI word outside code, quotes, URLs and paths: /${UI_WORD.source}/ (any case) or /${UI_XR.source}/ (upper case only), with /${UI_PAIR.source}/ read as words, not a path; a hint the model judges`,
 };
 /** Every keyword in priority order with its trigger and the instruction it injects (read live by `mis help`). */
 export const keywordTable = () => KEYWORDS.map((k) => ({ name: k.name, trigger: RULES[k.name] ?? (k.re ? `/${k.re.source}/` : 'rule in detectKeywords'), action: k.context }));

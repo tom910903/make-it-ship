@@ -2,7 +2,27 @@
 
 Absorbs: gstack design-consultation, design-shotgun, design-html, design-review · OMC designer · Superpowers brainstorming visual companion.
 
-Full mode with a UI (plan `"ui": true`, Web, iOS or Android); in Standard only when the user asks. `mis approve plan` refuses a Full UI plan until a design choice is recorded with `mis note design`.
+Full mode with a UI (plan `"ui": true`: the work builds or changes web, desktop, iOS or Android screens): the whole phase; `mis approve plan` refuses a Full UI plan until a design choice is recorded with `mis note design`. Standard with a UI: the light design step below, which `mis approve plan` enforces too; the whole phase only when the user asks. Quick: no design step.
+
+## Light design step (Standard, plan `ui: true`)
+
+A brief, the platform's rules and the 3D decision, in minutes: no variants, board or companion.
+- **Brief**: `mis taste show`, then `mis design search "<what the product is, for whom, on which platform>"`. For each screen the plan builds or changes: what the user sees and does first, and its states (loading, empty, error); style, palette and type from `DESIGN.md` when the project has one, otherwise from the brief's rows.
+- **Stack rules**: `mis design search "<UI topic>" --stack <platform>` for each platform the plan targets (`mis design search stacks` lists them); keep the rules that apply.
+- **3D decision**: by the **3D** rules in step 1 (only when it earns its place). When 3D is chosen, add the "3D and motion" section to `DESIGN.md` as step 1 describes (library, budget, reduced motion, fallback).
+- **Record it after the final `mis plan set`**, one line each; a line with nothing after the colon counts as missing:
+
+```
+mis note design - <<'MIS'
+BRIEF: <the screens, what each shows first, their states; DESIGN.md or the brief rows used>
+STACK: <platform>: <the --stack rules taken>
+3D: none, <why> | <what>, <library>, in DESIGN.md "3D and motion"
+MIS
+```
+
+`mis approve plan` refuses a Standard UI plan until the latest design note for the current plan has these three lines. The note is bound to the plan: re-setting the identical plan keeps it, any other plan change needs it again. When the user asked for the whole phase in Standard, its note needs the three lines too.
+
+## Whole phase (Full with UI; Standard on request)
 
 0. `mis taste show` lists what this user approved and rejected before (fonts, palettes, layouts); let it steer the proposal and the variants, and say so.
    **References and current trends**: before proposing, look at what good products of this kind do now, on each platform the plan targets (web, desktop, iOS, Android).
@@ -24,7 +44,7 @@ Full mode with a UI (plan `"ui": true`, Web, iOS or Android); in Standard only w
    Then `mis design-board design` writes `design/board.html`: every variant side by side in a frame with a `Choose` button (`data-choice`). Open that page through the companion. For each round of feedback, write new variant files and run `mis design-board` again.
 3. Show them with the visual companion: `mis companion start design` serves `design/` on localhost (page index, live reload when you edit a file; elements with `data-choice="<id>"` are clickable). Give the user the **full** URL it prints (it carries the access key), say in one line what each variant is, and ask them to choose (or combine) in the terminal. Write each revision as a new file (`layout-v2.html`), never overwrite the one being judged. `mis companion status` lists the user's clicks — the terminal answer wins if they differ. `mis companion stop` when the choice is recorded. No browser available (remote/headless): list the file paths instead. Non-interactive: do not choose for the user; stop at the approval gate with the variants listed.
 4. Taste: `mis taste approve <variant> --tags <font,palette,layout words>` for the chosen variant and `mis taste reject <variant> --tags ...` for the others.
-   Record the choice **after the final `mis plan set`**: `mis note design - <<'MIS'` with the chosen variant, the reasons, and the final tokens. The note is bound to the current plan; any later plan change needs the note recorded again. Update `DESIGN.md` accordingly.
+   Record the choice **after the final `mis plan set`**: `mis note design - <<'MIS'` with the chosen variant, the reasons, and the final tokens (Standard: plus the `BRIEF:`, `STACK:` and `3D:` lines). The note is bound to the current plan; any later plan change needs the note recorded again. Update `DESIGN.md` accordingly.
 5. After implementation, the qa phase checks the built UI against `DESIGN.md` (hierarchy, spacing, color, states, responsiveness).
 6. **Finalize** (gstack design-html): implementation turns the chosen mockup into production HTML/CSS with the project's own components and tokens, with real content, every state (loading, empty, error) and 375 / 768 / 1440 px widths; dispatch `make-it-ship:designer` for it.
 7. **Outside a run** (the user only wants a design system, mockups or a diagram): the same steps without a run. Files go only to `design/` and `DESIGN.md`; no code changes.

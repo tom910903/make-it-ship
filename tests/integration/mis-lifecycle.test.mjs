@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeRepo, mis, ROOT, fakeHome } from '../helpers.mjs';
 import { loadTools } from '../../scripts/mcp/registry.mjs';
+import { browseDir } from '../../scripts/lib/browse/client.mjs';
 
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json ?? r.out; };
 const stateDir = (dir) => join(dir, '.git', 'make-it-ship');
@@ -164,6 +165,33 @@ test('uninstall: dry run lists what would go and changes nothing; --yes removes 
   const bad = mis(dir, ['uninstall', '--yes'], { env: { ...h.env, MIS_STATE_HOME: h.home } });
   assert.notEqual(bad.code, 0, 'refuses to delete a state home that is $HOME');
   assert.ok(existsSync(h.claude));
+});
+
+test('uninstall lists the check browsers too (<browse dir>-check*, <home>/browse-check*) and --yes stops them', () => {
+  const h = fakeHome();
+  const dir = makeRepo();
+  // stand-in daemon: answers like daemon.mjs and exits on /stop; started detached with its launcher gone, as mis browse does
+  const fake = join(h.home, 'browse', 'daemon.mjs');
+  mkdirSync(join(h.home, 'browse'));
+  writeFileSync(fake, `import { createServer } from 'node:http';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+const dir = process.argv[2];
+const server = createServer((req, res) => res.end('{"ok":true}', () => { if (req.url === '/stop') process.exit(0); }));
+server.listen(0, '127.0.0.1', () => { mkdirSync(dir, { recursive: true }); writeFileSync(dir + '/s.tmp', JSON.stringify({ pid: process.pid, port: server.address().port, token: 't' })); renameSync(dir + '/s.tmp', dir + '/state.json'); });
+setTimeout(() => process.exit(0), 120000);
+`);
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+  const dirs = [`${browseDir(dir, {})}-check-unit`, join(h.state, 'browse-check')];
+  const pids = dirs.map((d) => {
+    spawnSync(process.execPath, ['-e', `require('node:child_process').spawn(process.execPath, ${JSON.stringify([fake, d])}, { detached: true, stdio: 'ignore' }).unref()`]);
+    for (let i = 0; i < 300 && !existsSync(join(d, 'state.json')); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    return JSON.parse(readFileSync(join(d, 'state.json'), 'utf8')).pid;
+  });
+  const dry = ok(mis(dir, ['uninstall', '--dry-run'], { env: h.env }));
+  assert.deepEqual(dry.processes.filter((p) => p.kind === 'browse').map((p) => p.dir).sort(), [...dirs].sort());
+  assert.deepEqual(pids.filter(alive), pids, 'the dry run stops nothing');
+  ok(mis(dir, ['uninstall', '--yes'], { env: h.env }));
+  assert.deepEqual(pids.filter(alive), [], 'both stopped');
 });
 
 test('setup -> uninstall round trip restores a status line the user already had, whatever the checkout directory is called', () => {

@@ -29,7 +29,8 @@ const USAGE = `usage: mis browse <command> [args] [--remote]
               pdf [path] [--format letter|a4|legal] [--margins 0.5in] [--landscape] | diff <url1> <url2>
               media [--images|--videos|--audio] [sel] | inspect [sel] [--all] | ux-audit
               webgl [canvas sel] [--frames 10..600] [--reduced-motion]   (WebGL available, each canvas drawn/animating, fps)
-              a11y [sel] [--all]   (axe-core WCAG A/AA) | layout-check [--widths 1440,1024,820,768,390] [--stress]
+              a11y [sel] [--all] [--fail-on critical|serious|moderate|minor]   (axe-core WCAG A/AA; exit 1 at that level or worse, default serious)
+              layout-check [--widths 1440,1024,820,768,390] [--stress]   (exit 1 on overflow or cut-off text)
   style       style <sel> <prop> <value> | style --undo [N] | cleanup [--ads|--cookies|--sticky|--social|--all]
               prettyscreenshot [--scroll-to sel|text] [--cleanup] [--hide sel]... [--width px] [path]
   snapshot    snapshot [-i] [-c] [-C] [-d N] [-s sel] [-D] [-a] [-o path] | snapshot -H '{"@e1":"green"}' [-o path]
@@ -102,7 +103,11 @@ async function browse(args, cwd) {
     await ensureDaemon(dir, { localOnly });
     return status(dir);
   }
-  return send(dir, { cmd: sub, args: sub === 'chain' ? [readChain(a[0], cwd)] : a, cwd, remote });
+  const r = await send(dir, { cmd: sub, args: sub === 'chain' ? [readChain(a[0], cwd)] : a, cwd, remote });
+  // findings in the exit code (the daemon's ok), the JSON printed all the same; inside chain and tab-each they do not change it.
+  // No ok (a daemon started by an older mis) fails too.
+  if ((sub === 'a11y' || sub === 'layout-check') && r.ok !== true) process.exitCode = 1;
+  return r;
 }
 
 function take(args, names, isFlag = false) {

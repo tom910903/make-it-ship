@@ -369,6 +369,29 @@ test('references, 3D and motion cover web, desktop and mobile, each with its own
   for (const re of [/simctl/, /mis frames/, /Instruments/]) assert.match(read('skills/ios/SKILL.md'), re);
 });
 
+// P1, user decision 2026-11-16: Standard UI plans get a light design step that approval enforces; screen tasks go to the designer.
+test('light design step: the run skill, design-explore and plan describe it; screen tasks go to make-it-ship:designer with the worktree rules', () => {
+  const run = read('skills/run/SKILL.md');
+  assert.match(run, /^\| design-explore \| — \| [^|\n]*light design step[^|\n]*\|/m, 'phase table: Standard runs the light step');
+  assert.match(run, /^\| Standard with `ui` \| design-explore · light design step: [^|\n]*--stack[^|\n]*3D[^|\n]*`BRIEF:`[^|\n]*\|/m);
+  assert.match(run, /^0\. \*\*Setup\*\*[^\n]*`## UI` section listing screens[^\n]*light design step[^\n]*skips step 2b/m);
+  assert.match(run, /^2b\.[^\n]*light design step[^\n]*`ui: true`[^\n]*from the request/m);
+  const de = read('skills/run/phases/design-explore.md');
+  const light = de.slice(de.indexOf('## Light design step'), de.indexOf('## Whole phase'));
+  assert.ok(light.length > 300, 'design-explore has a light design step section before the whole phase');
+  for (const re of [/mis design search "[^"\n]*"`/, /--stack <platform>/, /\*\*3D\*\* rules in step 1/, /"3D and motion" section to `DESIGN\.md`/, /^BRIEF: /m, /^STACK: /m, /^3D: /m,
+    /after the final `mis plan set`/, /latest design note for the current plan/]) assert.match(light, re);
+  assert.match(de, /the chosen variant, the reasons, and the final tokens \(Standard: plus the `BRIEF:`, `STACK:` and `3D:` lines\)/, 'a Standard run that asked for the whole phase passes the gate');
+  const plan = read('skills/run/phases/plan.md');
+  for (const re of [/`ui: true` when the work builds or changes web, desktop, iOS or Android screens \(decided at the run skill's step 2b from the request\)/, /^## UI$/m, /an empty `## UI`/]) assert.match(plan, re);
+  const impl = read('skills/run/phases/implement.md');
+  for (const re of [/`make-it-ship:designer`, whatever the number of tasks \(Quick stays in this session\)/, /same two-stage review/, /the designer runs neither and does not commit/]) assert.match(impl, re);
+  assert.match(read('skills/run/phases/parallel.md'), /`make-it-ship:designer` for a task that builds or changes screens[^\n]*worktree path in its brief/);
+  const designer = read('agents/designer.md');
+  for (const re of [/With a worktree path in your brief, follow the implementer's rules/, /mis\(\) \{ node "<plugin>\/scripts\/mis\.mjs" "\$@"; \}/, /`mis task <id> start` first/,
+    /git commit -m "<task id>: <summary>"/, /`mis task <id> done` \(or `fail`/, /Without a worktree path, never run `mis task <id> start`, `done` or `fail` \(the session does, after the review\) and do not commit/]) assert.match(designer, re);
+});
+
 test('design knowledge, copy, accessibility and layout checks are wired into the flow, with their licenses noticed', () => {
   const de = read('skills/run/phases/design-explore.md');
   for (const re of [/mis design search/, /--stack/, /threejs/]) assert.match(de, re);

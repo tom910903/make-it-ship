@@ -23,7 +23,8 @@ const readJsonText = (t) => { try { return JSON.parse(t); } catch { return null;
 
 /**
  * @param probe optional overrides for the iOS toolchain probe (tests)
- * @returns {{profiles: {profile:string, surface:string, check:object|null, blocked?:string, needsScript?:string, how:string}[]}}
+ * @returns {{profiles: {profile:string, surface:string, check:object|null, blocked?:string, needsScript?:string, how:string, uiChecks?:object[]}[]}}
+ *   uiChecks (web): qa-a11y and qa-layout in the same shape, with their name
  */
 export function detectQa(root, probe) {
   const profiles = [];
@@ -36,14 +37,22 @@ export function detectQa(root, probe) {
   if (has('@playwright/test') || has('cypress') || webApp) {
     const argv = has('@playwright/test') ? ['npx', 'playwright', 'test'] : has('cypress') ? ['npx', 'cypress', 'run'] : null;
     const how = 'Write user-journey tests for the changed screens (load, main action, error and empty states, 375px width)';
-    if (argv) profiles.push({ profile: 'web', surface: 'browser UI', check: { name: 'qa-web', argv, timeoutSec: 900 }, how: `${how} in the project runner.` });
-    else if (findChrome()) {
+    const chrome = !probe?.surfacesOnly && findChrome(); // surfacesOnly reads only profile and surface: no lookup
+    // P1: the checks a ui: true plan requires (config.mjs UI_CHECKS) always drive the built-in browser, whatever the project's runner
+    const uiChecks = probe?.surfacesOnly ? undefined : [['qa-a11y', 'qa/a11y.mjs', '`a11y` without `--all` (axe\'s target-size rule runs only through the WCAG tags)'],
+      ['qa-layout', 'qa/layout.mjs', '`layout-check` without `--stress` (stress results never fail; judge them yourself)']].map(([name, script, cmd]) => {
+      const uiHow = `Write ${script}: start the app on a free port; list the changed screens, each with its URL and a selector only that screen has, and exit non-zero when the page list is empty; for each, run through spawnSync(process.execPath, [process.env.MIS_CLI, 'browse', ...]) after each \`goto <url>\`, \`wait <selector>\` (goto does not fail on a 404, a 500, a not-found page or a login redirect; with a selector only that screen has, a timeout exits 1), then ${cmd} (it exits 1 with its JSON when \`ok\` is false, where execFileSync would throw) and print the JSON; exit non-zero on a failure (\`ok\` false or any command exiting non-zero); always run \`browse stop\` (the check's own browser) and stop the app. Without Chrome, browse prints BLOCKED and exits 1, so a defined check FAILS: a check script cannot report BLOCKED.`;
+      return chrome ? { name, check: { name, argv: ['node', script], timeoutSec: 600 }, needsScript: script, how: uiHow }
+        : { name, check: null, blocked: `no Chrome/Chromium/Edge for the built-in browser, which ${name} needs whatever the project's test runner; ${name} stays BLOCKED until one is installed (install needs approval)`, how: uiHow };
+    });
+    if (argv) profiles.push({ profile: 'web', surface: 'browser UI', check: { name: 'qa-web', argv, timeoutSec: 900 }, how: `${how} in the project runner.`, uiChecks });
+    else if (chrome) {
       // M8: no project runner → the built-in browser (mis browse) drives a scenario script; nothing to install
       profiles.push({ profile: 'web', surface: 'browser UI', check: { name: 'qa-web', argv: ['node', 'qa/web-smoke.mjs'], timeoutSec: 900 }, needsScript: 'qa/web-smoke.mjs',
-        how: `${how} as qa/web-smoke.mjs: start the app on a free port, drive it with execFileSync(process.execPath, [process.env.MIS_CLI, 'browse', ...]) (goto, snapshot -i, click/fill @refs, text, console --errors, viewport 375x812), assert on the output, always stop the app and run \`browse stop\`; exit non-zero on any mismatch. \`mis check\` sets MIS_CLI.` });
+        how: `${how} as qa/web-smoke.mjs: start the app on a free port, drive it with execFileSync(process.execPath, [process.env.MIS_CLI, 'browse', ...]) (goto, snapshot -i, click/fill @refs, text, console --errors, viewport 375x812), assert on the output, always stop the app and run \`browse stop\`; exit non-zero on any mismatch. \`mis check\` sets MIS_CLI.`, uiChecks });
     } else profiles.push({ profile: 'web', surface: 'browser UI', check: null,
       blocked: 'no browser test runner (e.g. Playwright) in the project and no Chrome/Chromium/Edge for the built-in browser; qa-web stays BLOCKED until one is installed (install needs approval)',
-      how: `${how}.` });
+      how: `${how}.`, uiChecks });
   }
   if (pkg?.bin || /\[project\.scripts\]/.test(py)) {
     const node = !!pkg?.bin;

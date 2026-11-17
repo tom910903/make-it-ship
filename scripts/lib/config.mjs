@@ -4,6 +4,8 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const CONFIG_FILE = '.make-it-ship.json';
+/** A check name; browse/client.mjs puts MIS_CHECK into a path with it. */
+export const CHECK_NAME = /^[a-z0-9][a-z0-9_-]*$/i;
 const MODES = ['quick', 'standard', 'full'];
 const LEVELS = ['HIGH', 'MED', 'LOW'];
 const DEFAULT_MANIFESTS = ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
@@ -25,7 +27,7 @@ export function validateConfig(cfg) {
   if (cfg.version !== 1) errs.push('version must be 1');
   if (!isObj(cfg.checks) || !Object.keys(cfg.checks).length) errs.push('checks must define at least one check');
   else for (const [name, c] of Object.entries(cfg.checks)) {
-    if (!/^[a-z0-9][a-z0-9_-]*$/i.test(name)) errs.push(`checks.${name}: invalid name`);
+    if (!CHECK_NAME.test(name)) errs.push(`checks.${name}: invalid name`);
     if (!isObj(c)) { errs.push(`checks.${name} must be an object`); continue; }
     unknownKeys(c, ['argv', 'timeoutSec'], `checks.${name}.`, errs);
     if (!isStrArr(c.argv) || c.argv.length === 0) errs.push(`checks.${name}.argv must be a non-empty string array`);
@@ -101,15 +103,19 @@ export function normalizeConfig(cfg) {
   };
 }
 
+/** Accessibility and layout on the web (P1, user decision Q1): required for a ui: true plan in Standard and Full only, unless a list names them. */
+export const UI_CHECKS = ['qa-a11y', 'qa-layout'];
+
 /** Quick → required.quick; Standard → required.standard; Full → required.standard plus required.full; each plus every qa-* check
- *  (not Quick); a missing list → every defined check. Full never verifies less than Standard (review 2026-11-10, ISSUE-001). */
-export function requiredChecks(config, mode) {
-  const all = Object.keys(config.checks);
+ *  (not Quick; UI_CHECKS only when `ui`); a missing list → every defined check but UI_CHECKS. Full never verifies less than
+ *  Standard (review 2026-11-10, ISSUE-001). */
+export function requiredChecks(config, mode, ui = false) {
+  const all = Object.keys(config.checks).filter((n) => !UI_CHECKS.includes(n));
   if (mode === 'quick') return config.required.quick ?? all;
   let base = config.required.standard ?? all;
   if (mode === 'full') base = [...new Set([...base, ...(config.required.full ?? [])])];
   // Standard/Full: real-use QA checks (qa-*) are always required when defined.
-  return [...base, ...Object.keys(config.checks).filter((n) => n.startsWith('qa-') && !base.includes(n))];
+  return [...base, ...Object.keys(config.checks).filter((n) => n.startsWith('qa-') && !base.includes(n) && (ui || !UI_CHECKS.includes(n)))];
 }
 
 export function hashConfigText(text) {

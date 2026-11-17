@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
-import { loadConfig, requiredChecks, validateConfig, CONFIG_FILE } from './config.mjs';
+import { loadConfig, requiredChecks, validateConfig, CONFIG_FILE, UI_CHECKS } from './config.mjs';
 import { createRun, loadRun, saveState, withLock, transition, setCurrent, pidAlive, TERMINAL } from './state.mjs';
 import { evidenceStatus, PLAN_REVIEWS } from './verdict.mjs';
 import { treeHash, repoRoot } from './tree-hash.mjs';
@@ -17,6 +17,7 @@ import { writeFileSync, rmSync, readdirSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { renderStatus, renderReport } from './render.mjs';
 import { runTree } from './proc.mjs';
+import { browseDir, stopCheck } from './browse/client.mjs';
 import { REPORT_DIR } from './tree-hash.mjs';
 import { detectConfig, writeConfig, projectType } from './setup.mjs';
 import { shortcutDebt } from './debt.mjs';
@@ -135,6 +136,13 @@ function executionGates(s, cwd) {
     if (product.blocking > 0) fail(`product review has ${product.blocking} blocking issue(s); revise the plan`);
     if (s.plan.ui && !s.notes.some((n) => n.kind === 'design' && n.planHash === s.planHash)) fail('full mode UI project: record the chosen design for the current plan first (design-explore, then mis note design -)');
   }
+  // P1, user decision 2026-11-16: the light design step's lines are read here, not by mis note design (Full's note stays free-form).
+  if (s.mode === 'standard' && s.plan.ui) {
+    const note = s.notes.filter((n) => n.kind === 'design' && n.planHash === s.planHash).at(-1);
+    if (!note) fail('standard mode UI plan: do the light design step (design-explore) and record it for the current plan first: mis note design - with BRIEF:, STACK: and 3D: lines');
+    const missing = ['BRIEF', 'STACK', '3D'].filter((k) => !new RegExp(`^${k}:[ \\t]*\\S`, 'mi').test(note.text)).map((k) => `${k}:`);
+    if (missing.length) fail(`standard mode UI plan: the latest design note for the current plan is missing ${missing.join(', ')}; record the light design step again: mis note design -`);
+  }
   const open = openAmbiguities(s, cwd);
   if (open.length) fail(`unresolved ambiguity: ${open.map((q) => `${q.id} (${q.impact}) ${q.question}`).join('; ')}`);
 }
@@ -217,7 +225,7 @@ function plan([sub, file], cwd) {
     const { plan: pl, missing } = parsePlanDoc(readFileSync(p, 'utf8'));
     const errors = missing.length ? [] : validatePlan(pl);
     if (!missing.length && !errors.length) errors.push(...layoutErrors(cwd, pl));
-    const out = { ok: !missing.length && !errors.length, missing, errors, tasks: pl.tasks.length, howToRun: pl.howToRun };
+    const out = { ok: !missing.length && !errors.length, missing, errors, tasks: pl.tasks.length, howToRun: pl.howToRun, ui: pl.ui === true };
     if (!out.ok) { console.log(JSON.stringify(out, null, 2)); process.exitCode = 1; return undefined; }
     return out;
   }
@@ -455,7 +463,15 @@ async function check([name], cwd) {
   let output = '';
   if (!def) rec.reason = cfg.exists ? `check "${name}" is not defined in .make-it-ship.json` : 'no .make-it-ship.json (run `mis init`)';
   else {
-    const r = await runTree(def.argv, { cwd: root, timeoutMs: def.timeoutSec * 1000, env: { CI: '1', ...process.env, MIS_CLI: fileURLToPath(new URL('../mis.mjs', import.meta.url)) } });
+    const env = { CI: '1', ...process.env, MIS_CLI: fileURLToPath(new URL('../mis.mjs', import.meta.url)), MIS_CHECK: name };
+    // The script's `mis browse` runs the check's own daemon, detached: outside the process group a timeout kills. Stop one a
+    // killed check left before, and one the script left or a timeout cut off (even mid-start) after. A submodule or GIT_DIR
+    // (another common dir) and a script that runs `mis browse` outside the repo (the per-user dir, which worktrees share) get
+    // daemons this leaves alone: the idle timeout ends those.
+    const daemon = browseDir(root, env);
+    await stopCheck(daemon).catch(() => {});
+    const r = await runTree(def.argv, { cwd: root, timeoutMs: def.timeoutSec * 1000, env });
+    await stopCheck(daemon).catch(() => {});
     output = `${r.stdout ?? ''}${r.stderr ?? ''}`;
     if (r.error?.code === 'ENOENT') rec.reason = `command not found: ${def.argv[0]}`;
     else if (r.error?.code === 'ETIMEDOUT' || (r.signal && r.status === null)) rec.reason = `timed out after ${def.timeoutSec}s`;
@@ -487,10 +503,13 @@ export function verdictContext(run, cwd) {
   const tree = treeHash(root);
   const manifests = cfg.config?.dependencyManifests ?? [];
   const changed = manifests.length ? changedManifests(root, run.state.baseCommit, tree, manifests) : [];
-  const required = cfg.config ? requiredChecks(cfg.config, run.state.mode) : [];
+  const ui = run.state.plan?.ui === true;
+  const required = cfg.config ? requiredChecks(cfg.config, run.state.mode, ui) : [];
   const surfaces = detectQa(root, { surfacesOnly: true }).profiles.map(({ profile, surface }) => ({ profile, surface }));
   if (cfg.config && run.state.mode && run.state.mode !== 'quick') {
     for (const p of surfaces) if (!required.includes(`qa-${p.profile}`)) required.push(`qa-${p.profile}`);
+    // P1, user decision Q1: a ui plan on the web needs accessibility and layout checks, also before they are defined (MISSING)
+    if (ui && surfaces.some((p) => p.profile === 'web')) for (const n of UI_CHECKS) if (!required.includes(n)) required.push(n);
   }
   const s = run.state;
   const configChangedUnapproved = s.configHash !== cfg.configHash && !(s.approvals ?? []).some((a) => a.action === 'config' && a.configHash === cfg.configHash);
@@ -507,7 +526,8 @@ function verdictCmd(args, cwd) {
       : ctx.configErrors.length ? `.make-it-ship.json invalid: ${ctx.configErrors.join('; ')}` : null;
     if (cfgProblem) { v.reasons.push(cfgProblem); if (v.verdict === 'VERIFIED') v.verdict = 'PARTIAL'; }
     if (s.state === 'EXECUTING') transition(s, 'VERIFYING');
-    return { event: { type: 'verdict', verdict: v.verdict, treeHash: ctx.treeHash }, result: { ...v, treeHash: ctx.treeHash, changedManifests: ctx.changedManifests, state: s.state } };
+    const warnings = uiWarnings(s, () => changedFiles(repoRoot(cwd), s.baseCommit, ctx.treeHash));
+    return { event: { type: 'verdict', verdict: v.verdict, treeHash: ctx.treeHash }, result: { ...v, warnings, treeHash: ctx.treeHash, changedManifests: ctx.changedManifests, state: s.state } };
   });
 }
 
@@ -518,8 +538,21 @@ function status(args, cwd) {
 }
 
 function changedFiles(root, base, tree) {
-  const out = execFileSync('git', ['diff', '--name-status', base ?? '4b825dc642cb6eb9a060e54bf8d69288fbee4904', tree], { cwd: root, encoding: 'utf8' });
+  // quotePath off: git quotes non-ASCII paths ("app/\353…") by default; a large change outgrows the default 1 MiB buffer
+  const out = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-status', base ?? '4b825dc642cb6eb9a060e54bf8d69288fbee4904', tree], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   return out.split('\n').filter(Boolean).map((l) => { const [st, ...p] = l.split('\t'); return { status: st, path: p.join(' → ') }; });
+}
+
+const UI_FILE = /\.(html?|css|scss|sass|less|jsx|tsx|vue|svelte|astro|xaml)$/i;
+
+/** P1: UI files the change adds or edits under a plan without ui: true. For mis verdict and mis report only (a warning, never the
+ *  verdict): verdictContext serves the status line and hooks, which should not diff the tree for it. `changes` is called only then. */
+function uiWarnings(s, changes) {
+  if (s.plan?.ui) return [];
+  let files;
+  // a failed diff: a note instead of the list (no warning would read as "no UI files"), never a failed verdict
+  try { files = changes().filter((c) => c.status !== 'D').map((c) => c.path.split(' → ').pop()).filter((f) => UI_FILE.test(f)); } catch { return ['UI-file check skipped: git diff failed']; }
+  return files.length ? [`UI files changed but the plan does not set ui: true, which in Standard and Full adds the design gate and requires qa-a11y and qa-layout on a web surface or when they are defined (a warning: the verdict is unchanged): ${files.slice(0, 10).join(', ')}${files.length > 10 ? ` and ${files.length - 10} more` : ''}`] : [];
 }
 
 /** LAYOUT D2: human docs changed in the run whose translation is missing from the reported tree (report §6 only, not the verdict). */
@@ -546,7 +579,7 @@ function report(args, cwd) {
     const rel = `${REPORT_DIR}/${s.runId}/report.md`;
     mkdirSync(join(root, REPORT_DIR, s.runId), { recursive: true });
     const changes = changedFiles(root, s.baseCommit, ctx.treeHash);
-    writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root), generatedAt: new Date().toISOString() }));
+    writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root), generatedAt: new Date().toISOString() }));
     s.lastReport = { path: rel, verdict: v.verdict, treeHash: ctx.treeHash };
     return { event: { type: 'report', verdict: v.verdict, path: rel }, result: { path: rel, verdict: v.verdict, reasons: v.reasons, state: s.state } };
   });

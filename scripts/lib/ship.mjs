@@ -1,6 +1,7 @@
 // mis ship: PR draft, changelog draft, release checklist. Never pushes; push/PR stay behind the guard.
 import { execFileSync } from 'node:child_process';
 import { currentVersion, versionAt, prTitle } from './release.mjs';
+import { UI_CHECKS } from './config.mjs';
 
 const git = (root, ...a) => { try { return execFileSync('git', a, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 
@@ -29,9 +30,14 @@ export function renderShip({ root, state: s, verdict: v, ctx, changes, debt }) {
   L.push('## PR 초안', '', `**제목**: ${prTitle(s.plan?.goal ?? s.runId, releasedVersion(root, base))}`, '', '**본문**:', '', '### Summary', ...(tasks.map((t) => `- ${t.title} (${t.status})`)), '');
   L.push('### Changes', ...(changes.length ? changes.map((c) => `- ${c.status} \`${c.path}\``) : ['- (없음)']), '');
   L.push('### Verification (machine-checked by `mis check`)', ...(checks.length ? checks : ['- (필수 check 없음)']), `- Verdict: **${v.verdict}** (tree \`${ctx.treeHash.slice(0, 12)}\`)`, '');
-  const notVerified = [...v.reasons, ...(ctx.surfaces ?? []).filter((p) => !ctx.required.includes(`qa-${p.profile}`)
-    && !(s.evidence ?? []).some((e) => e.check === `qa-${p.profile}` && e.status === 'PASS' && e.treeHash === ctx.treeHash))
-    .map((p) => `${p.profile} 표면: 실사용 QA 미실행 (Quick 모드에서는 필수 아님)`), ...(debt.length ? [`shortcut 표식 ${debt.length}개 (보고서 10절)`] : [])];
+  // [surface, check, what]: each surface's QA check and, on the web, a ui plan's qa-a11y and qa-layout (P1), when not required (Quick)
+  const optional = (ctx.surfaces ?? []).flatMap((p) => [[p.profile, `qa-${p.profile}`, '실사용 QA'], ...(p.profile === 'web' && s.plan?.ui ? UI_CHECKS.map((n) => [p.profile, n, n]) : [])]);
+  // the verdict's reasons stop at a FAIL or BLOCKED: every other required check that has not passed is listed from its checks
+  const unpassed = Object.entries(v.checks ?? {}).filter(([n, st]) => st !== 'PASS' && !v.reasons.some((r) => r.startsWith(`required check ${n} `)))
+    .map(([n, st]) => `required check ${n}: ${st}`);
+  const notVerified = [...v.reasons, ...unpassed, ...optional.filter(([, n]) => !ctx.required.includes(n)
+    && !(s.evidence ?? []).some((e) => e.check === n && e.status === 'PASS' && e.treeHash === ctx.treeHash))
+    .map(([profile, , what]) => `${profile} 표면: ${what} 미실행${s.mode === 'quick' ? ' (Quick 모드에서는 필수 아님)' : ''}`), ...(debt.length ? [`shortcut 표식 ${debt.length}개 (보고서 10절)`] : [])];
   L.push('### Not verified / risks', ...(notVerified.length ? notVerified.map((r) => `- ${r}`) : ['- 없음']), '');
   if (commits) L.push('### Commits', '```', commits, '```', '');
   L.push('## CHANGELOG 항목 초안', '', `## [Unreleased] - ${new Date().toISOString().slice(0, 10)}`, `### ${isFix ? 'Fixed' : 'Added'}`, ...tasks.map((t) => `- ${t.title}`), '');

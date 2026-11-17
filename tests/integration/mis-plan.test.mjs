@@ -140,13 +140,81 @@ test('full mode: approval needs a product review of the current plan; UI plans a
   assert.equal(ok(mis(dir, ['approve', 'plan'])).state, 'EXECUTING');
 });
 
-test('standard mode does not require product review or design choice', () => {
+// P1, user decision 2026-11-16: a Standard UI plan no longer approves without the light design step's note (this case approved it before).
+const LIGHT_NOTE = 'BRIEF: settings screen; the greeting first, then the form; loading, empty and error states\nSTACK: html-tailwind: forms, accessibility\n3D: none, a form gains nothing from it\n';
+const standardUi = () => {
   const dir = setup({ ...PLAN, ui: true });
   ok(mis(dir, ['start', '--input', 'x']));
   ok(mis(dir, ['plan', 'set', 'plan.json']));
   ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
   ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  return dir;
+};
+
+test('standard mode does not require product review, but a UI plan needs the light design step note', () => {
+  const dir = standardUi();
+  no(mis(dir, ['approve', 'plan']), /light design step[\s\S]*mis note design/);
+  ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE }));
   assert.equal(ok(mis(dir, ['approve', 'plan'])).state, 'EXECUTING');
+});
+
+test('standard mode UI plan: approval reads BRIEF:, STACK: and 3D: from the latest design note of the current plan; mis note design does not', () => {
+  const dir = standardUi();
+  ok(mis(dir, ['note', 'design', '-'], { input: 'variant B' })); // free-form, as in Full: recorded, refused at the gate
+  no(mis(dir, ['approve', 'plan']), /is missing BRIEF:, STACK:, 3D:;/);
+  for (const k of ['BRIEF', 'STACK', '3D']) {
+    ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE.split('\n').filter((l) => !l.startsWith(`${k}:`)).join('\n') }));
+    no(mis(dir, ['approve', 'plan']), new RegExp(`is missing ${k}:;`));
+  }
+  ok(mis(dir, ['note', 'design', '-'], { input: 'BRIEF:\nSTACK: html-tailwind\n3D: none\n' })); // an empty line is missing, not the next line
+  no(mis(dir, ['approve', 'plan']), /is missing BRIEF:;/);
+  ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE }));
+  ok(mis(dir, ['note', 'design', '-'], { input: 'variant B' }));
+  no(mis(dir, ['approve', 'plan']), /is missing BRIEF:, STACK:, 3D:;/, 'the latest note counts');
+  ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE }));
+  assert.equal(ok(mis(dir, ['approve', 'plan'])).state, 'EXECUTING');
+});
+
+test('standard mode UI plan: the light step note is bound to the plan (the identical plan keeps it, a changed plan needs it again)', () => {
+  const dir = standardUi();
+  ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE }));
+  ok(mis(dir, ['plan', 'set', 'plan.json']));
+  write(dir, { 'plan3.json': { ...PLAN, ui: true, goal: 'Add greet with a settings screen' } });
+  ok(mis(dir, ['plan', 'set', 'plan3.json']));
+  ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  no(mis(dir, ['approve', 'plan']), /light design step/);
+  ok(mis(dir, ['plan', 'set', 'plan.json']));
+  assert.equal(ok(mis(dir, ['approve', 'plan'])).state, 'EXECUTING');
+});
+
+test('quick UI plans start without a design step, as before', () => {
+  const dir = setup({ ...PLAN, ui: true });
+  ok(mis(dir, ['start', '--input', 'x']));
+  ok(mis(dir, ['plan', 'set', 'plan.json']));
+  ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'tiny']));
+  assert.equal(ok(mis(dir, ['task', 'T1', 'start'])).state, 'EXECUTING');
+});
+
+const UI_DOC = (ui) => `# Plan: greet\n\n## Goal\nAdd greet().\n\n## UI\n${ui}\n\n## Tasks\n### T1: greet\n- greet("a") returns "hi a"\n\n## Acceptance criteria\n- covered by tests\n\n## Verification\n- \`npm test\`\n`;
+
+test('plan document: a ## UI section listing screens gives ui: true through mis plan check and mis start --plan; "none" gives no ui; an empty one is named', () => {
+  const dir = setup();
+  const doc = (n) => `docs/make-it-ship/plans/${n}.md`;
+  write(dir, { [doc('ui')]: UI_DOC('- Settings screen (web)'), [doc('none')]: UI_DOC('- none'), [doc('empty')]: UI_DOC('') });
+  assert.equal(ok(mis(dir, ['plan', 'check', doc('ui')])).ui, true);
+  assert.equal(ok(mis(dir, ['plan', 'check', doc('none')])).ui, false);
+  const empty = mis(dir, ['plan', 'check', doc('empty')]);
+  assert.equal(empty.code, 1);
+  assert.deepEqual(empty.json.missing, ['screens under ## UI (or "none")']);
+  no(mis(dir, ['start', '--plan', doc('empty')]), /plan document is missing: screens under ## UI/);
+  ok(mis(dir, ['start', '--plan', doc('none')]));
+  assert.equal(state(dir).plan.ui, undefined);
+  ok(mis(dir, ['cancel']));
+  ok(mis(dir, ['start', '--plan', doc('ui')]));
+  assert.equal(state(dir).plan.ui, true);
+  ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
+  ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  no(mis(dir, ['approve', 'plan']), /light design step/);
 });
 
 test('full mode: product review and design choice are bound to the current plan (a plan change needs both again)', () => {

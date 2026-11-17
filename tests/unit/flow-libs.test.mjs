@@ -81,6 +81,43 @@ test('plan document: required sections, tasks with acceptance, mapped to a valid
   assert.deepEqual(parsePlanDoc('nothing').missing, ['goal', 'tasks', 'acceptance', 'verification']);
 });
 
+test('plan document: a ## UI section listing screens gives ui: true, "none" gives no ui, an empty one is missing', () => {
+  const withUi = (ui) => PLAN_MD.replace('## Tasks', `## UI\n${ui}\n\n## Tasks`);
+  for (const screens of ['- Export button on the table screen (web)', 'The table screen gets an Export button', '*Settings* screen', '**Settings** screen (web)', '- none\n*Settings* screen']) {
+    const { plan, missing } = parsePlanDoc(withUi(screens));
+    assert.deepEqual(missing, [], screens);
+    assert.equal(plan.ui, true, screens);
+    assert.deepEqual(validatePlan(plan), []);
+  }
+  for (const none of ['none', '- none', '- None.', '- [ ] none', '- none\n\n---']) {
+    const { plan, missing } = parsePlanDoc(withUi(none));
+    assert.deepEqual(missing, [], none);
+    assert.equal('ui' in plan, false, none);
+  }
+  assert.equal('ui' in parsePlanDoc(PLAN_MD).plan, false, 'no ## UI section: no ui, as before');
+  for (const empty of ['', '<!-- the screens, or none -->', '- ', '---', '- - -']) assert.deepEqual(parsePlanDoc(withUi(empty)).missing, ['screens under ## UI (or "none")'], empty);
+  // "none" with more text is neither none nor a screen list: refused, never read as no ui (it would skip the design gate)
+  for (const odd of ['- none (CLI only)', '- none of the current screens; adds a Settings page']) assert.deepEqual(parsePlanDoc(withUi(odd)).missing, ['screens under ## UI (or "none")'], odd);
+});
+
+// Like every other section, ## UI has a Korean alias, and "없음" means none.
+const koPlan = (ui) => `# 계획: CSV 내보내기\n\n## 목표\n표를 CSV로 내보낸다.\n\n## 화면\n${ui}\n\n## 작업\n### T1: 내보내기 버튼\n- 누르면 table.csv를 내려받는다\n\n## 수용 기준\n- 스프레드시트에서 같은 행으로 열린다\n\n## 검증\n- \`npm test\`\n`;
+
+test('plan document in Korean: ## 화면 is the UI section, "없음" gives no ui, an empty one is missing', () => {
+  const listed = parsePlanDoc(koPlan('- 표 화면의 내보내기 버튼 (웹)'));
+  assert.deepEqual(listed.missing, []);
+  assert.equal(listed.plan.ui, true);
+  assert.deepEqual(validatePlan(listed.plan), []);
+  for (const none of ['없음', '- 없음', '- 없음.', '- None']) {
+    const { plan, missing } = parsePlanDoc(koPlan(none));
+    assert.deepEqual(missing, [], none);
+    assert.equal('ui' in plan, false, none);
+  }
+  assert.equal('ui' in parsePlanDoc(PLAN_MD.replace('## Tasks', '## UI\n- 없음\n\n## Tasks')).plan, false, '"없음" under ## UI too');
+  assert.deepEqual(parsePlanDoc(koPlan('')).missing, ['screens under ## UI (or "none")']);
+  assert.deepEqual(parsePlanDoc(koPlan('- 없음 (백엔드만)')).missing, ['screens under ## UI (or "none")']);
+});
+
 test('plan-tune: skip preferences drop MED/LOW items only; HIGH is always asked', () => {
   const items = [{ qid: 'test-runner', impact: 'LOW' }, { qid: 'auth-provider', impact: 'HIGH' }, { qid: 'naming', impact: 'MED' }, { impact: 'LOW' }];
   const { ask, skip } = filterQuestions(items, { 'test-runner': 'skip', 'auth-provider': 'skip', naming: 'ask' });

@@ -9,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 delete process.env.CLAUDE_CONFIG_DIR;
 // Same for the Android SDK: tests use a stub adb on PATH, never the real SDK.
 delete process.env.ANDROID_HOME; delete process.env.ANDROID_SDK_ROOT;
+// `mis check` sets MIS_CLI and MIS_CHECK for the suite it runs: inherited, every spawned mis would act as a check script and refuse what the guard asks about; tests set MIS_CLI where they need it.
+delete process.env.MIS_CLI; delete process.env.MIS_CHECK;
+// A shell's FORCE_COLOR makes a spawned fixture print its port as a colored number (console.log): the URL tests build from it breaks.
+delete process.env.FORCE_COLOR;
 // Hooks run in tests start the memory summarizer at Stop: it must never reach the real claude (cost). Tests that need it set a fake.
 process.env.MIS_MEMORY_CLAUDE = 'false';
 // The memory store is global (~/.make-it-ship/memory) and auto-imports ~/.claude-mem: tests get a temp home and no claude-mem DB.

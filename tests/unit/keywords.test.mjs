@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { detectKeywords, styleSwitch, learnedSkills } from '../../scripts/lib/keywords.mjs';
+import { detectKeywords, styleSwitch, learnedSkills, promptContext } from '../../scripts/lib/keywords.mjs';
 import { makeRepo, mis, write } from '../helpers.mjs';
 
 const names = (p, opts) => detectKeywords(p, opts).map((m) => m.name);
@@ -181,4 +181,57 @@ test('katakana/hiragana off spellings and full-width prefixes', () => {
 test('team and session skills are explicit-only (no always-on keyword for "team")', () => {
   for (const p of ['our team wants csv export', 'ask the team to review this', 'omc-teams', 'team 3 fix the build', 'psm review pr 12'])
     assert.deepEqual(names(p), [], p);
+});
+
+test('UI requests get a short hint (ui: true, the light design step, the designer); other prompts, reference content and questions do not', () => {
+  for (const p of ['build a login screen', 'redesign the dashboard layout', 'make an AR viewer', '로그인 화면 만들어줘', '대시보드 디자인 개선해줘', '3D 제품 뷰어 만들어줘',
+    '3D뷰어 만들어줘', 'AR로 미리보기 만들어줘'])
+    assert.ok(names(p).includes('ui'), `${p}: ${names(p)}`);
+  for (const p of ['build it', 'check the health of the API', 'what is a dashboard?', '그냥 만들어줘', 'ralphthon a todo app', 'fix `page.goto` timeouts',
+    'the log says "dashboard not found", fix the lookup', 'fix the import in src/pages/login.tsx', 'https://example.com/dashboard is down, fix it',
+    'ARIA roles', 'an array of ar values', 'app', '만들어'])
+    assert.ok(!names(p).includes('ui'), `${p}: ${names(p)}`);
+  // lowest priority: after run and loop-hint; the loop absorbs it like run
+  assert.deepEqual(names('use ralph to build the login screen'), ['loop-hint', 'ui']);
+  for (const p of ['ralph: build the login screen', '랄프: 로그인 화면 만들어줘']) assert.deepEqual(names(p), ['loop'], p);
+  const ui = detectKeywords('build a login screen').find((m) => m.name === 'ui');
+  assert.match(ui.context, /set "ui": true in the plan.*Standard.*light design step.*`mis design search`.*`--stack`.*3D.*before approval.*make-it-ship:designer/);
+  const line = promptContext([ui], null, []);
+  assert.ok(line.length <= 250, `${line.length}: ${line}`);
+  const p = 'build me a dashboard';
+  assert.deepEqual(names(p), ['run', 'ui']);
+  const injected = promptContext(detectKeywords(p), styleSwitch(p), []);
+  assert.ok(injected.length < 1200, `${injected.length}: ${injected}`);
+});
+
+test('UI/UX, UX/UI and AR/VR are UI words, not paths; inside code, quotes, a URL or a real path, or as lower-case ar/vr, they do not count', () => {
+  for (const p of ['UI/UX 개선해줘', 'improve the ui/ux of the app', 'build an AR/VR viewer', 'UX/UI 다시 잡아줘', '앱 UI/UX를 개선해줘'])
+    assert.ok(names(p).includes('ui'), `${p}: ${names(p)}`);
+  for (const p of ['`UI/UX` 고쳐줘', 'the label "UI/UX" has a typo, fix it', 'fix the import in src/ui/ux.js', 'ar/vr', 'fix ui/ux.js',
+    'UI/UX가이드/문서.md 고쳐줘', 'open https://example.com/?q=AR/VR'])
+    assert.ok(!names(p).includes('ui'), `${p}: ${names(p)}`);
+});
+
+test('ui: single-quoted text and @/, ~/ or [ paths are reference content; apostrophes are not quotes', () => {
+  for (const p of ["the error says 'page not found', fix the lookup", 'the error says ‘page not found’, fix the lookup', "label 'UI/UX' typo, fix it",
+    "'로그인 페이지'를 고쳐줘", 'fix the import of @/pages/index.vue', 'fix ~/app/dashboard/x.js', 'fix [src/pages/x.tsx]'])
+    assert.ok(!names(p).includes('ui'), `${p}: ${names(p)}`);
+  for (const p of ["don't break the login screen", "fix the screen's header", 'build a login screen', 'fix the ‘Save’ button on the login screen',
+    "fix the 'Save' button on the login screen", 'in @/lib/x.js the login screen breaks, fix it']) assert.deepEqual(names(p), ['ui'], p);
+});
+
+test('ui: an unclosed ‘ does not rescan the line, so a long paste stays far under the 5 s hook timeout', () => {
+  const p = `${'‘'.repeat(100_000)} fix the settings page`, t0 = performance.now();
+  assert.deepEqual(names(p), ['ui']);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 500, `${Math.round(ms)} ms`);
+});
+
+test('mis test-prompt shows the ui hint and mis help lists its rule', () => {
+  const dir = makeRepo(), env = { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) };
+  const r = mis(dir, ['test-prompt', '로그인 화면 만들어줘'], { env }).json;
+  assert.deepEqual(r.matches, ['ui']);
+  assert.match(r.context, /\[MAKE IT SHIP: ui\].*make-it-ship:designer/);
+  assert.deepEqual(mis(dir, ['test-prompt', 'an array of ar values'], { env }).json.matches, []);
+  assert.match(mis(dir, ['help', 'keywords'], { env }).out, /`ui` — .*화면.*\(\?:AR\|VR\)/);
 });

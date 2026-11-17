@@ -74,3 +74,21 @@ test('full: required.full adds to required.standard (Full never verifies less th
   assert.deepEqual(requiredChecks(onlyFull, 'full'), ['unit', 'e2e'], 'no standard list: Standard is every check, so Full is too');
   assert.deepEqual(requiredChecks(onlyFull, 'standard'), ['unit', 'e2e'], 'standard without a list: every check');
 });
+
+// P1, user decision Q1: qa-a11y and qa-layout are required in Standard and Full for a ui: true plan only; Quick never, unless a list names them.
+test('qa-a11y and qa-layout: required for a ui plan in Standard and Full; without ui, in Quick or with a list that skips them, not; a list that names them keeps them', () => {
+  const checks = { unit: { argv: ['x'] }, 'qa-web': { argv: ['w'] }, 'qa-a11y': { argv: ['a'] }, 'qa-layout': { argv: ['l'] } };
+  const noList = normalizeConfig({ version: 1, checks });
+  for (const ui of [false, true]) assert.deepEqual(requiredChecks(noList, 'quick', ui), ['unit', 'qa-web'], `quick, ui ${ui}: every check but these two`);
+  const std = normalizeConfig({ version: 1, checks, required: { standard: ['unit'] } });
+  for (const c of [noList, std]) for (const mode of ['standard', 'full']) {
+    assert.deepEqual(requiredChecks(c, mode), ['unit', 'qa-web'], `${mode} without ui`);
+    assert.deepEqual(requiredChecks(c, mode, true), ['unit', 'qa-web', 'qa-a11y', 'qa-layout'], `${mode} with ui`);
+  }
+  assert.deepEqual(requiredChecks(normalizeConfig({ version: 1, checks, required: { quick: ['unit', 'qa-a11y'] } }), 'quick'), ['unit', 'qa-a11y'], 'required.quick names one');
+  const named = normalizeConfig({ version: 1, checks, required: { standard: ['unit', 'qa-a11y', 'qa-layout'] } });
+  for (const mode of ['standard', 'full']) assert.deepEqual(requiredChecks(named, mode), ['unit', 'qa-a11y', 'qa-layout', 'qa-web'], `${mode}: required.standard names them`);
+  const full = normalizeConfig({ version: 1, checks, required: { standard: ['unit'], full: ['qa-a11y', 'qa-layout'] } });
+  assert.deepEqual(requiredChecks(full, 'full'), ['unit', 'qa-a11y', 'qa-layout', 'qa-web'], 'required.full names them');
+  assert.deepEqual(requiredChecks(full, 'standard'), ['unit', 'qa-web'], 'Standard does not read required.full');
+});

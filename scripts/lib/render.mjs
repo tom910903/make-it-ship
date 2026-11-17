@@ -51,9 +51,9 @@ export function renderStatus(s, ctx) {
 const list = (items, empty) => (items.length ? items.map((i) => `- ${i}`).join('\n') : empty);
 
 /**
- * @param data {state, ctx, verdict, changes: {status,path}[], generatedAt}
+ * @param data {state, ctx, verdict, changes: {status,path}[], warnings: string[] (listed in §6, not in the verdict), generatedAt}
  */
-export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, layout = [], debt = [], generatedAt }) {
+export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], generatedAt }) {
   const latest = latestEvidence(s);
   const tasks = s.plan?.tasks ?? [];
   const evRows = (s.evidence ?? []).map((e) => `| ${e.id} | ${e.check} | \`${(e.argv ?? []).join(' ')}\` | ${e.exitCode ?? '—'} | ${e.status}${e.reason ? ` (${e.reason})` : ''} | ${evidenceStatus(e, ctx)} | ${e.endedAt ?? ''} |`);
@@ -72,6 +72,7 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
     else if (e.status === 'BLOCKED') unverified.push(`필수 check \`${name}\`: 실행 불가 — ${e.reason}`);
   }
   for (const r of v.reasons) if (!r.startsWith('required check ')) unverified.push(r);
+  unverified.push(...warnings);
   for (const p of ctx.surfaces ?? []) {
     const e = latest.get(`qa-${p.profile}`);
     if (ctx.required.includes(`qa-${p.profile}`)) continue; // already listed above as a required check

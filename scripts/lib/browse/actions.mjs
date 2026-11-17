@@ -9,6 +9,8 @@ import { toUrl, lineDiff, toInches, BROWSE_ALWAYS_ASK, isLocalOrigin } from './u
 import { decodePng, frameStats } from '../png.mjs';
 
 const AXE = fileURLToPath(new URL('../../../vendor/axe-core/axe.min.js', import.meta.url));
+/** axe's impact levels, least severe first: `a11y --fail-on <level>` fails at that level or worse */
+const IMPACTS = ['minor', 'moderate', 'serious', 'critical'];
 
 export const EXTENSION_DIR = fileURLToPath(new URL('../../../extension', import.meta.url));
 const mb = (n) => Math.round(n / 1048576 * 10) / 10;
@@ -288,9 +290,14 @@ const JS = {
       const sticksOut = (e) => { const r = e.getBoundingClientRect(); return r.right > innerWidth + 1 && r.left < innerWidth; };
       const textSpills = (e) => ownText(e) && e.scrollWidth > e.clientWidth + 1 && !/hidden|clip|auto|scroll/.test(getComputedStyle(e).overflowX);
       const offscreen = overflowX ? all.filter((e) => (sticksOut(e) || textSpills(e)) && !scrolls(e)).filter((e, i, a) => !a.includes(e.parentElement)).slice(0, 10).map(desc) : [];
+      // cut on purpose, so not cut off: visually hidden text (a box of 1px or less, or clip/clip-path on an absolutely positioned or fixed
+      // element: the sr-only pattern of hidden labels and skip links) and line-clamped text; in the flow a clip-path is decoration (rounded corners)
+      const onPurpose = (e, s) => { const r = e.getBoundingClientRect(); return r.width <= 1 || r.height <= 1 || s.webkitLineClamp !== 'none'
+        || (/absolute|fixed/.test(s.position) && (s.clip !== 'auto' || s.clipPath !== 'none')); };
+      // each axis by its own overflow: a box that scrolls on one axis and hides the other (a breadcrumb, a code block) is not cut off
       const clipped = all.filter((e) => { if (!ownText(e)) return false; const s = getComputedStyle(e);
-        const hides = /hidden|clip/.test(s.overflowX + s.overflowY);
-        return hides && s.textOverflow !== 'ellipsis' && (e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1); }).slice(0, 10).map(desc);
+        const cut = (/hidden|clip/.test(s.overflowX) && e.scrollWidth > e.clientWidth + 1) || (/hidden|clip/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 1);
+        return cut && s.textOverflow !== 'ellipsis' && !onPurpose(e, s); }).slice(0, 10).map(desc);
       const inline = (e) => e.tagName === 'A' && [...e.parentElement.childNodes].some((n) => n !== e && n.nodeType === 3 && n.textContent.trim());
       const smallTargets = all.filter((e) => e.matches('a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=checkbox],[role=tab]') && !inline(e))
         .map((e) => [e, e.getBoundingClientRect()]).filter(([, r]) => r.width < 24 || r.height < 24).slice(0, 10).map(([e, r]) => desc(e) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
@@ -831,10 +838,17 @@ const HANDLERS = {
   },
   async 'ux-audit'(b, tab) { return b.evaluate(tab, JS.uxAudit); },
   // Accessibility with axe-core (vendor/axe-core, MPL-2.0, unmodified): loaded into the page for the run, then WCAG A/AA rules.
+  // ok: no violation at the --fail-on level or worse (default serious); the CLI exits 1 when it is false. The flag is read only here,
+  // so in chain and tab-each it stays a flag, never the selector; given twice or as --fail-on=<level> it is a usage error.
   async a11y(b, tab, args) {
-    const [o, [sel]] = flags(args, { '--all': true });
+    const [o, [sel]] = flags(args, { '--all': true, '--fail-on': 1 });
+    const level = o['--fail-on'] ?? 'serious';
+    if (!IMPACTS.includes(level) || args.filter((x) => x === '--fail-on').length > 1 || args.some((x) => x.startsWith('--fail-on='))) {
+      throw USAGE_ERR('a11y [sel] [--all] [--fail-on critical|serious|moderate|minor]');
+    }
     await b.evaluate(tab, `${readFileSync(AXE, 'utf8')}\n;true`);
-    return b.evaluate(tab, JS.axeRun(sel, !!o['--all']));
+    const r = await b.evaluate(tab, JS.axeRun(sel, !!o['--all']));
+    return { ok: !r.violations.some((v) => IMPACTS.indexOf(v.impact) >= IMPACTS.indexOf(level)), ...r };
   },
   // Layout at several widths (default the five a reviewer checks); --stress repeats each with long texts put in.
   async 'layout-check'(b, tab, args) {
@@ -851,8 +865,9 @@ const HANDLERS = {
         out.push({ width, ...r, ...(o['--stress'] ? { stress: await b.evaluate(tab, JS.layoutCheck(true)) } : {}) });
       }
     } finally { b.viewport = saved; await b.applyViewport(tab); }
-    const bad = (r) => (r.overflowX > 0 ? 1 : 0) + r.clipped.length + r.smallTargets.length + r.smallText.length;
-    return { ok: out.every((r) => !bad(r) && (!r.stress || !bad(r.stress))), widths: out };
+    // Q8: only overflow and cut-off text with the page's own content fail; small targets (axe's target-size rule in a11y judges
+    // WCAG 2.5.8, spacing included), small text and every --stress result are listed for review
+    return { ok: out.every((r) => !r.overflowX && !r.clipped.length), widths: out };
   },
   // 3D: whether this browser runs WebGL (the browser's own GPU report: no context is created in the page), and for each canvas
   // whether anything is drawn and whether it moves, judged from two screenshots of its box (the page is only scrolled to it);

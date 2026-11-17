@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeRepo, mis } from '../helpers.mjs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { makeRepo, mis, ROOT } from '../helpers.mjs';
 import { detectQa } from '../../scripts/lib/qa.mjs';
 import { findChrome } from '../../scripts/lib/browse/chrome.mjs';
 
@@ -93,4 +95,43 @@ test('iOS scheme discovery reads project or workspace listings (SwiftPM has no .
   assert.deepEqual(schemesFromList(null), []);
   const r = by(detectQa(makeRepo({ 'Package.swift': '// swift-tools-version:5.9\nlet p = Package(name: "Pkg", platforms: [.iOS(.v16)])\n' }), { xcodebuild: true, scheme: 'Pkg', simulator: 'iPhone 16' }));
   assert.deepEqual(r.ios.check.argv, ['xcodebuild', 'test', '-scheme', 'Pkg', '-destination', 'platform=iOS Simulator,name=iPhone 16']);
+});
+
+// P1: the web profile proposes the accessibility and layout checks of ui runs; they drive the built-in browser whatever the runner.
+test('qa detect: the web profile carries uiChecks qa-a11y and qa-layout (scripts on mis browse); without Chrome they are BLOCKED with no argv, also with Playwright', () => {
+  const bare = makeRepo({ 'package.json': { dependencies: { vite: '5' } }, 'index.html': '<html></html>' });
+  const pw = makeRepo({ 'package.json': { devDependencies: { '@playwright/test': '1' } } });
+  for (const dir of [bare, pw]) {
+    const r = ok(mis(dir, ['qa', 'detect'], { env: { MIS_BROWSER: process.execPath } })); // any file is a browser to detect
+    assert.deepEqual(r.profiles.map((p) => p.profile), ['web'], 'one profile per surface');
+    const [a11y, layout] = r.profiles[0].uiChecks;
+    assert.deepEqual(a11y.check, { name: 'qa-a11y', argv: ['node', 'qa/a11y.mjs'], timeoutSec: 600 });
+    assert.deepEqual(layout.check, { name: 'qa-layout', argv: ['node', 'qa/layout.mjs'], timeoutSec: 600 });
+    for (const u of [a11y, layout]) {
+      assert.equal(u.name, u.check.name);
+      assert.equal(u.needsScript, u.check.argv[1]);
+      for (const re of [/free port/, /goto/, /spawnSync/, /exit non-zero/, /`browse stop`/, /stop the app/, /without Chrome[^.]*a defined check FAILS/i]) assert.match(u.how, re, `${u.name}: ${re}`);
+    }
+    for (const u of [a11y, layout]) for (const re of [/after each `goto <url>`, `wait <selector>`[^.]*a selector only that screen has/, /a timeout exits 1/, /exit non-zero when the page list is empty/]) assert.match(u.how, re, `${u.name}: ${re}`);
+    assert.match(a11y.how, /`a11y` without `--all`/);
+    assert.match(layout.how, /`layout-check` without `--stress`/);
+    const none = ok(mis(dir, ['qa', 'detect'], { env: { MIS_BROWSER: '/nonexistent/chrome' } })).profiles[0].uiChecks;
+    assert.deepEqual(none.map((u) => u.name), ['qa-a11y', 'qa-layout']);
+    for (const u of none) {
+      assert.equal(u.check, null);
+      assert.ok(!('argv' in u) && !('needsScript' in u), JSON.stringify(u));
+      assert.match(u.blocked, /no Chrome/);
+    }
+  }
+});
+
+test('qa phase: qa-a11y and qa-layout are required for ui runs only, also in the step on adding checks; a check script cannot report BLOCKED', () => {
+  const qa = readFileSync(join(ROOT, 'skills/run/phases/qa.md'), 'utf8');
+  const intro = qa.split('\n').find((l) => l.startsWith('Real-use verification'));
+  const adding = qa.split('\n').find((l) => l.startsWith('4. '));
+  for (const t of [intro, adding]) assert.match(t, /`qa-a11y` and `qa-layout`[^.]*required for ui runs only/);
+  assert.match(intro, /`ui: true`/);
+  assert.match(intro, /^Real-use[^\n]*Every `qa-\*` check defined in `\.make-it-ship\.json` but `qa-a11y` and `qa-layout` is \*\*required\*\* in Standard\/Full/);
+  assert.match(intro, /`required\.standard` \(Standard and Full\) or `required\.full` \(Full; Standard does not read it\)/);
+  for (const re of [/uiChecks/, /cannot report BLOCKED/, /without Chrome[^.]*a defined check FAILS/i, /own browser/, /signs in itself/]) assert.match(adding, re);
 });

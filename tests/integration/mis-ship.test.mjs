@@ -85,3 +85,53 @@ test('config changed after the report: the reason points to a follow-up run, not
   const v = ok(mis(dir, ['verdict']));
   assert.ok(v.reasons.some((r) => /after the report.*follow-up run/.test(r)), v.reasons.join());
 });
+
+// P1, user decision Q1: a ui run's qa-a11y and qa-layout follow the verdict's required checks in ship's not-verified list.
+const UI_CFG = { version: 1, checks: { unit: { argv: ['node', '-e', '0'] }, 'qa-a11y': { argv: ['node', '-e', '0'] }, 'qa-layout': { argv: ['node', '-e', '0'] } } };
+function run(plan, mode, cfg = UI_CFG) {
+  const dir = makeRepo({ '.make-it-ship.json': cfg, 'index.html': '<!doctype html><title>x</title>\n' });
+  ok(mis(dir, ['start', '--input', 'x']));
+  ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }], ...plan }) }));
+  ok(mis(dir, ['mode', 'set', mode, '--reason', 'r']));
+  return dir;
+}
+const notVerified = (dir) => readFileSync(join(dir, ok(mis(dir, ['ship'])).path), 'utf8').split('### Not verified / risks')[1].split('\n\n')[0];
+
+test('ship: a Standard ui: true web run lists qa-a11y and qa-layout as not verified until they pass; without ui: true they are not mentioned; Quick lists them as not run', () => {
+  const std = run({ ui: true }, 'standard');
+  for (const n of ['qa-a11y', 'qa-layout']) assert.match(notVerified(std), new RegExp(`required check ${n} is not run`));
+  ok(mis(std, ['check', 'qa-a11y']));
+  assert.match(notVerified(std), /required check qa-layout is not run/);
+  assert.doesNotMatch(notVerified(std), /qa-a11y/, 'passed: no longer listed');
+  ok(mis(std, ['check', 'qa-layout']));
+  assert.doesNotMatch(notVerified(std), /qa-a11y|qa-layout/);
+  const plain = notVerified(run({}, 'standard'));
+  assert.match(plain, /qa-web/, 'the surface check is still listed');
+  assert.doesNotMatch(plain, /qa-a11y|qa-layout/, 'no ui: true');
+  const quick = notVerified(run({ ui: true }, 'quick'));
+  for (const n of ['qa-a11y', 'qa-layout']) assert.match(quick, new RegExp(`^- web 표면: ${n} 미실행 \\(Quick 모드에서는 필수 아님\\)$`, 'm'));
+  assert.match(quick, /^- web 표면: 실사용 QA 미실행 \(Quick 모드에서는 필수 아님\)$/m, 'the surface line is unchanged');
+  assert.doesNotMatch(quick, /required check qa-/);
+});
+
+// Spec review of T6: the verdict's reasons stop at a FAIL or BLOCKED, so ship read the other required checks from v.checks.
+test('ship: when a required check FAILS, every other required check that has not passed stays under not verified', () => {
+  const dir = run({ ui: true }, 'standard', { ...UI_CFG, checks: { ...UI_CFG.checks, unit: { argv: ['node', '-e', 'process.exit(require("fs").existsSync("bad") ? 1 : 0)'] }, 'qa-a11y': { argv: ['node', '-e', 'process.exit(1)'] } } });
+  assert.equal(ok(mis(dir, ['check', 'qa-a11y'])).status, 'FAIL');
+  let nv = notVerified(dir);
+  for (const n of ['qa-a11y', 'qa-layout']) assert.match(nv, new RegExp(`required check ${n}\\b`), nv);
+  write(dir, { bad: '1' });
+  assert.equal(ok(mis(dir, ['check', 'unit'])).status, 'FAIL');
+  nv = notVerified(dir);
+  for (const n of ['unit', 'qa-a11y', 'qa-layout']) assert.match(nv, new RegExp(`required check ${n}\\b`), nv);
+  assert.equal(nv.match(/required check unit\b/g).length, 1, 'a check in the reasons is not listed twice');
+});
+
+test('ship: "not required in Quick" is said only in Quick (not for a Standard run whose config is missing)', async () => {
+  const { renderShip } = await import('../../scripts/lib/ship.mjs');
+  const nv = (mode) => renderShip({ root: '/nonexistent', state: { runId: 'r', mode, plan: { goal: 'g', tasks: [], ui: true }, evidence: [] }, verdict: { verdict: 'PARTIAL', reasons: [] },
+    ctx: { required: [], surfaces: [{ profile: 'web', surface: 'browser UI' }], treeHash: 'abcdef123456' }, changes: [], debt: [] }).markdown.split('### Not verified / risks')[1].split('\n\n')[0];
+  assert.match(nv('quick'), /^- web 표면: qa-a11y 미실행 \(Quick 모드에서는 필수 아님\)$/m);
+  assert.match(nv('standard'), /^- web 표면: qa-a11y 미실행$/m);
+  assert.doesNotMatch(nv('standard'), /Quick/);
+});

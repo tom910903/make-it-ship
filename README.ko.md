@@ -83,7 +83,7 @@ claude plugin install make-it-ship@make-it-ship
 | `PARTIAL` | 실패는 없지만 증거가 모자람 | 오래되었거나 없는 check, 빠진 리뷰, 끝나지 않은 작업이나 병합하지 않은 task worktree, 답하지 않은 HIGH 질문, `mis note dep` 없는 의존성 변경, 승인 없는 설정 변경, 필수 check가 정의되지 않음 | 보고서의 이유를 하나씩 해결 |
 | `VERIFIED` | 필수 check 통과, 필요한 리뷰 있음, 모든 작업 완료 | — | 보고서의 실행 방법대로 확인 |
 
-Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모든 `qa-*` check가 필수입니다. 리뷰는 Quick이 quality, Standard·Full이 spec과 quality이며, 위험 플래그(인증, 결제, 개인정보, 마이그레이션, 보안)가 있으면 security가 추가됩니다. 기록한 뒤 코드나 설정이 바뀐 증거는 `STALE`이 됩니다. run 상태는 `.git/make-it-ship/`에 있어서 커밋되지 않습니다.
+Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모든 `qa-*` check가 필수입니다. 다만 `qa-a11y`와 `qa-layout`(접근성과 레이아웃)은 계획이 화면을 만들거나 바꿀 때(`ui: true`. `mis qa detect`가 웹 표면을 찾으면 정의하기 전에도) 또는 `required.standard`(Full은 `required.full`도)에 이름이 있을 때만 필수입니다. 리뷰는 Quick이 quality, Standard·Full이 spec과 quality이며, 위험 플래그(인증, 결제, 개인정보, 마이그레이션, 보안)가 있으면 security가 추가됩니다. 기록한 뒤 코드나 설정이 바뀐 증거는 `STALE`이 됩니다. run 상태는 `.git/make-it-ship/`에 있어서 커밋되지 않습니다.
 
 **guard.** run 중에는 계획 승인, `git push`, PR 생성, 패키지 설치, 설정 변경, 외부 MCP 쓰기 전에 묻습니다. 파괴적 명령(`git reset --hard`, `git clean -f`, `git checkout .`, force push, 저장소 밖 재귀 삭제, DB `DROP`/`TRUNCATE`, `kubectl delete`, `docker system prune`)과 다른 모델 서비스 호출은 run이 없어도 **언제나** 묻습니다. `main`/`master`로 force push하는 것과 run 상태를 직접 고치는 것은 항상 막습니다. guard는 부주의한 실수를 막는 장치이며, 모델이 일부러 명령을 숨기는 경우까지 막지는 못합니다.
 
@@ -107,7 +107,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 ```
 /make-it-ship:run docs/feature-request.md 구현해줘
 ```
-코드로 답할 수 없는 질문만 하나씩 묻고, 계획을 세운 뒤 critic 에이전트가 검토합니다. 목표, 작업, 완료 기준, 필수 check를 보고 **사용자가 승인**해야 구현을 시작합니다. 거절하면 그 자리에서 멈춥니다. 작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡고 spec 리뷰와 quality 리뷰를 거칩니다. 배포까지 원하면 "PR까지 준비해줘"를 덧붙이세요. 그래도 push와 PR 생성은 다시 묻습니다. 계획만 먼저 받으려면 `/make-it-ship:plan`을 씁니다.
+코드로 답할 수 없는 질문만 하나씩 묻고, 계획을 세운 뒤 critic 에이전트가 검토합니다. 목표, 작업, 완료 기준, 필수 check를 보고 **사용자가 승인**해야 구현을 시작합니다. 거절하면 그 자리에서 멈춥니다. 작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡고 spec 리뷰와 quality 리뷰를 거치며, 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡습니다. 배포까지 원하면 "PR까지 준비해줘"를 덧붙이세요. 그래도 push와 PR 생성은 다시 묻습니다. 계획만 먼저 받으려면 `/make-it-ship:plan`을 씁니다.
 
 **3. 아이디어만 있을 때**
 ```

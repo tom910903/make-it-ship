@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { claudeDir, globalConfig, homeDir, readHome, writeHome } from './home.mjs';
 import { applyChanges, diffText, isOurStatusLine, KNOWN_MCP, mcpRegistrations, planSetup, PLUGIN_ROOT, statusLineCommand } from './install.mjs';
 import { installKind, pluginVersion, updateCheck, upgradeCommands } from './update.mjs';
@@ -327,7 +327,12 @@ async function uninstall(args, cwd) {
   if (md && /<!-- MIS:START -->/.test(md)) changes.push({ file: mp, before: md, after: md.replace(/<!-- MIS:START -->[\s\S]*?<!-- MIS:END -->\n*/, '') });
   const sr = tryState(cwd);
   const { browseDir, stop } = await import('./browse/client.mjs');
-  for (const d of [...new Set([browseDir(cwd), join(homeDir(), 'browse')])]) {
+  // the session daemons (env {}: never a check's dir) and the check daemons beside them: <dir>-check, <dir>-check-<name>
+  const dirs = [browseDir(cwd, {}), join(homeDir(), 'browse')].flatMap((d) => {
+    let names = []; try { names = readdirSync(dirname(d)); } catch { /* nothing started there */ }
+    return [d, ...names.filter((n) => n === `${basename(d)}-check` || n.startsWith(`${basename(d)}-check-`)).map((n) => join(dirname(d), n))];
+  });
+  for (const d of [...new Set(dirs)]) {
     const st = readJson(join(d, 'state.json'));
     if (st?.pid && pidAlive(st.pid)) processes.push({ kind: 'browse', pid: st.pid, dir: d });
   }

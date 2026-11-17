@@ -5,31 +5,46 @@ import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from '
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeDir } from '../home.mjs';
+import { CHECK_NAME } from '../config.mjs';
 import { findChrome, chromeArgs, NO_CHROME, OWNER_MARK } from './chrome.mjs';
 
 const DAEMON = fileURLToPath(new URL('./daemon.mjs', import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** <git-common-dir>/make-it-ship/browse/<worktree hash>: one daemon per worktree; outside a repo, one per user. */
-export function browseDir(cwd) {
+/** <git-common-dir>/make-it-ship/browse/<worktree hash>: one daemon per worktree; outside a repo, one per user.
+ *  A check script (MIS_CLI, MIS_CHECK set by mis check) gets its own beside it, <dir>-check-<name>: never the session's
+ *  cookies, tabs or daemon. Pass env {} for the session's dir. */
+export function browseDir(cwd, env = process.env) {
+  let dir;
   try {
     const git = (a) => execFileSync('git', ['rev-parse', a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     const top = git('--show-toplevel'), common = resolve(cwd, git('--git-common-dir'));
-    return join(common, 'make-it-ship', 'browse', createHash('sha256').update(top).digest('hex').slice(0, 12));
+    dir = join(common, 'make-it-ship', 'browse', createHash('sha256').update(top).digest('hex').slice(0, 12));
   } catch {
-    return join(homeDir(), 'browse');
+    dir = join(homeDir(), 'browse');
   }
+  if (!env.MIS_CLI) return dir;
+  const name = env.MIS_CHECK;
+  // the check-name rule of .make-it-ship.json: the name becomes part of a path
+  if (name && !CHECK_NAME.test(name)) throw new Error(`MIS_CHECK ${JSON.stringify(name)} is not a check name (letters, digits, _ and -)`);
+  return `${dir}-check${name ? `-${name}` : ''}`;
 }
 
 const readState = (dir) => { try { return JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')); } catch { return null; } };
 const alive = (pid) => { if (!pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-// Only kill a recorded pid if it is still our process (pids get reused): daemon.mjs or a browser on a mis-browse profile.
-function ours(pid, marker) {
-  try { return execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).includes(marker); } catch { return false; }
+// Only kill a recorded pid if it is still this directory's process (pids get reused, and other worktrees and checks run
+// daemons of their own): every mark must be in its command line, followed by a space or the end.
+function ours(pid, ...marks) {
+  try {
+    const cmd = `${execFileSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()} `;
+    return marks.every((m) => cmd.includes(`${m} `));
+  } catch { return false; }
 }
-const kill = (pid, marker) => { if (alive(pid) && ours(pid, marker)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } };
-// CHROME_MARK: kill only browsers we started; PROFILE_MARK: delete only our temp profiles (never a connect --profile-dir)
+const kill = (pid, ...marks) => { if (alive(pid) && ours(pid, ...marks)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } };
+// a daemon runs `daemon.mjs <its dir>`; a browser carries CHROME_MARK (we started it) and the profile it runs on (chromeProfile:
+// the connect profile when connected). PROFILE_MARK: delete only our temp profiles (s.profile, never a connect --profile-dir)
 const DAEMON_MARK = 'browse/daemon.mjs', CHROME_MARK = OWNER_MARK, PROFILE_MARK = 'mis-browse-profile-';
+const daemonOf = (dir) => `${DAEMON_MARK} ${dir}`, chromeOf = (s) => [CHROME_MARK, `--user-data-dir=${s.chromeProfile ?? s.profile}`];
 
 async function request(s, path, body, timeoutMs) {
   const r = await fetch(`http://127.0.0.1:${s.port}${path}`, {
@@ -75,7 +90,7 @@ export async function ensureDaemon(dir, { localOnly = false } = {}) {
     const old = readState(dir);
     if (await live(old)) return old;
     if (old) { // crashed daemon leftovers: its orphaned browser and temp profile
-      kill(old.pid, DAEMON_MARK); kill(old.chromePid, CHROME_MARK);
+      kill(old.pid, daemonOf(dir)); kill(old.chromePid, ...chromeOf(old));
       for (let i = 0; i < 30 && alive(old.chromePid); i++) await sleep(100);
       if (old.profile?.includes(PROFILE_MARK)) rmSync(old.profile, { recursive: true, force: true });
       rmSync(join(dir, 'state.json'), { force: true });
@@ -104,14 +119,28 @@ export async function status(dir) {
 export async function stop(dir) {
   const s = readState(dir);
   if (!s) return { stopped: false, reason: 'not running' };
-  if (await live(s)) await request(s, '/stop', {}, 5000).catch(() => {});
-  for (let i = 0; i < 100 && alive(s.pid); i++) await sleep(100);
-  kill(s.pid, DAEMON_MARK);
-  for (let i = 0; i < 50 && alive(s.chromePid); i++) await sleep(100);
-  kill(s.chromePid, CHROME_MARK);
-  for (let i = 0; i < 30 && alive(s.chromePid); i++) await sleep(100);
+  // wait for only this directory's daemon (it answered, or its command line says so) and browser: a stale state's pids may be another's
+  const up = await live(s), daemon = up || ours(s.pid, daemonOf(dir)), chrome = ours(s.chromePid, ...chromeOf(s));
+  if (up) await request(s, '/stop', {}, 5000).catch(() => {});
+  for (let i = 0; i < 100 && daemon && alive(s.pid); i++) await sleep(100);
+  kill(s.pid, daemonOf(dir));
+  for (let i = 0; i < 50 && chrome && alive(s.chromePid); i++) await sleep(100);
+  kill(s.chromePid, ...chromeOf(s));
+  for (let i = 0; i < 30 && chrome && alive(s.chromePid); i++) await sleep(100);
   // the daemon removes the profile too; this covers a browser helper that wrote into it after that
   if (s.profile?.includes(PROFILE_MARK)) rmSync(s.profile, { recursive: true, force: true, maxRetries: 3 });
   rmSync(join(dir, 'state.json'), { force: true });
   return { stopped: true };
+}
+
+/** mis check, before and after its command: a start a killed client left in progress (start.lock, no state yet) is waited
+ *  for until the daemon writes its state or the lock passes the client's 90 s start bound (90 s at most, whatever the lock's
+ *  mtime says); then the daemon is stopped and the orphaned lock removed, only if no other client replaced it meanwhile. */
+export async function stopCheck(dir) {
+  const lock = join(dir, 'start.lock'), end = Date.now() + 90000, seen = () => statSync(lock, { throwIfNoEntry: false });
+  for (let l = seen(); l && Date.now() - l.mtimeMs < 90000 && Date.now() < end && !readState(dir); l = seen()) await sleep(200);
+  const before = seen();
+  await stop(dir);
+  const after = seen();
+  if (before && after?.ino === before.ino && after.mtimeMs === before.mtimeMs) rmSync(lock, { force: true });
 }

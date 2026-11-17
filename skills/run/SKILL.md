@@ -39,7 +39,7 @@ Pass JSON and review text on **stdin with a quoted heredoc** (`<<'MIS'`). Never 
 | interview | only if ambiguous | yes | yes |
 | product-review | — | — | yes (approval gate) |
 | design | — | if needed | yes |
-| design-explore | — | on request | UI projects (approval gate) |
+| design-explore | — | light design step if `ui` (approval gate); the whole phase on request | UI projects (approval gate) |
 | plan | change summary | yes | yes |
 | plan-critique | — | yes | yes |
 | approval | skipped if no risk flags | `mis approve plan` | `mis approve plan` |
@@ -68,8 +68,9 @@ Situational steps inside those phases (each phase file says exactly when):
 | Full (CEO always; design if `ui`; DX if developer-facing; eng) | product-review · lenses, autoplan when asked or non-interactive | gstack plan-*-review, autoplan |
 | design with alternatives | design · `mis diagram`, decision log | gstack diagram, decision-log |
 | numbers, flows or a talk to show | design / ship · `mis chart`, mermaid blocks in docs, `mis doc`, `mis slides` | gstack make-pdf |
+| Standard with `ui` | design-explore · light design step: brief, `--stack` rules, 3D decision (`DESIGN.md` "3D and motion" when chosen), a note with `BRIEF:`, `STACK:` and `3D:` lines (approval gate) | gstack design-consultation |
 | UI design | design-explore · taste, preview page, `mis design-board`, finalize | gstack design-consultation, design-shotgun, design-html, taste-update |
-| Standard/Full with 3+ tasks | implement · subagent per task + two-stage review | Superpowers subagent-driven-development |
+| Standard/Full with 3+ tasks, or a task that builds or changes screens | implement · subagent per task (`make-it-ship:designer` for screens) + two-stage review | Superpowers subagent-driven-development |
 | several plausible causes | debug · parallel tracers, trace file | OMC trace |
 | asked | simplify · `mis debt`, review-only slop pass | Ponytail ponytail-debt · OMC ai-slop-cleaner |
 | Full | verify · `mis health` trend | gstack health |
@@ -91,10 +92,10 @@ Pick the mode from size **and** risk: Quick = small, low-risk change (a bug fix 
 
 Read each phase file **when you reach it** (not all up front):
 
-0. **Setup**: `mis doctor`. If `.make-it-ship.json` is missing, run `mis init`, show the proposed checks to the user, and after they confirm run `mis init --write`. Only if the user's request explicitly says to proceed without questions does that count as their confirmation: then write the detected proposal and state it in your final message. Otherwise ask and wait; a non-interactive session simply stops there. The `mis init` output contains an optional HUD `statusLine` only when settings.json does not already run a Make It Ship status line; if present, offer it once, and only with the user's OK add it to `~/.claude/settings.json` (skip in non-interactive runs). Then `mis start --input <file or the request text>`; if the input is a plan document (`docs/make-it-ship/plans/<slug>.md`, it passes `mis plan check`), use `mis start --plan <file>` instead, which loads its tasks, and continue at the plan phase's mode step. If a run is already active, show `mis status` and ask whether to continue it (`/make-it-ship:resume`) or `mis cancel`.
+0. **Setup**: `mis doctor`. If `.make-it-ship.json` is missing, run `mis init`, show the proposed checks to the user, and after they confirm run `mis init --write`. Only if the user's request explicitly says to proceed without questions does that count as their confirmation: then write the detected proposal and state it in your final message. Otherwise ask and wait; a non-interactive session simply stops there. The `mis init` output contains an optional HUD `statusLine` only when settings.json does not already run a Make It Ship status line; if present, offer it once, and only with the user's OK add it to `~/.claude/settings.json` (skip in non-interactive runs). Then `mis start --input <file or the request text>`; if the input is a plan document (`docs/make-it-ship/plans/<slug>.md`, it passes `mis plan check`), use `mis start --plan <file>` instead, which loads its tasks, and continue at the plan phase's mode step; a plan document with a `## UI` section listing screens (its plan gets `ui: true`) gets design-explore's light design step (Standard) or the whole phase (Full) before approval, because this path skips step 2b. If a run is already active, show `mis status` and ask whether to continue it (`/make-it-ship:resume`) or `mis cancel`.
 1. **discover** — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/discover.md`
 2. **interview** — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/interview.md`
-2b. **product-review** (Full) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/product-review.md`; **design** (Full, or Standard when needed) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/design.md`; **design-explore** (Full with UI) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/design-explore.md`
+2b. **product-review** (Full) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/product-review.md`; **design** (Full, or Standard when needed) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/design.md`; **design-explore** (Full with UI; its light design step in Standard with UI) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/design-explore.md`. UI means the plan will have `ui: true`: the work builds or changes web, desktop, iOS or Android screens; decide it here from the request.
 3. **plan** — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/plan.md` (includes `mis plan set` and `mis mode set`)
 4. **plan-critique** (Standard/Full) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/plan-critique.md`
 5. **approval**: show the plan (goal, tasks with acceptance criteria, mode and reason, required checks) and run `mis approve plan` **as its own Bash command** — never chained with other commands (a refused chain also drops the other commands, e.g. a review you meant to record). The guard shows the user a confirmation; their confirmation is the approval. `mis` refuses if a HIGH ambiguity is open or the critic review is missing/blocking. Quick without risk flags skips this step.

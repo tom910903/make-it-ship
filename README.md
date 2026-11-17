@@ -83,7 +83,7 @@ The report's ten sections cover the goal, task status, changed files, real check
 | `PARTIAL` | nothing failed, but evidence is missing | stale or missing checks, a missing review, unfinished tasks or unmerged task worktrees, an unanswered HIGH question, a dependency change without `mis note dep`, an unapproved config change, no required checks defined | work through the reasons in the report |
 | `VERIFIED` | required checks pass, required reviews exist, every task is done | — | run it as the report describes |
 
-Quick mode requires `required.quick`; Standard and Full require `required.standard` plus every `qa-*` check. Reviews: quality (Quick), spec and quality (Standard, Full), plus security when risk flags (auth, payment, PII, migration, security) are set. Evidence recorded before the code or config changed becomes `STALE`. Run state lives in `.git/make-it-ship/`, so it is never committed.
+Quick mode requires `required.quick`; Standard and Full require `required.standard` plus every `qa-*` check, except that `qa-a11y` and `qa-layout` (accessibility and layout) are required only for a plan that builds or changes screens (`ui: true`; when `mis qa detect` finds a web surface, even before they are defined) or when `required.standard` (in Full also `required.full`) names them. Reviews: quality (Quick), spec and quality (Standard, Full), plus security when risk flags (auth, payment, PII, migration, security) are set. Evidence recorded before the code or config changed becomes `STALE`. Run state lives in `.git/make-it-ship/`, so it is never committed.
 
 **The guard.** While a run is active it asks before plan approval, `git push`, PR creation, package installs, config changes and external MCP writes. Destructive commands (`git reset --hard`, `git clean -f`, `git checkout .`, force push, recursive delete outside the repo, database `DROP`/`TRUNCATE`, `kubectl delete`, `docker system prune`) and calls to other model services are asked about **at any time**, run or not. Force-pushing to `main`/`master` and editing run state by hand are always denied. It protects against careless mistakes, not against a model deliberately obfuscating commands.
 
@@ -107,7 +107,7 @@ It finds the code involved and picks **Quick** mode for a small low-risk fix (no
 ```
 /make-it-ship:run Implement docs/feature-request.md
 ```
-It asks only the questions the code cannot answer, one at a time, then writes a plan that the critic agent reviews. **You approve** the goal, tasks, acceptance criteria and required checks; nothing is built before that, and declining stops the run. Each task is test-first; with 3+ tasks each gets a fresh subagent, a spec review and a quality review. Add "and prepare a PR" to ship; push and PR creation still ask. `/make-it-ship:plan` plans now and builds later.
+It asks only the questions the code cannot answer, one at a time, then writes a plan that the critic agent reviews. **You approve** the goal, tasks, acceptance criteria and required checks; nothing is built before that, and declining stops the run. Each task is test-first; with 3+ tasks each gets a fresh subagent, a spec review and a quality review, and a task that builds or changes screens goes to the `designer` agent whatever the number of tasks. Add "and prepare a PR" to ship; push and PR creation still ask. `/make-it-ship:plan` plans now and builds later.
 
 **3. You only have an idea**
 ```

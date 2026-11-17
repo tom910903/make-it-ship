@@ -360,6 +360,29 @@ test('an upload without --remote asks unless this workspace runs the local-only 
   rmSync(repo, { recursive: true, force: true });
 });
 
+test('in a check script (MIS_CLI) the local-only lookup reads that check\'s own browser, never the session\'s', async () => {
+  const { makeRepo } = await import('../helpers.mjs');
+  const { browseDir } = await import('../../scripts/lib/browse/client.mjs');
+  const { mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const repo = makeRepo(), sd = browseDir(repo, {}), cd = `${sd}-check-qa-web`;
+  const at = () => classify({ tool_name: 'Bash', tool_input: { command: "node /p/scripts/mis.mjs browse upload '#f' a.txt" }, cwd: repo }, { ...ctx, activeRun: false }).decision;
+  const localOnly = (d) => { mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'state.json'), JSON.stringify({ pid: process.pid, port: 1, localOnly: true })); };
+  const saved = { MIS_CLI: process.env.MIS_CLI, MIS_CHECK: process.env.MIS_CHECK };
+  try {
+    localOnly(sd);
+    Object.assign(process.env, { MIS_CLI: '/p/scripts/mis.mjs', MIS_CHECK: 'qa-web' });
+    assert.equal(at(), 'ask', 'the session browser is local-only, the check\'s own is not running');
+    localOnly(cd);
+    assert.equal(at(), 'allow', 'the check\'s own browser is local-only');
+    process.env.MIS_CHECK = 'qa-web/.'; // not a check name, though it would resolve to the same directory
+    assert.equal(at(), 'ask', 'a MIS_CHECK that is not a check name reads no state (asks)');
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test('debug scope asks (not denies) for edits outside it, with or without a run; files and dirs both count', () => {
   const sc = { ...ctx, activeRun: false, debugScope: [`${REPO}/src/parser`, `${REPO}/lib/x.js`] };
   const w = (p) => classify({ tool_name: 'Edit', tool_input: { file_path: p }, cwd: REPO }, sc);

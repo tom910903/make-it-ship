@@ -26,7 +26,8 @@ const log = (m) => process.stderr.write(`[${new Date().toISOString()}] ${m}\n`);
 let server, idleTimer, queue = Promise.resolve(), stopping = false;
 
 function writeState() {
-  const s = { pid: process.pid, port: server.address().port, token, chromePid: browser.proc?.pid ?? null, browser: exe, profile: browser.profile, localOnly: !!sink, startedAt: started };
+  const s = { pid: process.pid, port: server.address().port, token, chromePid: browser.proc?.pid ?? null, browser: exe, profile: browser.profile,
+    chromeProfile: browser.connected?.profile ?? browser.profile, localOnly: !!sink, startedAt: started }; // chromeProfile: what Chrome runs on, for client.mjs's kill check
   const tmp = `${stateFile}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(s, null, 2), { mode: 0o600 });
   renameSync(tmp, stateFile);

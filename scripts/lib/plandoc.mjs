@@ -3,6 +3,7 @@
 //
 // ## Goal            one paragraph                       (required)
 // ## Constraints / ## Non-goals / ## Risk flags          bullet lists (optional)
+// ## UI (## 화면)    the screens the work builds or changes (ui: true), or "none"/"없음" (optional; an empty one is missing)
 // ## Tasks           ### T1: title, then bullets = acceptance criteria;
 //                    optional `Files: a, b` and `Depends on: T1` lines   (required, each task needs a bullet)
 // ## Acceptance criteria   bullets                       (required)
@@ -11,7 +12,7 @@
 const SECTIONS = {
   goal: /^(goal|목표)$/i, constraints: /^(constraints|제약)$/i, nonGoals: /^(non-?goals|out of scope|범위 밖)$/i,
   tasks: /^(tasks|작업)$/i, acceptance: /^(acceptance( criteria)?|수용 기준)$/i, verification: /^(verification( commands)?|how to verify|검증)$/i,
-  riskFlags: /^(risk flags|위험 신호)$/i,
+  riskFlags: /^(risk flags|위험 신호)$/i, ui: /^(ui|화면)$/i,
 };
 export const REQUIRED_SECTIONS = ['goal', 'tasks', 'acceptance', 'verification'];
 
@@ -40,6 +41,10 @@ export function parsePlanDoc(md) {
   }
   const missing = REQUIRED_SECTIONS.filter((k) => !(k === 'goal' ? (body.goal ?? []).join(' ').trim() : k === 'tasks' ? tasks.length : bullets(body[k] ?? []).length));
   for (const x of tasks) if (!x.acceptance.length) missing.push(`acceptance criteria of task ${x.id}`);
+  const ui = body.ui?.map((l) => (/^[\s*_-]*$/.test(l) ? '' : (bullets([l])[0] ?? l.trim()))).filter(Boolean); // only separator lines (`---`) drop; a non-bullet line stays text
+  const none = ui?.length === 1 && /^(none|없음)\.?$/i.test(ui[0]);
+  // "none" with more text (`- none (CLI only)`) is refused, never read as no ui: that would skip the design gate
+  if (ui && (!ui.length || (ui.length === 1 && !none && /^(none|없음)(?![a-z])/i.test(ui[0])))) missing.push('screens under ## UI (or "none")');
   const plan = {
     goal: (body.goal ?? []).map((l) => l.trim()).filter(Boolean).join(' '),
     ...(bullets(body.constraints ?? []).length ? { constraints: bullets(body.constraints) } : {}),
@@ -48,6 +53,7 @@ export function parsePlanDoc(md) {
     tasks,
     howToRun: bullets(body.verification ?? []).map((c) => c.replace(/^`(.+)`$/, '$1')),
     ...(bullets(body.riskFlags ?? []).length ? { riskFlags: bullets(body.riskFlags).map((x) => x.toLowerCase()) } : {}),
+    ...(ui?.length && !none ? { ui: true } : {}),
   };
   return { plan, missing };
 }
