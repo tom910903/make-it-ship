@@ -1,6 +1,7 @@
 // HUD items (statusline.mjs): the parts after `MIS ▸ <run or idle>`. Each part shows only when it has a value; `br` starts
-// a new status line row. What shows is a preset plus the user's changes to it (statusLine.preset/add/remove in
-// ~/.make-it-ship/config.json), or a fixed list (preset `custom` with statusLine.items); mis hud and /make-it-ship:hud set them.
+// a new status line row and `run` places the `MIS ▸` segment (both only in a custom list). What shows is a preset plus
+// the user's changes to it (statusLine.preset/add/remove in ~/.make-it-ship/config.json), or a fixed list (preset `custom`
+// with statusLine.items); mis hud and /make-it-ship:hud set them.
 export const HUD_ITEMS = {
   style: 'coding style level (mis style)',
   loop: 'loop iteration / max while a loop runs',
@@ -34,6 +35,7 @@ export const HUD_ITEMS = {
   agent: 'agent name when the session runs as one (--agent)',
   vim: 'vim mode when vim keys are on',
   'output-style': 'output style unless default',
+  run: 'the MIS run segment: the run\'s progress, or idle (without run in the list it leads row 1)',
   br: 'start a new status line row',
 };
 
@@ -42,12 +44,12 @@ export const ONE_ROW_ITEMS = ['style', 'loop', 'frozen', 'agents', 'todo', 'bran
   'spend', 'cost', 'lines', 'duration', 'cache', 'worktree', 'session', 'agent', 'vim', 'output-style'];
 
 const rows = (...r) => r.flatMap((row, i) => [...(i ? ['br'] : []), ...row.split(' ')]);
-// full holds every part, and its order and rows are where an added part goes (place below). agents-list makes its own rows: last.
+// full holds every part but run, and its order and rows are where an added part goes (place below). agents-list makes its own rows: last.
 export const PRESETS = {
   minimal: rows('model effort fast ctx 5h 7d spend loop frozen agents todo'),
   focused: rows('model effort fast thinking ctx 5h 7d spend', 'branch git pr worktree duration prompt skill calls loop frozen agents bg todo agents-list'),
-  full: rows('model effort fast thinking ctx 5h 7d spend cost cache', 'repo branch git pr worktree duration prompt lines skill calls loop frozen agents bg todo',
-    'style apikey session agent vim output-style agents-list'),
+  full: rows('repo branch git pr', 'model effort thinking fast ctx 5h 7d spend', 'session worktree agent output-style vim apikey', 'duration prompt cost cache lines',
+    'skill calls bg loop agents todo frozen style agents-list'),
 };
 export const DEFAULT_PRESET = 'focused';
 
@@ -76,11 +78,11 @@ const known = (v) => (Array.isArray(v) ? v.filter(isItem) : []);
 const SLOT = {};
 { let r = 0, i = 0; for (const k of PRESETS.full) { if (k === 'br') r++; else SLOT[k] = [r, i++]; } }
 
-/** `list` with `k` next to its neighbours in the full preset: after the part before it in the same row, else before the part after it. */
+/** `list` with `k` next to its neighbours in the full preset: after the part before it in the same row, else before the list's part nearest after it in full. */
 function place(list, k) {
   const [row, pos] = SLOT[k];
   let prev = -1, next = -1;
-  list.forEach((x, i) => { if (!SLOT[x]) return; if (SLOT[x][1] < pos) prev = i; else if (next < 0) next = i; });
+  list.forEach((x, i) => { if (!SLOT[x]) return; if (SLOT[x][1] < pos) prev = i; else if (next < 0 || SLOT[x][1] < SLOT[list[next]][1]) next = i; });
   const at = prev >= 0 && SLOT[list[prev]][0] === row ? prev + 1
     : next >= 0 && SLOT[list[next]][0] === row ? next
       : prev >= 0 ? prev + 1 : next >= 0 ? next : list.length;
@@ -92,6 +94,6 @@ export function resolveHudItems(sl) {
   if (isCustom(sl)) return known(sl.items);
   const remove = new Set(known(sl?.remove));
   let list = PRESETS[presetName(sl)].filter((k) => !remove.has(k));
-  for (const k of known(sl?.add)) if (k !== 'br' && !remove.has(k) && !list.includes(k)) list = place(list, k);
+  for (const k of known(sl?.add)) if (k !== 'br' && k !== 'run' && !remove.has(k) && !list.includes(k)) list = place(list, k);
   return list;
 }

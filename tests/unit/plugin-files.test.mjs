@@ -403,3 +403,17 @@ test('design knowledge, copy, accessibility and layout checks are wired into the
   for (const re of [/ui-ux-pro-max/, /axe-core[\s\S]*MPL-2\.0/, /taste-skill/]) assert.match(notices, re);
   for (const f of ['vendor/ui-ux-pro-max/LICENSE', 'vendor/axe-core/LICENSE']) assert.ok(existsSync(join(ROOT, f)), f);
 });
+
+// G10: nothing tells the agent to run mis approve plan in an unattended run (the guard would ask a user who is away).
+test('unattended runs: the run skill, product-review and resume go on with mis task start, which records the approval; --unattended only when asked', () => {
+  const run = read('skills/run/SKILL.md');
+  assert.match(run, /`mis start --input <file\|text> \[--unattended\]`/, 'command list');
+  assert.match(run, /^\| approval \| skipped if no risk flags \| `mis approve plan`; unattended: [^|\n]*`mis task <id> start`[^|\n]*\| `mis approve plan`; unattended: [^|\n]*`mis task <id> start`[^|\n]*\|$/m, 'mode table: the unattended branch');
+  assert.match(run, /^0\. \*\*Setup\*\*[^\n]*Add `--unattended`[^\n]*only when the user asked for an unattended run[^\n]*the guard asks them once/m);
+  assert.match(run, /^0\. \*\*Setup\*\*[^\n]*A long request goes in a file outside the repository, passed as `mis start --input \/tmp\/<name>\.md` \(or `--input "\$\(cat \/tmp\/<name>\.md\)"`\)[^\n]*`--unattended`, when the user asked for it, goes right after `start` \(`mis start --unattended --input …`\)/m);
+  assert.match(run, /^5\. \*\*approval\*\*[^\n]*In an unattended run[^\n]*show the plan[^\n]*`mis task <id> start` or `mis worktree add <id>` instead of `mis approve plan`[^\n]*a refusal names the gate to fix/m);
+  const pr = read('skills/run/phases/product-review.md');
+  assert.match(pr, /In an unattended run[^\n]*taste decisions are not asked[^\n]*sensible default[^\n]*`mis decision add [^`\n]*"source":"approval-gate"[^`\n]*`[^\n]*the report lists them[^\n]*scope or the user's stated constraints is still asked before the first `mis task <id> start`[^\n]*the run waits for the answer/);
+  const resume = read('skills/resume/SKILL.md');
+  assert.match(resume, /^ {3}- AWAITING_APPROVAL: present the plan again and run `mis approve plan`; in an unattended run[^\n]*`mis task <id> start`[^\n]*records the approval once the gates pass[^\n]*a refusal names the gate to fix/m);
+});

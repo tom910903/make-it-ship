@@ -9,6 +9,9 @@ import { makeRepo, mis, ROOT, fakeHome } from '../helpers.mjs';
 import { loadTools } from '../../scripts/mcp/registry.mjs';
 import { browseDir } from '../../scripts/lib/browse/client.mjs';
 
+// A developer shell or a Claude Code session may set the switches doctor's plugin-updates check reads: spawned mis get none unless a case sets them.
+for (const k of ['DISABLE_UPDATES', 'DISABLE_AUTOUPDATER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'FORCE_AUTOUPDATE_PLUGINS']) delete process.env[k];
+
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json ?? r.out; };
 const stateDir = (dir) => join(dir, '.git', 'make-it-ship');
 const stub = (h, name, body) => { writeFileSync(join(h.bin, name), `#!/bin/sh\n${body}\n`); chmodSync(join(h.bin, name), 0o755); };
@@ -33,6 +36,29 @@ test('doctor --json: plugin, hooks, MCP tools/list, statusLine, state dir and co
   assert.equal(by.state.status, 'ok');
   assert.match(by['coding-agents'].detail, /codex/);
   assert.equal(d.ok, true);
+});
+
+test('doctor --json: plugin-updates warns when ~/.claude.json turns off auto-updates; FORCE_AUTOUPDATE_PLUGINS in the settings env block clears it', () => {
+  const h = fakeHome();
+  const dir = makeRepo();
+  const cj = join(h.claude, '.claude.json'); // $CLAUDE_CONFIG_DIR/.claude.json
+  const doctor = () => {
+    const d = ok(mis(dir, ['doctor', '--json'], { env: h.env }));
+    const c = d.checks.find((x) => x.name === 'plugin-updates');
+    assert.ok(c, 'doctor has a plugin-updates check');
+    return { ...c, ok: d.ok };
+  };
+  assert.equal(doctor().status, 'ok', 'no .claude.json: nothing set');
+  writeFileSync(cj, '{ broken');
+  assert.equal(doctor().status, 'ok', 'an unreadable .claude.json: nothing set');
+  writeFileSync(cj, JSON.stringify({ autoUpdates: false, installMethod: 'global' }));
+  const warn = doctor();
+  assert.equal(warn.status, 'warn');
+  assert.match(warn.detail, /autoUpdates: false in ~\/\.claude\.json/);
+  assert.match(warn.detail, /FORCE_AUTOUPDATE_PLUGINS=1 in the env block of ~\/\.claude\/settings\.json/);
+  assert.equal(warn.ok, true, 'a warning does not fail doctor');
+  writeFileSync(join(h.claude, 'settings.json'), JSON.stringify({ env: { FORCE_AUTOUPDATE_PLUGINS: '1' } }));
+  assert.equal(doctor().status, 'ok', '.claude.json still has autoUpdates: false');
 });
 
 test('doctor --fix: wrong statusLine path, stale run lock and broken mode state go from error to ok', () => {

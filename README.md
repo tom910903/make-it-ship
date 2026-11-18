@@ -32,7 +32,7 @@ The repository is private, so your machine needs git access to `github.com/tom91
 On the first run it detects your test and build commands and shows a draft `.make-it-ship.json`; confirm it, because this file decides what must pass. `/make-it-ship:setup doctor` checks the installation, `/make-it-ship:status` shows progress, and `/make-it-ship:help` lists everything.
 
 - **One repository only:** add `--scope project` to both commands, run inside that repository.
-- **Update:** automatic once `mis setup --write` has turned on auto-update for the marketplace (Claude Code updates it in the background; the next session uses the new version). By hand: `claude plugin marketplace update make-it-ship`, then `claude plugin update make-it-ship@make-it-ship`, then restart. A release reaches users only when `version` in `.claude-plugin/plugin.json` changes.
+- **Update:** automatic once `mis setup --write` has turned on auto-update for the marketplace (Claude Code updates it in the background; the next session uses the new version). When Claude Code's own updater is off, it skips plugin updates too; `mis doctor` warns about that (`plugin-updates`) and names the fix. By hand: `claude plugin marketplace update make-it-ship`, then `claude plugin update make-it-ship@make-it-ship`, then restart. A release reaches users only when `version` in `.claude-plugin/plugin.json` changes.
 - **Remove:** `claude plugin uninstall make-it-ship@make-it-ship`, `claude plugin marketplace remove make-it-ship`, then `rm -rf ~/.claude/plugins/cache/make-it-ship` (uninstall leaves this copy behind).
 - **Try a clone for one session:** `claude --plugin-dir ~/make-it-ship` after `git clone git@github.com:tom910903/make-it-ship.git ~/make-it-ship`; update it with `git -C ~/make-it-ship pull`.
 
@@ -107,7 +107,7 @@ It finds the code involved and picks **Quick** mode for a small low-risk fix (no
 ```
 /make-it-ship:run Implement docs/feature-request.md
 ```
-It asks only the questions the code cannot answer, one at a time, then writes a plan that the critic agent reviews. **You approve** the goal, tasks, acceptance criteria and required checks; nothing is built before that, and declining stops the run. Each task is test-first; with 3+ tasks each gets a fresh subagent, a spec review and a quality review, and a task that builds or changes screens goes to the `designer` agent whatever the number of tasks. Add "and prepare a PR" to ship; push and PR creation still ask. `/make-it-ship:plan` plans now and builds later.
+It asks only the questions the code cannot answer, one at a time, then writes a plan that the critic agent reviews. **You approve** the goal, tasks, acceptance criteria and required checks; nothing is built before that, and declining stops the run. Each task is test-first; with 3+ tasks each gets a fresh subagent, a spec review and a quality review. In Standard and Full a task that builds or changes screens goes to the `designer` agent whatever the number of tasks; in Quick the session builds screens itself. Add "and prepare a PR" to ship; push and PR creation still ask. `/make-it-ship:plan` plans now and builds later.
 
 **3. You only have an idea**
 ```
@@ -125,7 +125,7 @@ Read-only reviewers check the working-tree changes; each finding has a severity 
 ```
 /make-it-ship:resume
 ```
-It summarizes where the run stopped, what changed since, which checks are now `STALE` and what waits for you. Only you can lift a runtime or retry limit. `/make-it-ship:status` shows phase, tasks, checks, reviews and the current verdict.
+It summarizes where the run stopped, what changed since, which checks are now `STALE` and what waits for you. Only you can lift a runtime or retry limit (an unattended run extends its runtime limit itself). `/make-it-ship:status` shows phase, tasks, checks, reviews and the current verdict.
 
 **6. Browser QA (local-only)**
 ```
@@ -167,7 +167,7 @@ Headless screenshots and console errors from your installed browser. In local-on
 
 ### Always on
 
-Installing the plugin is enough. Every session gets the working discipline (ask when unclear, test first, root cause before fixes, verify before claiming done), a coding style level (`/make-it-ship:style off|lite|full|ultra`), the guard, a status line, memory across sessions and auto-allow for plain read-only Bash inside the repository. Keywords in a prompt route to skills: `ralph` (persistent loop, only as a prefix such as "ralph: …"), `autopilot`, `ulw`, `ralplan`, `deep interview`, `deslop`, `tdd`, `code review`, `security review`, `ultrathink`, `ccg` (asks first), `office hours`, `cso`, `cancelomc`; Korean and Japanese forms work too. Check a prompt with `mis test-prompt "<text>"`.
+Installing the plugin is enough. Every session gets the working discipline (ask when unclear, test first, root cause before fixes, verify before claiming done), a coding style level (`/make-it-ship:style off|lite|full|ultra`), the guard, a status line (`/make-it-ship:hud` picks a preset: `minimal`, `focused` (the default) or `full`, which shows every part in five themed rows: repository, model and usage, session, time and cost, activity), memory across sessions and auto-allow for plain read-only Bash inside the repository. Keywords in a prompt route to skills: `ralph` (persistent loop, only as a prefix such as "ralph: …"), `autopilot`, `ulw`, `ralplan`, `deep interview`, `deslop`, `tdd`, `code review`, `security review`, `ultrathink`, `ccg` (asks first), `office hours`, `cso`, `cancelomc`; Korean and Japanese forms work too. Check a prompt with `mis test-prompt "<text>"`.
 
 ### Planning, review, design, docs and release inside the flow
 
@@ -216,7 +216,7 @@ Learned skills live in `.make-it-ship/skills/` or `~/.make-it-ship/skills/`. `/m
 }
 ```
 
-Commands run without a shell. A command that is missing or times out counts as `BLOCKED`, never as passed. Going over `limits` makes the run `BLOCKED`; continuing needs your approval. Per-user settings: `mis config get|set` (`~/.make-it-ship/config.json`).
+Commands run without a shell. A command that is missing or times out counts as `BLOCKED`, never as passed. Going over `limits` makes the run `BLOCKED`; continuing needs your approval. A run started with `mis start --unattended` (the guard asks you once) has no time cap: past `maxRuntimeMinutes` it extends itself, while the retry limit and a persistent loop's `--max` remain. Per-user settings: `mis config get|set` (`~/.make-it-ship/config.json`).
 
 ### Project layout and docs
 
@@ -268,5 +268,5 @@ docs/             for people, one file per language: guide/x.md + guide/x.ko.md
   node scripts/mis.mjs capabilities --write        # after adding a command, skill, agent, MCP tool or hook
   ```
   To release, bump `version` in `.claude-plugin/plugin.json` and `package.json`, add a `CHANGELOG.md` entry, go through the [manual checks](docs/manual-checks.md) the change touches and tag the release commit `v<version>`. Write the failing test first, never weaken, skip or delete a test to get green, and record only checks that actually ran. Runtime code has no npm dependencies: a marketplace install does not run `npm install`.
-- **Limits:** the guard stops careless mistakes, not deliberate obfuscation. Token budgets are not supported (plugins cannot read token usage); runtime and retry limits are enforced instead. Headless runs stop at approval steps.
+- **Limits:** the guard stops careless mistakes, not deliberate obfuscation. Token budgets are not supported (plugins cannot read token usage); runtime and retry limits are enforced instead. For a run you will not be there to confirm, ask for an unattended run (`mis start --unattended`): the guard asks you once what it pre-approves; after that the plan approval and the runtime-limit extensions are recorded without asking, while push, installs, lifting the retry limit and every other guard question still ask. Headless runs stop at approval steps, and that one question cannot be answered there either.
 - **License:** this private repository has no license file yet. Bundled third-party work is listed in `THIRD_PARTY_NOTICES.md`.

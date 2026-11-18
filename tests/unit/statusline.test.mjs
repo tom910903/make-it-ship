@@ -223,13 +223,34 @@ test('presets: focused is the default (user decision 2026-11-13); full holds eve
   assert.deepEqual(PRESETS.focused, ['model', 'effort', 'fast', 'thinking', 'ctx', '5h', '7d', 'spend', 'br',
     'branch', 'git', 'pr', 'worktree', 'duration', 'prompt', 'skill', 'calls', 'loop', 'frozen', 'agents', 'bg', 'todo', 'agents-list']);
   assert.deepEqual(PRESETS.minimal, ['model', 'effort', 'fast', 'ctx', '5h', '7d', 'spend', 'loop', 'frozen', 'agents', 'todo']);
-  const parts = Object.keys(HUD_ITEMS).filter((k) => k !== 'br').sort();
+  const parts = Object.keys(HUD_ITEMS).filter((k) => k !== 'br' && k !== 'run').sort();
   assert.deepEqual(PRESETS.full.filter((k) => k !== 'br').sort(), parts, 'full: every part exactly once (added parts are placed by it)');
   for (const [p, list] of Object.entries(PRESETS)) for (const k of list) assert.ok(Object.hasOwn(HUD_ITEMS, k), `${p}: ${k}`);
   for (const [p, list] of Object.entries(PRESETS)) assert.equal(list.at(-1) === 'agents-list' || !list.includes('agents-list'), true, `${p}: agents-list makes its own rows, so it comes last`);
   assert.deepEqual(Object.values(HUD_GROUPS).flat().sort(), parts, 'every part in exactly one group');
   for (const [g, ks] of Object.entries(HUD_GROUPS)) assert.ok(ks.length <= 4, `${g}: four at most (one question)`);
   assert.equal(Object.keys(HUD_GROUPS).length, 8);
+});
+
+test('run puts the MIS run segment where it stands: every row a line, empty rows dropped (the first too); a chain still ends the first line', async () => {
+  const { HUD_ITEMS, HUD_GROUPS } = await import('../../scripts/lib/hud-items.mjs');
+  assert.ok(Object.hasOwn(HUD_ITEMS, 'run'));
+  for (const list of [...Object.values(PRESETS), ...Object.values(HUD_GROUPS)]) assert.ok(!list.includes('run'), 'in no preset and no group');
+  const head = 'MIS ▸ idle';
+  assert.equal(renderExtras({ head, items: ['model', 'ctx', 'br', 'run', 'branch'], model: 'Opus', ctxPct: 42, branch: 'main' }), 'Opus · ctx ████░░░░░░ 42%\nMIS ▸ idle · main');
+  assert.equal(renderExtras({ head, items: ['model', 'br', 'br', 'branch', 'run'], branch: 'main' }), 'main · MIS ▸ idle', 'nothing on row 1: the first line is the segment\'s row');
+  assert.equal(renderExtras({ head, items: ['model'], model: 'Opus' }), ' · Opus', 'without run: the parts after the head, as before');
+  const dir = makeRepo(), home = mkdtempSync(join(tmpdir(), 'mis-home-'));
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ statusLine: { preset: 'custom', items: ['model', 'br', 'run'], chain: 'echo OTHER' } }));
+  const env = { ...process.env, MIS_STATE_HOME: home, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
+  const sl = (input) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env }).stdout;
+  assert.equal(sl({ model: { display_name: 'M' } }), 'M | OTHER\nMIS ▸ idle\n');
+  assert.equal(sl({}), 'MIS ▸ idle | OTHER\n', 'row 1 empty: the segment\'s row is the first line and the chain ends it');
+});
+
+test('full: every part in five themed rows (user layout 2026-11-17)', () => {
+  assert.deepEqual(PRESETS.full.join(' ').split(' br '), ['repo branch git pr', 'model effort thinking fast ctx 5h 7d spend', 'session worktree agent output-style vim apikey',
+    'duration prompt cost cache lines', 'skill calls bg loop agents todo frozen style agents-list']);
 });
 
 test('statusline script: apikey names the source and never prints the key', () => {
@@ -248,4 +269,17 @@ test('statusline script: apikey names the source and never prints the key', () =
   const out = run({ ANTHROPIC_API_KEY: secret });
   assert.equal(out, 'MIS ▸ idle · key project\n');
   assert.ok(!out.includes('SECRET'));
+});
+
+// G10: the run segment names an unattended run after its state, wherever it renders (row 1, or where `run` places it).
+test('HUD: an unattended run shows unattended after the state, also where run places the segment', () => {
+  const line = renderHud({ ...state, unattended: true }, { treeHash: T, configHash: C, required: ['unit', 'lint', 'e2e', 'build'], dependencyChanged: false });
+  assert.equal(line, 'MIS ▸ EXECUTING unattended · T1/3 · unit✓ lint✗ e2e~ build· · FAILED');
+  assert.equal(renderExtras({ head: line, items: ['model', 'br', 'run'], model: 'Opus' }), `Opus\n${line}`);
+  const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['node', '-e', '0'] } } } }), home = mkdtempSync(join(tmpdir(), 'mis-home-'));
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ statusLine: { preset: 'custom', items: ['model', 'br', 'run'] } }));
+  assert.equal(mis(dir, ['start', '--input', 'x', '--unattended']).code, 0);
+  const env = { ...process.env, MIS_STATE_HOME: home, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
+  const out = spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd: dir, model: { display_name: 'M' } }), encoding: 'utf8', env }).stdout;
+  assert.match(out, /^M\nMIS ▸ PLANNING unattended · T0\/0 · /);
 });

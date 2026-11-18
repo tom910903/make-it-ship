@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { makeRepo, write, mis } from '../helpers.mjs';
+import { makeRepo, write, mis, MIS } from '../helpers.mjs';
+import { loadRun, readEvents } from '../../scripts/lib/state.mjs';
 
 const CFG = { version: 1, checks: { unit: { argv: ['node', '-e', 'process.exit(0)'] } } };
 const PLAN = {
@@ -175,6 +176,13 @@ test('standard mode UI plan: approval reads BRIEF:, STACK: and 3D: from the late
   assert.equal(ok(mis(dir, ['approve', 'plan'])).state, 'EXECUTING');
 });
 
+test('standard mode UI plan: a BRIEF: in a list item is missing, and the refusal says the lines go at the start of a line', () => {
+  const dir = standardUi();
+  ok(mis(dir, ['note', 'design', '-'], { input: '- BRIEF: x\nSTACK: html-tailwind\n3D: none\n' }));
+  no(mis(dir, ['approve', 'plan']), /is missing BRIEF:;[^\n]*at the start of a line/);
+  no(mis(dir, ['approve', 'plan']), /with text after the colon on the same line;/);
+});
+
 test('standard mode UI plan: the light step note is bound to the plan (the identical plan keeps it, a changed plan needs it again)', () => {
   const dir = standardUi();
   ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE }));
@@ -233,4 +241,146 @@ test('full mode: product review and design choice are bound to the current plan 
   no(mis(dir, ['approve', 'plan']), /design/);
   ok(mis(dir, ['note', 'design', '-'], { input: 'variant B, adjusted for settings' }));
   assert.equal(ok(mis(dir, ['approve', 'plan'])).state, 'EXECUTING');
+});
+
+// G10: `mis start --unattended` (asked once by the guard) is the only way to make a run unattended.
+test('start --unattended stores unattended: true and prints it; without it there is no key; only the exact word counts; the usage line names it', () => {
+  const dir = setup();
+  const a = ok(mis(dir, ['start', '--input', 'x', '--unattended']));
+  assert.equal(a.unattended, true);
+  assert.equal(state(dir).unattended, true);
+  ok(mis(dir, ['cancel']));
+  assert.equal(ok(mis(dir, ['start', '--input', 'x'])).unattended, undefined);
+  assert.ok(!('unattended' in state(dir)), 'attended: the state has no unattended key');
+  ok(mis(dir, ['cancel']));
+  for (const w of ['--unattended=1', '--unattended=true', '--Unattended', '-unattended']) no(mis(dir, ['start', '--input', 'x', w]), /only the exact word --unattended/);
+  assert.equal(state(dir).state, 'CANCELLED', 'a refused spelling starts no run');
+  no(mis(dir, ['start']), /usage: mis start --input <file\|text> \[--plan <plan\.md>\] \[--unattended\]/);
+  const doc = 'docs/make-it-ship/plans/none.md';
+  write(dir, { [doc]: UI_DOC('- none') });
+  const b = ok(mis(dir, ['start', '--unattended', '--plan', doc]));
+  assert.equal(b.unattended, true);
+  assert.deepEqual([state(dir).unattended, state(dir).plan.tasks.length], [true, 1]);
+});
+
+test('nothing else sets unattended: a plan JSON carrying it is an unknown key, and a check script (MIS_CLI) cannot run mis start --unattended', () => {
+  const dir = setup();
+  ok(mis(dir, ['start', '--input', 'x']));
+  write(dir, { 'u.json': { ...PLAN, unattended: true } });
+  no(mis(dir, ['plan', 'set', 'u.json']), /unknown key: unattended/);
+  assert.ok(!('unattended' in state(dir)));
+  ok(mis(dir, ['cancel']));
+  no(mis(dir, ['start', '--input', 'x', '--unattended'], { env: { MIS_CLI: MIS } }), /cannot run inside a check script/);
+  assert.equal(state(dir).state, 'CANCELLED', 'no run was started');
+  assert.equal(ok(mis(dir, ['start', '--input', 'x'], { env: { MIS_CLI: MIS } })).unattended, undefined, 'an attended start is not refused there');
+});
+
+// G10 (option B): an unattended run records its own plan approval in beginExecution, after the same gates as mis approve plan.
+const unattendedRun = (plan = PLAN, m = 'standard') => {
+  const dir = setup(plan);
+  ok(mis(dir, ['start', '--input', 'x', '--unattended']));
+  ok(mis(dir, ['plan', 'set', 'plan.json']));
+  ok(mis(dir, ['mode', 'set', m, '--reason', 'feature']));
+  return dir;
+};
+const autoPlan = (s) => s.approvals.filter((a) => a.action === 'plan' && a.auto === true);
+
+test('unattended: mis task start is refused with the gate\'s own message while a gate fails, then records the plan approval itself', () => {
+  const dir = unattendedRun();
+  no(mis(dir, ['task', 'T1', 'start']), /plan-critic review for the current plan is missing/);
+  ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-bad.md']));
+  no(mis(dir, ['task', 'T1', 'start']), /plan-critic review has 1 blocking/);
+  ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  ok(mis(dir, ['interview', 'add', JSON.stringify({ question: 'Which locale?', impact: 'HIGH' })]));
+  no(mis(dir, ['task', 'T1', 'start']), /unresolved ambiguity: Q1/);
+  assert.deepEqual(state(dir).approvals, [], 'nothing is recorded while a gate fails');
+  ok(mis(dir, ['interview', 'resolve', 'Q1', 'en-US only']));
+  assert.equal(ok(mis(dir, ['task', 'T1', 'start'])).state, 'EXECUTING');
+  const s = state(dir);
+  assert.equal(s.approvals.length, 1);
+  const [a] = s.approvals;
+  assert.deepEqual([a.action, a.auto, a.planHash], ['plan', true, s.planHash]);
+  assert.match(a.treeHash, /^[0-9a-f]{40}$/);
+  assert.match(a.configHash, /^[0-9a-f]{64}$/);
+  assert.deepEqual(readEvents(loadRun(dir)).filter((e) => e.autoApproval).map((e) => [e.type, e.id, e.autoApproval]), [['task', 'T1', 'plan']], 'events.jsonl shows it');
+});
+
+test('unattended: a Standard ui plan needs its light design note and a Full run its product review and design note before the approval is recorded', () => {
+  const dir = unattendedRun({ ...PLAN, ui: true });
+  ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  no(mis(dir, ['task', 'T1', 'start']), /light design step/);
+  ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE }));
+  ok(mis(dir, ['task', 'T1', 'start']));
+  assert.equal(autoPlan(state(dir)).length, 1);
+  const full = unattendedRun({ ...PLAN, ui: true }, 'full');
+  ok(mis(full, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  no(mis(full, ['task', 'T1', 'start']), /product review of the current plan is missing/);
+  ok(mis(full, ['review', 'add', 'product', 'critic-ok.md']));
+  no(mis(full, ['task', 'T1', 'start']), /record the chosen design/);
+  ok(mis(full, ['note', 'design', '-'], { input: 'variant B' }));
+  assert.equal(ok(mis(full, ['task', 'T1', 'start'])).state, 'EXECUTING');
+  assert.equal(autoPlan(state(full)).length, 1);
+});
+
+test('unattended: a plan with risk flags is approved the same way once the gates pass', () => {
+  const dir = unattendedRun({ ...PLAN, riskFlags: ['auth'] });
+  no(mis(dir, ['task', 'T1', 'start']), /plan-critic review for the current plan is missing/);
+  ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  assert.equal(ok(mis(dir, ['task', 'T1', 'start'])).state, 'EXECUTING');
+  const s = state(dir);
+  assert.deepEqual([s.riskFlags, autoPlan(s).map((a) => a.planHash)], [['auth'], [s.planHash]]);
+});
+
+test('unattended: mis worktree add records the plan approval the same way, refused with the gate\'s message while a gate fails', () => {
+  const dir = makeRepo({ '.make-it-ship.json': CFG }); // a clean main tree: plan and review on stdin
+  ok(mis(dir, ['start', '--input', 'x', '--unattended']));
+  ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify(PLAN) }));
+  ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
+  no(mis(dir, ['worktree', 'add', 'T1']), /plan-critic review for the current plan is missing/);
+  ok(mis(dir, ['review', 'add', 'plan-critic', '-'], { input: CRITIC_OK }));
+  assert.match(ok(mis(dir, ['worktree', 'add', 'T1'])).branch, /^mis\/.+\/T1$/);
+  const s = state(dir);
+  assert.equal(s.state, 'EXECUTING');
+  assert.deepEqual(autoPlan(s).map((a) => a.planHash), [s.planHash]);
+  assert.equal(readEvents(loadRun(dir)).find((e) => e.type === 'worktree-add').autoApproval, 'plan');
+});
+
+test('unattended: quick without risk flags records no approval; mis approve plan there records one without auto; an attended run still needs it', () => {
+  const quick = unattendedRun(PLAN, 'quick');
+  assert.equal(ok(mis(quick, ['task', 'T1', 'start'])).state, 'EXECUTING');
+  assert.deepEqual(state(quick).approvals, []);
+  const dir = unattendedRun();
+  ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  assert.equal(ok(mis(dir, ['approve', 'plan'])).state, 'EXECUTING');
+  const [a] = state(dir).approvals;
+  assert.equal(a.action, 'plan');
+  assert.ok(!('auto' in a), 'approved by the user: no auto');
+  const att = setup();
+  ok(mis(att, ['start', '--input', 'x']));
+  ok(mis(att, ['plan', 'set', 'plan.json']));
+  ok(mis(att, ['mode', 'set', 'standard', '--reason', 'feature']));
+  ok(mis(att, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  no(mis(att, ['task', 'T1', 'start']), /plan approval required before execution/);
+  assert.deepEqual(state(att).approvals, []);
+});
+
+// G10 fix B2: mis reads only the first --input and --plan; a second one left over could carry --unattended past the guard.
+test('mis start refuses a repeated --input or --plan and starts no run; one of each is fine', () => {
+  const dir = setup();
+  const doc = 'docs/make-it-ship/plans/none.md';
+  write(dir, { [doc]: UI_DOC('- none') });
+  for (const args of [['--input', 'x', '--input', 'y'], ['--plan', doc, '--plan', doc], ['--input', 'x', '--input', '--unattended'], ['--input', 'x', '--plan', doc, '--input', '--unattended']]) {
+    no(mis(dir, ['start', ...args]), /--input and --plan may each be given once/);
+  }
+  no(mis(dir, ['status']), /no active run/);
+  const a = ok(mis(dir, ['start', '--input', 'x', '--plan', doc, '--mode', 'quick']));
+  assert.equal(a.unattended, undefined, 'other leftover arguments are still ignored');
+});
+
+test('start: an --input text that mentions unattended starts an attended run (only the exact flag word counts)', () => {
+  const dir = setup();
+  assert.equal(ok(mis(dir, ['start', '--input', 'Run this unattended: add mul()'])).unattended, undefined);
+  const s = state(dir);
+  assert.ok(!('unattended' in s));
+  assert.equal(s.input.text, 'Run this unattended: add mul()');
 });

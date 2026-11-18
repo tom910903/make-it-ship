@@ -38,7 +38,7 @@ import { teamCommands, excludeWorktrees } from './commands-team.mjs';
 import { skillCommands } from './commands-skill.mjs';
 import { ttyCommands } from './commands-tty.mjs';
 import { readLoop, endLoop } from './loop.mjs';
-import { flowCommands, questionPrefs } from './commands-flow.mjs';
+import { flowCommands, questionPrefs, activeDecisions } from './commands-flow.mjs';
 import { parsePlanDoc } from './plandoc.mjs';
 import { filterQuestions } from './questions.mjs';
 import { gitMetrics, renderGitRetro } from './retro.mjs';
@@ -76,7 +76,7 @@ function mutate(cwd, fn) {
     Object.assign(run, fresh, { reclaimedLock: run.reclaimedLock });
     const { event, result } = fn(run);
     run.state.lastTree = treeHash(cwd); // for `mis resume`: what changed since the last recorded event
-    saveState(run, event);
+    saveState(run, { ...event, ...run.auto }); // G10: what an unattended run recorded by itself (autoApproval, extendedTo)
     return result;
   });
 }
@@ -121,7 +121,7 @@ function openAmbiguities(s, cwd) {
   return s.interview.filter((q) => !q.answer && LEVEL_ORDER[q.impact] >= min);
 }
 
-/** Gates shared by `approve plan` and the quick-mode direct start. */
+/** Gates shared by `approve plan`, the quick-mode direct start and an unattended run's own plan approval (beginExecution). */
 function executionGates(s, cwd) {
   if (!s.plan) fail('no plan (mis plan set <file>)');
   if (!s.mode) fail('mode not set (mis mode set <quick|standard|full> --reason <text>)');
@@ -141,17 +141,23 @@ function executionGates(s, cwd) {
     const note = s.notes.filter((n) => n.kind === 'design' && n.planHash === s.planHash).at(-1);
     if (!note) fail('standard mode UI plan: do the light design step (design-explore) and record it for the current plan first: mis note design - with BRIEF:, STACK: and 3D: lines');
     const missing = ['BRIEF', 'STACK', '3D'].filter((k) => !new RegExp(`^${k}:[ \\t]*\\S`, 'mi').test(note.text)).map((k) => `${k}:`);
-    if (missing.length) fail(`standard mode UI plan: the latest design note for the current plan is missing ${missing.join(', ')}; record the light design step again: mis note design -`);
+    if (missing.length) fail(`standard mode UI plan: the latest design note for the current plan is missing ${missing.join(', ')}; BRIEF:, STACK: and 3D: must each be at the start of a line (no list marker or indent), with text after the colon on the same line; record the light design step again: mis note design -`);
   }
   const open = openAmbiguities(s, cwd);
   if (open.length) fail(`unresolved ambiguity: ${open.map((q) => `${q.id} (${q.impact}) ${q.question}`).join('; ')}`);
 }
 
-/** Move into EXECUTING: quick low-risk runs may skip approval; everything else must be approved already. */
-function beginExecution(s, cwd) {
+/** Move into EXECUTING: quick low-risk runs may skip approval; an unattended run (G10, pre-approved by the user at
+ *  `mis start --unattended`) records the plan approval itself once the same gates pass; everything else must be approved already. */
+function beginExecution(run, cwd) {
+  const s = run.state;
   if (s.state === 'PLANNING' || s.state === 'AWAITING_APPROVAL') {
-    if (needsApproval(s)) fail(`plan approval required before execution (mode ${s.mode ?? 'unset'}${s.riskFlags.length ? ', risk flags' : ''}): mis approve plan`);
+    if (needsApproval(s) && !s.unattended) fail(`plan approval required before execution (mode ${s.mode ?? 'unset'}${s.riskFlags.length ? ', risk flags' : ''}): mis approve plan`);
     executionGates(s, cwd);
+    if (needsApproval(s)) {
+      s.approvals.push({ action: 'plan', auto: true, ...hashes(cwd), planHash: s.planHash, at: new Date().toISOString() });
+      run.auto = { ...run.auto, autoApproval: 'plan' };
+    }
     transition(s, 'EXECUTING');
   } else if (s.state === 'VERIFYING') transition(s, 'EXECUTING');
 }
@@ -161,7 +167,13 @@ function beginExecution(s, cwd) {
 function start(args, cwd) {
   const planDoc = flag(args, '--plan');
   const input = flag(args, '--input') ?? planDoc;
-  if (!input) fail('usage: mis start --input <file|text> [--plan <plan.md>]');
+  // flag() reads only the first of each; a second one left over could carry --unattended past the guard's check of the values
+  if (args.includes('--input') || args.includes('--plan')) fail('--input and --plan may each be given once');
+  if (!input) fail('usage: mis start --input <file|text> [--plan <plan.md>] [--unattended]');
+  // G10: only the exact word the guard asks about turns it on; any other spelling is refused, never read either way
+  const odd = args.find((a) => /unattended/i.test(a) && a !== '--unattended');
+  if (odd) fail(`${odd}: only the exact word --unattended starts an unattended run`);
+  const unattended = args.includes('--unattended');
   const fromDoc = planDoc ? planFromDoc(cwd, planDoc) : null;
   const root = repoRoot(cwd);
   const prev = loadRun(cwd);
@@ -174,8 +186,8 @@ function start(args, cwd) {
     : { kind: 'text', text: input };
   let baseCommit = null;
   try { baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no commits yet */ }
-  const run = createRun(cwd, { input: inp, baseCommit, configHash: cfg.configHash, maxRuntimeMinutes: cfg.config?.limits.maxRuntimeMinutes ?? 120 });
-  const out = { runId: run.state.runId, state: run.state.state, config: cfg.exists ? 'ok' : 'missing (run `mis init`)' };
+  const run = createRun(cwd, { input: inp, baseCommit, configHash: cfg.configHash, maxRuntimeMinutes: cfg.config?.limits.maxRuntimeMinutes ?? 120, unattended });
+  const out = { runId: run.state.runId, state: run.state.state, ...(unattended ? { unattended } : {}), config: cfg.exists ? 'ok' : 'missing (run `mis init`)' };
   if (fromDoc) Object.assign(out, setPlan(cwd, fromDoc), { tasks: fromDoc.tasks.map((t) => `${t.id}: ${t.title}`) });
   return out;
 }
@@ -294,6 +306,14 @@ function limitBlock(s, reason, taskId = null) {
 const pastDeadline = (s) => s.deadlineAt && Date.now() > Date.parse(s.deadlineAt);
 const deadlineBlock = (s) => limitBlock(s, `runtime limit exceeded (deadline ${s.deadlineAt}); ask the user: mis approve continue`);
 const limits = (cwd) => loadConfig(repoRoot(cwd)).config?.limits ?? { maxAttemptsPerTask: 2, maxRuntimeMinutes: 120 };
+/** G10: past the deadline an unattended run extends it itself (no time cap, pre-approved at `mis start --unattended`), recorded
+ *  as an automatic continue; the command's event carries the new deadline as extendedTo. The retry limit still blocks. */
+function extendDeadline(run, lim) {
+  const s = run.state;
+  s.deadlineAt = new Date(Date.now() + lim.maxRuntimeMinutes * 60000).toISOString();
+  s.approvals.push({ action: 'continue', auto: true, deadlineAt: s.deadlineAt, at: new Date().toISOString() });
+  run.auto = { ...run.auto, extendedTo: s.deadlineAt };
+}
 
 function approve([what, id, ...rest], cwd) {
   if (what === 'proposal') return approveProposal(id, cwd, rest); // self-improve: no run needed; the guard always asks
@@ -407,7 +427,8 @@ function task([id, action], cwd) {
     const s = run.state;
     const t = s.plan?.tasks.find((x) => x.id === id);
     if (!t) fail(`no task ${id} in plan`);
-    if ((action === 'start' || action === 'retry') && !TERMINAL.includes(s.state) && pastDeadline(s)) return deadlineBlock(s);
+    const late = (action === 'start' || action === 'retry') && !TERMINAL.includes(s.state) && pastDeadline(s);
+    if (late && !s.unattended) return deadlineBlock(s);
     if (action === 'retry') {
       if (t.status !== 'FAILED') fail(`task ${id} is ${t.status}; only a FAILED task can be retried`);
       if (t.attempts >= lim.maxAttemptsPerTask + (t.extraAttempts ?? 0)) {
@@ -420,7 +441,7 @@ function task([id, action], cwd) {
       t.status = 'IN_PROGRESS';
       t.attempts += 1;
     } else if (action === 'start') {
-      beginExecution(s, cwd);
+      beginExecution(run, cwd);
       needState(run, ['EXECUTING'], 'task start');
       if (t.status === 'FAILED') fail(`task ${id} failed before; use mis task ${id} retry after recording a root cause`);
       if (t.status !== 'TODO') fail(`task ${id} is ${t.status}`);
@@ -432,6 +453,7 @@ function task([id, action], cwd) {
       t.status = action === 'done' ? 'DONE' : 'FAILED';
       if (action === 'fail') t.failedSeq = s.seq = (s.seq ?? 0) + 1;
     }
+    if (late) extendDeadline(run, lim); // unattended only (attended returned above); after the retry limit, which still blocks
     return { event: { type: 'task', id, action, attempts: t.attempts }, result: { id, status: t.status, attempts: t.attempts, state: s.state } };
   });
 }
@@ -446,7 +468,10 @@ async function check([name], cwd) {
   const pre = mutate(cwd, (run) => {
     const s = run.state;
     if (TERMINAL.includes(s.state)) fail(`run is ${s.state}`);
-    if (pastDeadline(s)) return deadlineBlock(s);
+    if (pastDeadline(s)) {
+      if (!s.unattended) return deadlineBlock(s);
+      extendDeadline(run, limits(cwd));
+    }
     s.evidenceSeq = (s.evidenceSeq ?? s.evidence.length) + 1;
     const id = `E${s.evidenceSeq}`;
     return { event: { type: 'check-start', id, check: name }, result: { id, dir: run.dir } };
@@ -564,6 +589,19 @@ function changedLayoutGaps(root, tree, changes) {
   return layoutViolations(all, layout).missingTranslation.filter((m) => changed.has(m.file));
 }
 
+/** G10: decisions an unattended run's agent took in place of the approval gate's questions (`mis decision add` with
+ *  "source": "approval-gate", recorded at or after the run started), listed in the report, never dropped silently: a line that
+ *  is not a JSON object (a merge conflict, `null`) neither stops the report nor vanishes, its number is listed instead. */
+function gateDecisions(root, since) {
+  const f = join(root, REPORT_DIR, 'decisions.jsonl'), events = [], unreadable = [];
+  (existsSync(f) ? readFileSync(f, 'utf8').split('\n') : []).forEach((l, i) => {
+    if (!l.trim()) return;
+    let e = null; try { e = JSON.parse(l); } catch { /* listed below */ }
+    if (e && typeof e === 'object' && !Array.isArray(e)) events.push(e); else unreadable.push(i + 1);
+  });
+  return { decisions: activeDecisions(events).filter((d) => d.source === 'approval-gate' && d.at >= since), unreadable };
+}
+
 function report(args, cwd) {
   return mutate(cwd, (run) => {
     const s = run.state;
@@ -579,7 +617,9 @@ function report(args, cwd) {
     const rel = `${REPORT_DIR}/${s.runId}/report.md`;
     mkdirSync(join(root, REPORT_DIR, s.runId), { recursive: true });
     const changes = changedFiles(root, s.baseCommit, ctx.treeHash);
-    writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root), generatedAt: new Date().toISOString() }));
+    const gate = s.unattended ? gateDecisions(root, s.startedAt) : { decisions: [], unreadable: [] };
+    writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root),
+      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, generatedAt: new Date().toISOString() }));
     s.lastReport = { path: rel, verdict: v.verdict, treeHash: ctx.treeHash };
     return { event: { type: 'report', verdict: v.verdict, path: rel }, result: { path: rel, verdict: v.verdict, reasons: v.reasons, state: s.state } };
   });
@@ -656,7 +696,11 @@ function resume([runId], cwd) {
     for (const c of interruptedChecks) next.push(`check ${c.check} (${c.id}) was killed before finishing; its result was not recorded — re-run it`);
     if (r.reclaimedLock) next.push(`a previous mis process (pid ${r.reclaimedLock.pid}) died mid-command; its result was not recorded — re-run it`);
     if (s.state === 'BLOCKED') next.push(`blocked: ${s.blockedReason}${s.blockKind === 'limit' ? ' (user can lift with mis approve continue)' : ''}`);
-    if (s.state === 'AWAITING_APPROVAL') next.push('plan approval: mis approve plan');
+    if (s.state === 'AWAITING_APPROVAL' && !s.unattended) next.push('plan approval: mis approve plan');
+    if (s.state === 'AWAITING_APPROVAL' && s.unattended) { // G10: mis approve plan would ask a user who is away
+      const ready = s.plan.tasks.find((t) => t.status === 'TODO' && (t.dependsOn ?? []).every((d) => s.plan.tasks.find((x) => x.id === d)?.status === 'DONE'));
+      next.push(`unattended: mis task ${ready?.id ?? '<id>'} start records the plan approval once the gates pass (a refusal names the gate to fix)`);
+    }
     if (changed.length) next.push(`review ${changed.length} file(s) changed since the last recorded step before continuing`);
     if (staleEvidence.length) next.push(`re-run stale checks: ${[...new Set(staleEvidence.map((e) => e.check))].join(', ')}`);
     for (const t of inProgressTasks) next.push(`task ${t} was in progress: verify its state, then continue or mark it`);
@@ -699,7 +743,7 @@ function worktree([sub, id], cwd) {
     if (sub === 'add') {
       if (s.worktrees[id]) fail(`task ${id} already has a worktree: ${s.worktrees[id].path}`);
       if (t.status !== 'TODO') fail(`task ${id} is ${t.status}`);
-      beginExecution(s, cwd);
+      beginExecution(run, cwd);
       excludeWorktrees(root);
       const path = join(root, '.worktrees', `${s.runId}-${id}`);
       const branch = `mis/${s.runId}/${id}`;

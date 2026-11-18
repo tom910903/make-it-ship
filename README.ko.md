@@ -32,7 +32,7 @@ claude plugin install make-it-ship@make-it-ship
 처음 실행하면 테스트·빌드 명령을 찾아 `.make-it-ship.json` 초안을 보여 줍니다. 이 파일이 "무엇이 통과해야 검증된 것인가"를 정하므로 내용을 확인하고 승인하세요. 설치 점검은 `/make-it-ship:setup doctor`, 진행 상황은 `/make-it-ship:status`, 전체 목록은 `/make-it-ship:help`로 봅니다.
 
 - **저장소 하나에만 설치:** 그 저장소 안에서 두 명령에 `--scope project`를 붙입니다.
-- **업데이트:** `mis setup --write`로 마켓플레이스 자동 업데이트를 켜 두면 자동입니다(Claude Code가 백그라운드에서 업데이트하고, 다음 세션부터 새 버전을 씁니다). 직접 하려면 `claude plugin marketplace update make-it-ship` → `claude plugin update make-it-ship@make-it-ship` → Claude Code 재시작. 순서를 지켜야 합니다. 새 릴리스는 `.claude-plugin/plugin.json`의 `version`이 바뀌어야만 배포됩니다.
+- **업데이트:** `mis setup --write`로 마켓플레이스 자동 업데이트를 켜 두면 자동입니다(Claude Code가 백그라운드에서 업데이트하고, 다음 세션부터 새 버전을 씁니다). Claude Code 자체 업데이터가 꺼져 있으면 플러그인 업데이트도 건너뛰며, 이때 `mis doctor`가 경고하고(`plugin-updates`) 해결 방법을 알려 줍니다. 직접 하려면 `claude plugin marketplace update make-it-ship` → `claude plugin update make-it-ship@make-it-ship` → Claude Code 재시작. 순서를 지켜야 합니다. 새 릴리스는 `.claude-plugin/plugin.json`의 `version`이 바뀌어야만 배포됩니다.
 - **제거:** `claude plugin uninstall make-it-ship@make-it-ship`, `claude plugin marketplace remove make-it-ship`, 그리고 `rm -rf ~/.claude/plugins/cache/make-it-ship`(uninstall 후에도 이 캐시가 남습니다).
 - **클론을 한 세션에만:** `git clone git@github.com:tom910903/make-it-ship.git ~/make-it-ship` 후 `claude --plugin-dir ~/make-it-ship`. 클론은 `git -C ~/make-it-ship pull`로 업데이트합니다.
 
@@ -107,7 +107,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 ```
 /make-it-ship:run docs/feature-request.md 구현해줘
 ```
-코드로 답할 수 없는 질문만 하나씩 묻고, 계획을 세운 뒤 critic 에이전트가 검토합니다. 목표, 작업, 완료 기준, 필수 check를 보고 **사용자가 승인**해야 구현을 시작합니다. 거절하면 그 자리에서 멈춥니다. 작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡고 spec 리뷰와 quality 리뷰를 거치며, 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡습니다. 배포까지 원하면 "PR까지 준비해줘"를 덧붙이세요. 그래도 push와 PR 생성은 다시 묻습니다. 계획만 먼저 받으려면 `/make-it-ship:plan`을 씁니다.
+코드로 답할 수 없는 질문만 하나씩 묻고, 계획을 세운 뒤 critic 에이전트가 검토합니다. 목표, 작업, 완료 기준, 필수 check를 보고 **사용자가 승인**해야 구현을 시작합니다. 거절하면 그 자리에서 멈춥니다. 작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡고 spec 리뷰와 quality 리뷰를 거칩니다. Standard와 Full에서 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡고, Quick에서는 세션이 직접 만듭니다. 배포까지 원하면 "PR까지 준비해줘"를 덧붙이세요. 그래도 push와 PR 생성은 다시 묻습니다. 계획만 먼저 받으려면 `/make-it-ship:plan`을 씁니다.
 
 **3. 아이디어만 있을 때**
 ```
@@ -125,7 +125,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 ```
 /make-it-ship:resume
 ```
-어디서 멈췄는지, 그 뒤 바뀐 것, 다시 돌려야 하는(`STALE`) check, 사용자의 결정이 필요한 것을 요약합니다. 실행 시간이나 재시도 한도는 사용자만 풀 수 있습니다. `/make-it-ship:status`는 단계, 작업, check, 리뷰, 현재 판정을 보여 줍니다.
+어디서 멈췄는지, 그 뒤 바뀐 것, 다시 돌려야 하는(`STALE`) check, 사용자의 결정이 필요한 것을 요약합니다. 실행 시간이나 재시도 한도는 사용자만 풀 수 있습니다(무인 실행은 실행 시간 한도를 스스로 연장합니다). `/make-it-ship:status`는 단계, 작업, check, 리뷰, 현재 판정을 보여 줍니다.
 
 **6. 브라우저 QA (로컬 전용)**
 ```
@@ -167,7 +167,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 
 ### 상시 동작
 
-플러그인만 설치하면 됩니다. 모든 세션에 작업 원칙(모호하면 묻기, 테스트 먼저, 고치기 전에 근본 원인, 끝났다고 하기 전에 검증), 코딩 스타일 수준(`/make-it-ship:style off|lite|full|ultra`), guard, 상태 표시줄, 세션 간 기억, 저장소 안 단순 읽기 전용 Bash 자동 허용이 적용됩니다. 프롬프트의 키워드는 스킬로 연결됩니다: `ralph`(지속 루프, "ralph: …"나 "랄프: …"처럼 접두어일 때만), `autopilot`, `ulw`, `ralplan`, `deep interview`, `deslop`, `tdd`, `코드 리뷰`, `보안 리뷰`, `ultrathink`, `ccg`(먼저 물음), `office hours`, `cso`, `cancelomc`. 어떤 프롬프트가 무엇을 발동하는지는 `mis test-prompt "<문장>"`으로 확인합니다.
+플러그인만 설치하면 됩니다. 모든 세션에 작업 원칙(모호하면 묻기, 테스트 먼저, 고치기 전에 근본 원인, 끝났다고 하기 전에 검증), 코딩 스타일 수준(`/make-it-ship:style off|lite|full|ultra`), guard, 상태 표시줄(`/make-it-ship:hud`로 프리셋 선택: `minimal`, `focused`(기본), 또는 모든 항목을 주제별 다섯 줄(저장소, 모델과 사용량, 세션, 시간과 비용, 활동)로 보여 주는 `full`), 세션 간 기억, 저장소 안 단순 읽기 전용 Bash 자동 허용이 적용됩니다. 프롬프트의 키워드는 스킬로 연결됩니다: `ralph`(지속 루프, "ralph: …"나 "랄프: …"처럼 접두어일 때만), `autopilot`, `ulw`, `ralplan`, `deep interview`, `deslop`, `tdd`, `코드 리뷰`, `보안 리뷰`, `ultrathink`, `ccg`(먼저 물음), `office hours`, `cso`, `cancelomc`. 어떤 프롬프트가 무엇을 발동하는지는 `mis test-prompt "<문장>"`으로 확인합니다.
 
 ### 흐름 안의 계획·리뷰·디자인·문서·릴리스
 
@@ -216,7 +216,7 @@ mis slides talk.md --pdf        # Marp 형식 마크다운: 슬라이드 사이 
 }
 ```
 
-명령은 셸 없이 실행합니다. 명령이 없거나 시간이 초과되면 통과가 아니라 `BLOCKED`입니다. `limits`를 넘으면 run이 `BLOCKED`가 되고, 계속하려면 사용자 승인이 필요합니다. 사용자 단위 설정은 `mis config get|set`(`~/.make-it-ship/config.json`)으로 다룹니다.
+명령은 셸 없이 실행합니다. 명령이 없거나 시간이 초과되면 통과가 아니라 `BLOCKED`입니다. `limits`를 넘으면 run이 `BLOCKED`가 되고, 계속하려면 사용자 승인이 필요합니다. `mis start --unattended`로 시작한 run(guard가 한 번 물음)은 시간 상한이 없어서 `maxRuntimeMinutes`를 넘으면 스스로 연장하고, 재시도 상한과 지속 루프의 `--max`는 그대로 남습니다. 사용자 단위 설정은 `mis config get|set`(`~/.make-it-ship/config.json`)으로 다룹니다.
 
 ### 프로젝트 구조와 문서
 
@@ -268,5 +268,5 @@ docs/             사람용, 언어마다 한 파일: guide/x.md + guide/x.ko.md
   node scripts/mis.mjs capabilities --write        # 명령, 스킬, 에이전트, MCP 도구, 훅을 추가한 뒤
   ```
   릴리스할 때는 `.claude-plugin/plugin.json`과 `package.json`의 `version`을 올리고, `CHANGELOG.md`에 항목을 추가하고, 바뀐 부분에 해당하는 [수동 확인](docs/manual-checks.md)을 한 뒤, 릴리스 커밋에 `v<버전>` 태그를 찍으세요. 실패하는 테스트를 먼저 쓰고, 통과시키려고 테스트를 약화·건너뛰기·삭제하지 말고, 실제로 실행한 검증만 기록하세요. 런타임 코드는 npm 의존성이 없습니다. 마켓플레이스 설치는 `npm install`을 실행하지 않기 때문입니다.
-- **한계:** guard는 부주의한 실수를 막을 뿐, 의도적인 난독화까지 막지는 못합니다. 플러그인은 토큰 사용량을 읽을 수 없어서 토큰 예산은 지원하지 않고, 대신 실행 시간과 재시도 횟수를 제한합니다. headless 실행은 승인 단계에서 멈춥니다.
+- **한계:** guard는 부주의한 실수를 막을 뿐, 의도적인 난독화까지 막지는 못합니다. 플러그인은 토큰 사용량을 읽을 수 없어서 토큰 예산은 지원하지 않고, 대신 실행 시간과 재시도 횟수를 제한합니다. 자리를 비운 동안 확인 없이 돌릴 run이면 무인 실행(`mis start --unattended`)을 요청하세요. guard가 무엇을 미리 승인하는지 한 번 묻고, 그 뒤로 계획 승인과 실행 시간 한도 연장은 묻지 않고 기록하며, push, 설치, 재시도 상한 해제와 그 밖의 모든 guard 질문은 여전히 묻습니다. headless 실행은 승인 단계에서 멈추며, 이 질문에도 그곳에서는 답할 수 없습니다.
 - **라이선스:** 이 비공개 저장소에는 아직 라이선스 파일이 없습니다. 함께 들어 있는 외부 작업은 `THIRD_PARTY_NOTICES.md`에 있습니다.

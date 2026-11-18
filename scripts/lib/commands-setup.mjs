@@ -10,8 +10,8 @@ import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileS
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { claudeDir, globalConfig, homeDir, readHome, writeHome } from './home.mjs';
-import { applyChanges, diffText, isOurStatusLine, KNOWN_MCP, mcpRegistrations, planSetup, PLUGIN_ROOT, statusLineCommand } from './install.mjs';
-import { installKind, pluginVersion, updateCheck, upgradeCommands } from './update.mjs';
+import { applyChanges, claudeJsonPath, diffText, isOurStatusLine, KNOWN_MCP, mcpRegistrations, planSetup, PLUGIN_ROOT, statusLineCommand } from './install.mjs';
+import { installKind, pluginUpdatesCheck, pluginVersion, updateCheck, upgradeCommands } from './update.mjs';
 import { detectConfig, doctor as baseDoctor, writeConfig } from './setup.mjs';
 import { CONFIG_FILE } from './config.mjs';
 import { repoRoot } from './tree-hash.mjs';
@@ -164,10 +164,12 @@ const AGENTS = ['claude', 'codex', 'gemini', 'cursor-agent', 'aider', 'opencode'
 async function doctor(args, cwd) {
   if (args[0] === 'session') return sessionDiag(cwd);
   const r = baseDoctor(cwd);
+  const settings = readJson(join(claudeDir(), 'settings.json'));
   r.checks.push({ name: 'plugin', status: 'ok', detail: `make-it-ship ${pluginVersion()} at ${PLUGIN_ROOT} (${installKind().kind} install)` });
+  r.checks.push(pluginUpdatesCheck(process.env, settings?.env, readJson(claudeJsonPath())));
   r.checks.push(hooksCheck());
   r.checks.push(await mcpTools());
-  const sl = readJson(join(claudeDir(), 'settings.json'))?.statusLine?.command;
+  const sl = settings?.statusLine?.command;
   r.checks.push({ name: 'statusLine', status: isOurStatusLine(sl) ? 'ok' : 'warn', detail: !sl ? 'not set (mis setup)' : isOurStatusLine(sl) ? sl : `another status line is set: ${sl} (mis setup chains it after ours)` });
   r.checks.push(stateCheck(cwd));
   const agents = AGENTS.filter(onPath); // PATH presence only: never run another model's CLI
@@ -228,8 +230,8 @@ export const CONFIG_KEYS = {
   'keywords.disabled': { check: (v) => Array.isArray(v) && v.every((s) => typeof s === 'string'), doc: 'prompt keywords that never trigger (names from mis help keywords)' },
   subagentMatcher: { check: (v) => v === null || (typeof v === 'string' && validRegex(v)), doc: 'regex of subagent types that receive the style rules (null: all)' },
   'statusLine.preset': { check: (v) => v === null || v === 'custom' || isPreset(v), doc: `status line preset (${Object.keys(PRESETS).join('|')}|custom; default ${DEFAULT_PRESET}; mis hud lists the parts)` },
-  'statusLine.add': { check: (v) => v === null || (Array.isArray(v) && v.every((k) => isItem(k) && k !== 'br')), doc: 'status line parts shown on top of the preset (mis hud add)' },
-  'statusLine.remove': { check: (v) => v === null || (Array.isArray(v) && v.every((k) => isItem(k) && k !== 'br')), doc: 'preset parts the status line leaves out (mis hud remove)' },
+  'statusLine.add': { check: (v) => v === null || (Array.isArray(v) && v.every((k) => isItem(k) && k !== 'br' && k !== 'run')), doc: 'status line parts shown on top of the preset (mis hud add)' },
+  'statusLine.remove': { check: (v) => v === null || (Array.isArray(v) && v.every((k) => isItem(k) && k !== 'br' && k !== 'run')), doc: 'preset parts the status line leaves out (mis hud remove)' },
   'statusLine.items': { check: (v) => v === null || (Array.isArray(v) && v.every(isItem)), doc: 'status line parts in order, br for a new row, used with preset custom (mis hud set)' },
   'statusLine.chain': { check: (v) => v === null || typeof v === 'string', sensitive: true, doc: 'shell command of your previous status line; the status line runs it on every refresh' },
   'update.check': { check: bool, doc: 'daily update check at session start (default true)' },

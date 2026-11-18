@@ -215,3 +215,16 @@ test('end to end: without a run, editing evaluator.json or deploy.json asks, and
   const e = run(bash(join(dir, '.make-it-ship'), `node ${ROOT}/scripts/mis.mjs autoresearch eval m1 --decision x`)).out;
   assert.equal(e?.permissionDecision, 'ask'); assert.match(e.permissionDecisionReason, /stored autoresearch evaluator command[\s\S]*ask codex leak-repo/);
 });
+
+// G10: the guard never reads a run's unattended flag: with an unattended run every other question still asks (policy.mjs:248)
+test('guard: in an unattended run push, installs, other models, PRs and every mis approve still ask, and the run state stays denied', () => {
+  const dir = makeRepo();
+  const { runId } = createRun(dir, { input: { kind: 'text', text: 'x' }, unattended: true }).state;
+  const state = JSON.parse(readFileSync(join(dir, '.git', 'make-it-ship', 'runs', runId, 'state.json'), 'utf8'));
+  assert.equal(state.unattended, true);
+  for (const c of ['git push origin feature', 'npm install lodash', 'mis ask codex "q"', 'gh pr create --fill', 'mis approve plan', 'mis approve continue', 'mis approve config', 'mis approve proposal p1']) {
+    assert.equal(run(bash(dir, c)).out?.permissionDecision, 'ask', c);
+  }
+  const w = run({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(dir, '.git', 'make-it-ship', 'runs', runId, 'state.json'), content: '{}' }, cwd: dir });
+  assert.equal(w.out?.permissionDecision, 'deny');
+});

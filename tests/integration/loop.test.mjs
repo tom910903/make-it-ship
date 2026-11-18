@@ -200,3 +200,18 @@ test('outside a repo a loop needs a session', () => {
   const nr = mkdtempSync(join(tmpdir(), 'mis-nr-'));
   assert.equal(mis(nr, ['loop', 'start', 'x'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } }).code, 1);
 });
+
+// G10: an unattended run's approval is recorded by its first mis task start, so the loop does not wait for the user there.
+test('Stop keeps an unattended run going at AWAITING_APPROVAL instead of pausing for the user', () => {
+  const dir = makeRepo();
+  ok(mis(dir, ['loop', 'start', 'x']));
+  ok(mis(dir, ['start', '--input', 'x', '--unattended']));
+  ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }) }));
+  ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'r']));
+  assert.equal(ok(mis(dir, ['status', '--json'])).state.state, 'AWAITING_APPROVAL');
+  const r = stop(dir);
+  assert.equal(r?.decision, 'block');
+  assert.match(r.reason, /LOOP 1\/20/);
+  assert.doesNotMatch(r.reason, /approve plan/);
+  assert.equal(ok(mis(dir, ['loop', 'status'])).iteration, 1);
+});

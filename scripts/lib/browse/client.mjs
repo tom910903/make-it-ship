@@ -40,7 +40,8 @@ function ours(pid, ...marks) {
     return marks.every((m) => cmd.includes(`${m} `));
   } catch { return false; }
 }
-const kill = (pid, ...marks) => { if (alive(pid) && ours(pid, ...marks)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } };
+/** true when it sent the SIGKILL */
+const kill = (pid, ...marks) => { try { return alive(pid) && ours(pid, ...marks) && process.kill(pid, 'SIGKILL'); } catch { return false; /* gone */ } };
 // a daemon runs `daemon.mjs <its dir>`; a browser carries CHROME_MARK (we started it) and the profile it runs on (chromeProfile:
 // the connect profile when connected). PROFILE_MARK: delete only our temp profiles (s.profile, never a connect --profile-dir)
 const DAEMON_MARK = 'browse/daemon.mjs', CHROME_MARK = OWNER_MARK, PROFILE_MARK = 'mis-browse-profile-';
@@ -123,7 +124,9 @@ export async function stop(dir) {
   const up = await live(s), daemon = up || ours(s.pid, daemonOf(dir)), chrome = ours(s.chromePid, ...chromeOf(s));
   if (up) await request(s, '/stop', {}, 5000).catch(() => {});
   for (let i = 0; i < 100 && daemon && alive(s.pid); i++) await sleep(100);
-  kill(s.pid, daemonOf(dir));
+  // a killed process keeps its pid until its parent reaps it: return only once the daemon we killed is gone
+  const killed = kill(s.pid, daemonOf(dir));
+  for (let i = 0; i < 30 && killed && alive(s.pid); i++) await sleep(100);
   for (let i = 0; i < 50 && chrome && alive(s.chromePid); i++) await sleep(100);
   kill(s.chromePid, ...chromeOf(s));
   for (let i = 0; i < 30 && chrome && alive(s.chromePid); i++) await sleep(100);

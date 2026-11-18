@@ -43,8 +43,10 @@ export function parsePlanDoc(md) {
   for (const x of tasks) if (!x.acceptance.length) missing.push(`acceptance criteria of task ${x.id}`);
   const ui = body.ui?.map((l) => (/^[\s*_-]*$/.test(l) ? '' : (bullets([l])[0] ?? l.trim()))).filter(Boolean); // only separator lines (`---`) drop; a non-bullet line stays text
   const none = ui?.length === 1 && /^(none|없음)\.?$/i.test(ui[0]);
-  // "none" with more text (`- none (CLI only)`) is refused, never read as no ui: that would skip the design gate
-  if (ui && (!ui.length || (ui.length === 1 && !none && /^(none|없음)(?![a-z])/i.test(ui[0])))) missing.push('screens under ## UI (or "none")');
+  // "none" with more text (`- none (CLI only)`) is refused, never read as no ui: that would skip the design gate; so are
+  // N/A, 해당 없음 and No UI, which are neither "none" nor a screen (no ui: true either)
+  const unclear = ui?.length === 1 && !none && /^(none|없음|n\/a|해당\s*(사항\s*)?없음|no\s+ui)(?![a-z])/i.test(ui[0]);
+  if (ui && (!ui.length || unclear)) missing.push('screens under ## UI (or "none")');
   const plan = {
     goal: (body.goal ?? []).map((l) => l.trim()).filter(Boolean).join(' '),
     ...(bullets(body.constraints ?? []).length ? { constraints: bullets(body.constraints) } : {}),
@@ -53,7 +55,7 @@ export function parsePlanDoc(md) {
     tasks,
     howToRun: bullets(body.verification ?? []).map((c) => c.replace(/^`(.+)`$/, '$1')),
     ...(bullets(body.riskFlags ?? []).length ? { riskFlags: bullets(body.riskFlags).map((x) => x.toLowerCase()) } : {}),
-    ...(ui?.length && !none ? { ui: true } : {}),
+    ...(ui?.length && !none && !unclear ? { ui: true } : {}),
   };
   return { plan, missing };
 }

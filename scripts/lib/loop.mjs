@@ -72,7 +72,8 @@ export function loopDecision(loop, run, v, reentrant = false, fresh = false) {
   const state = run?.state.state;
   if (state === 'REPORTED' && v?.verdict === 'VERIFIED' && fresh) return { end: 'verified', message: `Make It Ship loop finished: run ${run.state.runId} is REPORTED with verdict VERIFIED.` };
   if (state === 'BLOCKED') return { message: `Make It Ship loop paused: run ${run.state.runId} is BLOCKED (${run.state.blockedReason ?? 'needs the user'}). The user must resolve it; the loop resumes on the next stop after that.` };
-  if (state === 'AWAITING_APPROVAL') return { message: `Make It Ship loop paused: run ${run.state.runId} is waiting for the user to approve the plan (mis approve plan). The loop resumes after that.` };
+  // G10: an unattended run records its own approval (its first mis task start), so nothing waits for the user there
+  if (state === 'AWAITING_APPROVAL' && !run.state.unattended) return { message: `Make It Ship loop paused: run ${run.state.runId} is waiting for the user to approve the plan (mis approve plan). The loop resumes after that.` };
   if (loop.iteration >= loop.max) return { end: 'limit', message: `Make It Ship loop stopped at its iteration limit (${loop.max}) without a VERIFIED report. Tell the user what is left.` };
   // No progress between re-entrant stops → pause instead of nagging (the host also caps consecutive blocks).
   const sig = JSON.stringify([run?.state.runId, state, run?.state.plan?.tasks?.map((t) => t.status), run?.state.evidence?.length, run?.state.reviews?.length, v?.verdict, v?.reasons]);

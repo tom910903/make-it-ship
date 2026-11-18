@@ -157,9 +157,12 @@ export const KNOWN_MCP = {
   exa: { about: 'web search', env: ['EXA_API_KEY'], args: ['--', 'npx', '-y', 'exa-mcp-server'] },
 };
 
+/** Claude Code's user config file: ~/.claude.json, or $CLAUDE_CONFIG_DIR/.claude.json when that is set. */
+export const claudeJsonPath = () => (process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(dirname(claudeDir()), '.claude.json'));
+
 /** Registered MCP servers by scope: user (~/.claude.json or $CLAUDE_CONFIG_DIR/.claude.json), local (its projects entry), project (.mcp.json). */
 export function mcpRegistrations(root) {
-  const cj = process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(dirname(claudeDir()), '.claude.json');
+  const cj = claudeJsonPath();
   const read = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return {}; } };
   const user = read(cj);
   return { user: Object.keys(user.mcpServers ?? {}), local: Object.keys(user.projects?.[root]?.mcpServers ?? {}), project: root ? Object.keys(read(join(root, '.mcp.json')).mcpServers ?? {}) : [] };

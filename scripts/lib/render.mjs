@@ -2,14 +2,18 @@
 import { readFileSync } from 'node:fs';
 import { evidenceStatus, currentReviews, requiredReviews, verdict } from './verdict.mjs';
 import { renderDebt } from './debt.mjs';
+import { REPORT_DIR } from './tree-hash.mjs';
 
 const latestEvidence = (state) => new Map((state.evidence ?? []).map((e) => [e.check, e]));
+// G10: approvals an unattended run recorded by itself ('plan' once the gates passed, 'continue' per runtime extension)
+const autoCount = (s, action) => (s.approvals ?? []).filter((a) => a.auto && a.action === action).length;
 
 export function renderStatus(s, ctx) {
   const L = [];
   L.push(`MIS run ${s.runId} · ${s.state} · mode ${s.mode ?? 'unset'}${s.modeReasons?.length ? ` (${s.modeReasons.join('; ')})` : ''}`);
   if (s.plan) L.push(`Goal: ${s.plan.goal}`);
   if (s.riskFlags?.length) L.push(`Risk flags: ${s.riskFlags.join(', ')}`);
+  if (s.unattended) L.push(`Unattended: the plan approval and runtime-limit extensions are recorded automatically (the approval by the first mis task <id> start or mis worktree add <id>, once the gates pass); runtime extensions so far: ${autoCount(s, 'continue')}`);
   if (s.blockedReason) L.push(`Blocked: ${s.blockedReason}`);
   const tasks = s.plan?.tasks ?? [];
   if (tasks.length) {
@@ -35,7 +39,7 @@ export function renderStatus(s, ctx) {
     for (const q of open) L.push(`  ${q.id} (${q.impact}) ${q.question}`);
   }
   const decide = [];
-  if (s.state === 'AWAITING_APPROVAL') decide.push('approve the plan (mis approve plan)');
+  if (s.state === 'AWAITING_APPROVAL' && !s.unattended) decide.push('approve the plan (mis approve plan)');
   for (const q of open) if (q.impact === 'HIGH') decide.push(`answer ${q.id}: ${q.question}`);
   if (s.state === 'BLOCKED') decide.push(`resolve blocker: ${s.blockedReason}`);
   if (decide.length) {
@@ -51,9 +55,11 @@ export function renderStatus(s, ctx) {
 const list = (items, empty) => (items.length ? items.map((i) => `- ${i}`).join('\n') : empty);
 
 /**
- * @param data {state, ctx, verdict, changes: {status,path}[], warnings: string[] (listed in §6, not in the verdict), generatedAt}
+ * @param data {state, ctx, verdict, changes: {status,path}[], warnings: string[] (listed in §6, not in the verdict),
+ *   gateDecisions: decisions an unattended run took in place of the approval gate's questions (§8),
+ *   gateUnreadable: numbers of decisions.jsonl lines that could not be read for them (§8), generatedAt}
  */
-export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], generatedAt }) {
+export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], gateDecisions = [], gateUnreadable = [], generatedAt }) {
   const latest = latestEvidence(s);
   const tasks = s.plan?.tasks ?? [];
   const evRows = (s.evidence ?? []).map((e) => `| ${e.id} | ${e.check} | \`${(e.argv ?? []).join(' ')}\` | ${e.exitCode ?? '—'} | ${e.status}${e.reason ? ` (${e.reason})` : ''} | ${evidenceStatus(e, ctx)} | ${e.endedAt ?? ''} |`);
@@ -92,6 +98,9 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
     if (b.status === 'REGRESSION' || b.status === 'WARN') decisions.push(`성능 ${b.status === 'REGRESSION' ? '회귀' : '저하 경고'}: ${b.check} 중앙값 ${b.baselineMs}ms → ${b.medianMs}ms (${b.deltaPct > 0 ? '+' : ''}${b.deltaPct}%)`);
   }
   if (ctx.changedManifests?.length) decisions.push(`의존성 매니페스트 변경: ${ctx.changedManifests.join(', ')}`);
+  if (s.unattended) decisions.push(`무인 실행 (mis start --unattended): mis가 묻지 않고 계획 승인 ${autoCount(s, 'plan')}건과 실행 시간 연장 ${autoCount(s, 'continue')}건을 기록했다.`);
+  for (const d of gateDecisions) decisions.push(`승인 단계 질문 대신 에이전트가 정한 결정: ${d.decision} — ${d.rationale} (${d.id}${d.active ? '' : `, ${d.supersededBy}로 대체됨`})`);
+  if (gateUnreadable.length) decisions.push(`${REPORT_DIR}/decisions.jsonl의 ${gateUnreadable.slice(0, 10).join(', ')}번째 줄${gateUnreadable.length > 10 ? ` 등 (총 ${gateUnreadable.length}줄)` : ''}은 JSON 객체로 읽을 수 없어 위 결정 목록에 넣지 못했다 — 그 줄을 직접 확인해야 한다.`);
   decisions.push('원격 push·PR·배포는 사용자 승인 후에만 수행한다.');
   const howto = [...(s.plan?.howToRun ?? []).map((c) => `\`${c}\``),
     ...ctx.required.map((n) => latest.get(n)?.argv).filter(Boolean).map((a) => `\`${a.join(' ')}\` (필수 check 재실행)`)];

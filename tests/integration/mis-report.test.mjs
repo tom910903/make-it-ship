@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, write, mis, passingReview } from '../helpers.mjs';
+import { stateRoot } from '../../scripts/lib/state.mjs';
 
 const CFG = { version: 1, checks: { unit: { argv: ['node', '--test', 'test.mjs'] } } };
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json ?? r.out; };
@@ -172,4 +173,64 @@ test('a passing code review must say what it checked: header-only, no changed fi
   assert.ok(rec.runId && rec.baseCommit && rec.treeHash, 'run, base and reviewed tree are recorded');
   assert.equal(ok(mis(dir, ['verdict'])).verdict, 'VERIFIED');
   assert.equal(add('BLOCKING: 1\nMAJOR: 0\n').code, 0, 'a review with blocking issues needs no body: it can only fail the run');
+});
+
+// G10: the report says a run was unattended, what mis recorded without asking, and the decisions taken in place of the
+// approval gate's questions (mis decision add, "source": "approval-gate", recorded at or after the run started).
+test('report of an unattended run: section 8 says so, counts the automatic approvals and extensions, and lists this run\'s approval-gate decisions', () => {
+  const dir = makeRepo({ '.make-it-ship.json': CFG, 'lib.mjs': 'export const add = (a, b) => a + b;\n',
+    'test.mjs': "import {test} from 'node:test'; import assert from 'node:assert'; import {add} from './lib.mjs'; test('add', () => assert.equal(add(1,2),3));\n" });
+  const decide = (d) => ok(mis(dir, ['decision', 'add', JSON.stringify(d)]));
+  decide({ decision: 'Earlier gate choice', rationale: 'taken before this run', source: 'approval-gate' });
+  ok(mis(dir, ['start', '--input', 'add mul', '--unattended']));
+  decide({ decision: 'Name it mul', rationale: 'taste: the short name the request uses', scope: 'plan', source: 'approval-gate' });
+  decide({ decision: 'Autoplan choice', rationale: 'autoplan P1: completeness', source: 'autoplan' });
+  ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'Add mul()', tasks: [{ id: 'T1', title: 'mul', acceptance: ['mul(2,3)===6'] }] }) }));
+  ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
+  ok(mis(dir, ['review', 'add', 'plan-critic', '-'], { input: 'VERDICT: ACCEPT\nBLOCKING: 0\nMAJOR: 0\n\nLooks fine.\n' }));
+  ok(mis(dir, ['task', 'T1', 'start']));
+  write(dir, { 'lib.mjs': 'export const add = (a, b) => a + b;\nexport const mul = (a, b) => a * b;\n' });
+  const root = stateRoot(dir), f = join(root, 'runs', readFileSync(join(root, 'current'), 'utf8').trim(), 'state.json');
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt: new Date(Date.now() - 1000).toISOString() }));
+  assert.equal(ok(mis(dir, ['check', 'unit'])).status, 'PASS', 'past the deadline: extended, not blocked');
+  ok(mis(dir, ['task', 'T1', 'done']));
+  const md = readFileSync(join(dir, ok(mis(dir, ['report'])).path), 'utf8');
+  const s8 = md.split('## 8. ')[1].split('## 9. ')[0];
+  assert.match(s8, /무인 실행[^\n]*계획 승인 1건[^\n]*실행 시간 연장 1건/);
+  assert.match(s8, /Name it mul — taste: the short name the request uses/);
+  assert.doesNotMatch(md, /Earlier gate choice/, 'recorded before the run started');
+  assert.doesNotMatch(md, /Autoplan choice/, 'another source');
+  assert.match(md, /실행 시간·재시도 상한만 강제한다[^\n]*무인 실행[^\n]*재시도 상한만 남는다/);
+  const attended = quickRun();
+  ok(mis(attended, ['task', 'T1', 'done']));
+  assert.doesNotMatch(readFileSync(join(attended, ok(mis(attended, ['report'])).path), 'utf8').split('## 8. ')[1].split('## 9. ')[0], /무인 실행/, 'an attended report has no such line');
+});
+
+// G10 fix M1: one unreadable line (a merge conflict, a `null`) must not stop the report or drop decisions silently.
+test('report of an unattended run: unreadable lines in decisions.jsonl are named in section 8 by number, and the readable decisions are still listed', () => {
+  const dir = makeRepo({ '.make-it-ship.json': CFG });
+  ok(mis(dir, ['start', '--input', 'x', '--unattended']));
+  const decide = (d) => ok(mis(dir, ['decision', 'add', JSON.stringify(d)]));
+  decide({ decision: 'First choice', rationale: 'taste one', source: 'approval-gate' });
+  appendFileSync(join(dir, 'docs', 'make-it-ship', 'decisions.jsonl'), '<<<<<<< HEAD\nnull\n');
+  decide({ decision: 'Second choice', rationale: 'taste two', source: 'approval-gate' });
+  const r = mis(dir, ['report']);
+  assert.equal(r.code, 0, r.err);
+  const s8 = readFileSync(join(dir, r.json.path), 'utf8').split('## 8. ')[1].split('## 9. ')[0];
+  assert.match(s8, /First choice — taste one/);
+  assert.match(s8, /Second choice — taste two/);
+  assert.match(s8, /docs\/make-it-ship\/decisions\.jsonl[^\n]*2, 3번째 줄/);
+});
+
+test('report of an unattended run: at most 10 unreadable decisions.jsonl line numbers are shown, with the total', () => {
+  const dir = makeRepo({ '.make-it-ship.json': CFG });
+  ok(mis(dir, ['start', '--input', 'x', '--unattended']));
+  ok(mis(dir, ['decision', 'add', JSON.stringify({ decision: 'Kept choice', rationale: 'taste', source: 'approval-gate' })]));
+  appendFileSync(join(dir, 'docs', 'make-it-ship', 'decisions.jsonl'), 'null\n'.repeat(12)); // lines 2-13
+  const r = mis(dir, ['report']);
+  assert.equal(r.code, 0, r.err);
+  const s8 = readFileSync(join(dir, r.json.path), 'utf8').split('## 8. ')[1].split('## 9. ')[0];
+  assert.match(s8, /decisions\.jsonl의 2, 3, 4, 5, 6, 7, 8, 9, 10, 11번째 줄 등 \(총 12줄\)은/);
+  assert.doesNotMatch(s8, /11, 12/);
+  assert.match(s8, /Kept choice — taste/);
 });

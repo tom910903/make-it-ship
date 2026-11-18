@@ -66,3 +66,21 @@ test('resume survives a damaged running marker and a stray file: a dead pid is r
   assert.equal(r.interruptedChecks.length, 1);
   assert.ok(!existsSync(join(running, '999999.json')), 'damaged marker of a dead pid removed');
 });
+
+// G10: an unattended run awaiting approval resumes with the task start that records the approval, never mis approve plan.
+test('resume of an unattended run awaiting approval names mis task <id> start for the first TODO task whose dependsOn are done; an attended run still names mis approve plan', () => {
+  const plan = { goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'], dependsOn: ['T2'] }, { id: 'T2', title: 'u', acceptance: ['b'] }] };
+  const resumed = (...flags) => {
+    const dir = makeRepo({ '.make-it-ship.json': CFG });
+    ok(mis(dir, ['start', '--input', 'x', ...flags]));
+    ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify(plan) }));
+    ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
+    return ok(mis(dir, ['resume']));
+  };
+  const u = resumed('--unattended');
+  assert.equal(u.state, 'AWAITING_APPROVAL');
+  assert.ok(u.next.some((n) => /^unattended: mis task T2 start records the plan approval once the gates pass/.test(n)), u.next.join('\n'));
+  assert.ok(!u.next.some((n) => /approve plan/.test(n)), u.next.join('\n'));
+  const a = resumed();
+  assert.ok(a.next.includes('plan approval: mis approve plan'), a.next.join('\n'));
+});

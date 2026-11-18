@@ -30,7 +30,7 @@ export function renderHud(s, ctx, cost, color = false) {
   const done = tasks.filter((t) => t.status === 'DONE').length;
   const usd = typeof cost?.total_cost_usd === 'number' ? ` · $${cost.total_cost_usd.toFixed(2)}` : '';
   const v = verdict(s, ctx).verdict;
-  return `${c('bold+cyan', 'MIS ▸')} ${c('cyan', s.state)} · T${done}/${tasks.length} · ${checks || 'no checks'} · ${c(`${VERDICT_COLOR[v]}+bold`, v)}${usd}`;
+  return `${c('bold+cyan', 'MIS ▸')} ${c('cyan', s.state)}${s.unattended ? ` ${c('yellow', 'unattended')}` : ''} · T${done}/${tasks.length} · ${checks || 'no checks'} · ${c(`${VERDICT_COLOR[v]}+bold`, v)}${usd}`;
 }
 
 /** 10-cell bar plus percentage, e.g. `ctx ████░░░░░░ 42%`, colored by threshold. */
@@ -76,13 +76,15 @@ function agentRows(c, list, now) {
 
 /**
  * The parts after the head, in `items` order (hud-items.mjs; `br` starts a new row, agents-list adds its own rows).
+ * With `run` in `items` the `head` renders where `run` stands instead, and every non-empty row is a line of its own.
  * `host` is the Claude Code statusLine input for the parts read straight from it (effort, cost, prompt cache, PR, ...);
  * the rest comes from hud-sources.mjs and tracking.mjs (`stats` is read from the transcript).
  */
-export function renderExtras({ style, loop, frozen, agents, todo, branch, model, ctxPct, limits, host = {}, repo, gitStatus, promptAt, stats, agentList, apiKey, items = ONE_ROW_ITEMS, color = false, now = Date.now() }) {
+export function renderExtras({ head, style, loop, frozen, agents, todo, branch, model, ctxPct, limits, host = {}, repo, gitStatus, promptAt, stats, agentList, apiKey, items = ONE_ROW_ITEMS, color = false, now = Date.now() }) {
   const c = painter(color);
   const cost = host.cost ?? {}, cache = host.prompt_cache, spend = limits?.spend_limit, g = gitStatus;
   const part = {
+    run: () => head || null,
     style: () => (style && style !== 'off' ? `style ${c('magenta', style === 'ultra' ? 'ULTRA' : style)}` : null),
     loop: () => (loop?.active ? `loop ${c(level((loop.iteration / loop.max) * 100), `${loop.iteration}/${loop.max}`)}` : null),
     frozen: () => (frozen ? `frozen ${c('yellow', frozen)}` : null),
@@ -133,6 +135,7 @@ export function renderExtras({ style, loop, frozen, agents, todo, branch, model,
     if (Array.isArray(p)) rows.push(...p.map((r) => [r]), []);
     else if (p) rows.at(-1).push(p);
   }
+  if (items.includes('run')) return rows.filter((r) => r.length).map((r) => r.join(' · ')).join('\n');
   return [rows[0].map((p) => ` · ${p}`).join(''), ...rows.slice(1).filter((r) => r.length).map((r) => r.join(' · '))].join('\n');
 }
 
@@ -154,6 +157,7 @@ export async function statusLine(input, { items, config = null, color = false, c
     ? renderHud(run.state, (await import('./lib/commands.mjs')).verdictContext(run, cwd), items.includes('cost') ? null : input.cost, color)
     : `${painter(color)('bold+cyan', 'MIS ▸')} idle`;
   const extras = renderExtras({
+    head,
     style: await part(() => currentStyle(input.session_id)),
     loop: await part(() => { const l = readLoop(cwd); return !l.session || !input.session_id || l.session === input.session_id ? l : null; }),
     branch: await part(() => execFileSync('git', ['branch', '--show-current'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()),
@@ -190,7 +194,7 @@ export async function statusLine(input, { items, config = null, color = false, c
     if (r?.trim()) tail = ` | ${r.trim().split('\n')[0]}`;
   }
   const [first, ...more] = extras.split('\n');
-  return [head + first + tail, ...more].join('\n');
+  return [(items.includes('run') ? '' : head) + first + tail, ...more].join('\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -15,7 +15,7 @@ Absorbs: gstack context-restore/context-save · OMC cancel, notepad, state.
    - a bug fix or failing-test task with **no recorded failing check yet**: reproduce first (`mis check <name>` before changing code, then the debug phase with `mis note rootcause`), exactly as a fresh run would. Resuming never skips the reproduction step.
    - a check whose process died: re-run it with `mis check <name>`.
    - BLOCKED by a limit (runtime or retries): explain it in one sentence; only the user can lift it (`mis approve continue`, which asks them). Any other BLOCKED reason needs the cause fixed first.
-   - AWAITING_APPROVAL: present the plan again and run `mis approve plan`.
+   - AWAITING_APPROVAL: present the plan again and run `mis approve plan`; in an unattended run (`mis status` shows `Unattended:`) run the `mis task <id> start` that `mis resume` names instead, which records the approval once the gates pass (a refusal names the gate to fix).
 4. Whenever you stop (finished, blocked by a limit, or waiting for approval), run `mis verdict` (or `mis status`) **at that moment** and quote that verdict — never one you saw earlier in the session.
 5. Then continue the normal flow from the right phase of `/make-it-ship:run` (read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md`). Stale evidence must be re-run before any verdict.
 

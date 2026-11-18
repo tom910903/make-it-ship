@@ -53,3 +53,13 @@ test('review parser is strict', () => {
   assert.throws(() => parseReview('BLOCKING: none\nMAJOR: 0\n'), /BLOCKING/);
   assert.throws(() => parseReview('**BLOCKING: 0**\nMAJOR: 0\n'), /BLOCKING/);
 });
+
+// G10: an unattended run says so, counts the runtime extensions mis recorded, and does not ask for the plan approval.
+test('status of an unattended run: an Unattended: line counts the automatic extensions; "Needs your decision" no longer lists the plan approval', () => {
+  const s = { ...state, unattended: true, approvals: [{ action: 'continue', auto: true, deadlineAt: 'd1' }, { action: 'continue', auto: true, deadlineAt: 'd2' }, { action: 'continue' }] };
+  const out = renderStatus(s, ctx);
+  assert.match(out, /^Unattended: the plan approval and runtime-limit extensions are recorded automatically \(the approval by the first mis task <id> start or mis worktree add <id>, once the gates pass\); runtime extensions so far: 2$/m);
+  assert.doesNotMatch(out, /approve the plan/);
+  assert.match(out, /\nNeeds your decision:\n  - answer Q1: Which IdP\?\nVerdict now:/);
+  assert.doesNotMatch(renderStatus(state, ctx), /Unattended/, 'attended: no such line');
+});

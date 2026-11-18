@@ -49,6 +49,7 @@ async function hud([sub, ...names], cwd) {
     const bad = list.filter((n) => !isItem(n));
     if (bad.length) throw new Error(`unknown HUD item ${bad.join(', ')} (known: ${Object.keys(HUD_ITEMS).join(', ')})`);
     if (!br && list.includes('br')) throw new Error('br goes only in a custom list: mis hud set <item...> with br where a new row starts');
+    if (!br && list.includes('run')) throw new Error('run goes only in a custom list: mis hud set <item...> with run where the MIS run segment goes');
     return list;
   };
   const presets = Object.keys(PRESETS).join('|');

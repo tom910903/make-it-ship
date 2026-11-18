@@ -4,7 +4,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { browserLock, makeRepo, mis, MIS, write } from '../helpers.mjs';
@@ -17,15 +17,15 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const asCheck = (name) => ({ MIS_CLI: MIS, ...(name === undefined ? {} : { MIS_CHECK: name }) });
 
-// Stand-in daemon: answers like daemon.mjs (state.json with pid/port/token, /status, exits on /stop), the state written after
-// argv[3] ms (a slow start); its command line is `browse/daemon.mjs <dir>` like the real one. It ends by itself after
-// 2 minutes, so a failed test leaves nothing running.
+// Stand-in daemon: answers like daemon.mjs (state.json with pid/port/token, /status, exits on /stop unless argv[4] is
+// "stay"), the state written after argv[3] ms (a slow start); its command line is `browse/daemon.mjs <dir>` like the real
+// one. It ends by itself after 2 minutes, so a failed test leaves nothing running.
 const FAKE = join(mkdtempSync(join(tmpdir(), 'mis-fake-daemon-')), 'browse', 'daemon.mjs');
 mkdirSync(dirname(FAKE));
 writeFileSync(FAKE, `import { createServer } from 'node:http';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 const dir = process.argv[2];
-const server = createServer((req, res) => res.end(JSON.stringify({ ok: true, result: { running: true, pid: process.pid, stateDir: dir } }), () => { if (req.url === '/stop') process.exit(0); }));
+const server = createServer((req, res) => res.end(JSON.stringify({ ok: true, result: { running: true, pid: process.pid, stateDir: dir } }), () => { if (req.url === '/stop' && process.argv[4] !== 'stay') process.exit(0); }));
 server.listen(0, '127.0.0.1', () => setTimeout(() => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(dir + '/state.tmp', JSON.stringify({ pid: process.pid, port: server.address().port, token: 't' }));
@@ -53,10 +53,10 @@ for (let i = 0; i < 300 && !existsSync(st.stateDir + '/state.json'); i++) Atomic
 console.log('DAEMON pid=' + JSON.parse(readFileSync(st.stateDir + '/state.json', 'utf8')).pid);
 if (process.argv[1] === 'hang') setInterval(() => {}, 1e6);`;
 // A slow start cut off by the timeout: takes start.lock as the client does (O_EXCL: fails while an orphaned lock is left),
-// starts a stand-in that writes its state only after 6 s, and waits for the timeout.
+// starts a stand-in that writes its state only after 15 s, and waits for the timeout.
 const SLOW = `const dir = process.argv[1], fs = require('node:fs');
 fs.mkdirSync(dir, { recursive: true }); fs.closeSync(fs.openSync(dir + '/start.lock', 'wx'));
-const p = require('node:child_process').spawn(process.execPath, [${JSON.stringify(FAKE)}, dir, '6000'], { detached: true, stdio: 'ignore' }); p.unref();
+const p = require('node:child_process').spawn(process.execPath, [${JSON.stringify(FAKE)}, dir, '15000'], { detached: true, stdio: 'ignore' }); p.unref();
 console.log('DAEMON pid=' + p.pid);
 setInterval(() => {}, 1e6);`;
 const daemonPid = (tail) => Number(/DAEMON pid=(\d+)/.exec(tail)?.[1]);
@@ -85,7 +85,7 @@ test('with MIS_CLI, mis browse uses <session dir>-check-<MIS_CHECK> (-check with
 
 test('mis check stops the check\'s daemon before and after its command, also after a timeout; the session daemon stays', () => {
   const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: {
-    leak: { argv: ['node', '-e', SCRIPT], timeoutSec: 30 }, hang: { argv: ['node', '-e', SCRIPT, 'hang'], timeoutSec: 10 } } } });
+    leak: { argv: ['node', '-e', SCRIPT], timeoutSec: 30 }, hang: { argv: ['node', '-e', SCRIPT, 'hang'], timeoutSec: 20 } } } });
   ok(mis(dir, ['start', '--input', 'x']));
   const sd = browseDir(dir, {}), session = startFake(sd);
   try {
@@ -111,7 +111,7 @@ test('mis check stops the check\'s daemon before and after its command, also aft
 
 test('a timeout while the check\'s daemon is still starting: mis check waits for the start, stops the daemon and removes the orphaned start.lock', () => {
   const dir = makeRepo(), slow = `${browseDir(dir, {})}-check-slow`;
-  write(dir, { '.make-it-ship.json': { version: 1, checks: { slow: { argv: ['node', '-e', SLOW, slow], timeoutSec: 3 } } } });
+  write(dir, { '.make-it-ship.json': { version: 1, checks: { slow: { argv: ['node', '-e', SLOW, slow], timeoutSec: 10 } } } });
   ok(mis(dir, ['start', '--input', 'x']));
   try {
     for (const run of ['first', 'immediate rerun']) { // the rerun takes start.lock like the client: an orphaned lock would refuse it
@@ -142,6 +142,22 @@ test('stop kills only its own directory\'s daemon and browser: stale pids that n
     assert.equal(existsSync(join(mine, 'state.json')), false, 'the stale state is gone');
   } finally {
     for (const p of [daemon, chrome]) try { process.kill(p); } catch { /* gone */ }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('stop waits for a daemon it had to kill: when it returns the pid is gone, also while this process is the daemon\'s parent', async () => {
+  const { stop } = await import('../../scripts/lib/browse/client.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'mis-kill-')), dir = join(root, 'h');
+  // this process's own child, not detached: killed, it stays a zombie until this process reaps it, which takes an event-loop turn
+  const pid = spawn(process.execPath, [FAKE, dir, '0', 'stay'], { stdio: 'ignore' }).pid;
+  try {
+    for (let i = 0; i < 300 && !existsSync(join(dir, 'state.json')); i++) pause(50);
+    assert.ok(existsSync(join(dir, 'state.json')), 'the stand-in started');
+    await stop(dir); // it answers /stop but keeps running: stop() waits its 10 s, then kills it
+    assert.equal(alive(pid), false, 'the daemon stop() killed is gone when stop() returns');
+  } finally {
+    try { process.kill(pid); } catch { /* gone */ }
     rmSync(root, { recursive: true, force: true });
   }
 });

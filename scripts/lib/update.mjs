@@ -133,6 +133,27 @@ export function upgradeCommands() {
   return [];
 }
 
+const truthy = (v) => ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase());
+
+/**
+ * mis doctor's `plugin-updates` check, by Claude Code's own rule (read from its 2.1.292 binary): its updater is off when
+ * DISABLE_UPDATES or DISABLE_AUTOUPDATER is truthy, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is non-empty, or ~/.claude.json
+ * has autoUpdates: false (unless installMethod is "native" and autoUpdatesProtectedForNative is true), and then it skips plugin
+ * auto-updates unless FORCE_AUTOUPDATE_PLUGINS is truthy. A variable counts when the env or the settings.json env block sets it.
+ */
+export function pluginUpdatesCheck(env, settingsEnv, claudeJson) {
+  // settings.json is hand-edited JSON: a value that is not a string, number or boolean counts as unset (String() can throw on it)
+  const value = (k, on = truthy) => [env?.[k], settingsEnv?.[k]].map((v) => (['string', 'number', 'boolean'].includes(typeof v) ? String(v) : '')).find(on);
+  const off = [['DISABLE_UPDATES'], ['DISABLE_AUTOUPDATER'], ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', Boolean]]
+    .flatMap(([k, on]) => { const v = value(k, on); return v === undefined ? [] : [`${k}=${v}`]; });
+  if (claudeJson?.autoUpdates === false && (claudeJson.installMethod !== 'native' || claudeJson.autoUpdatesProtectedForNative !== true)) off.push('autoUpdates: false in ~/.claude.json');
+  if (!off.length || value('FORCE_AUTOUPDATE_PLUGINS') !== undefined) {
+    return { name: 'plugin-updates', status: 'ok', detail: "Claude Code's updater does not skip plugin auto-updates (a marketplace's own auto-update toggle can still be off)" };
+  }
+  return { name: 'plugin-updates', status: 'warn', detail: `Claude Code skips plugin auto-updates: its updater is off (${off.join(', ')}). `
+    + 'Fix: FORCE_AUTOUPDATE_PLUGINS=1 in the env block of ~/.claude/settings.json, or run claude plugin marketplace update, then claude plugin update make-it-ship@<marketplace>.' };
+}
+
 // ---------------------------------------------------------------- maintenance (SessionStart, at most once a day)
 
 export const DEFAULT_RETAIN_DAYS = 90;

@@ -465,7 +465,7 @@ test('every external or approval-gated mis subcommand asks with and without a ru
   // the registry itself: deleting an entry fails here
   const names = (list) => list.map(([p]) => p.join(' '));
   for (const p of ['ask', 'ccg', 'benchmark-models', 'interop', 'telemetry sync', 'telemetry dashboard', 'gbrain sync', 'gbrain ingest', 'design generate', 'pair-agent start', 'ios daemon start', 'ios mint', 'android daemon start', 'android mint']) assert.ok(names(EXTERNAL_MIS).includes(p), p);
-  for (const p of ['approve proposal', 'deploy setup', 'deploy run', 'canary', 'ios sync', 'redact file', 'layout write']) assert.ok(names(APPROVAL_MIS).includes(p), p);
+  for (const p of ['approve proposal', 'deploy setup', 'deploy run', 'canary', 'ios sync', 'redact file', 'layout write', 'start']) assert.ok(names(APPROVAL_MIS).includes(p), p);
   assert.match(classify(bash(`${M} deploy run --auto-revert`), ctx).reason, /rolls back/, 'the question names the revert');
 });
 
@@ -595,4 +595,223 @@ test('the mis layout write question names the files it may write, from the confi
   const plain = storedRepo({ '.make-it-ship.json': { version: 1, checks: {}, layout: { paths: ['**'] } } });
   assert.match(classify({ tool_name: 'Bash', tool_input: { command: `${M9F} layout write` }, cwd: plain }, { ...ctx, repoRoot: plain }).reason, /\.ai\/structure\.md/);
   rmf(r, { recursive: true, force: true }); rmf(plain, { recursive: true, force: true });
+});
+
+// G10: `mis start --unattended` pre-approves the run's own plan approval and runtime extensions, so the guard asks for it
+// once, with or without a run, also when it cannot tell whether the command passes the flag (flag contract, F1).
+test('mis start --unattended asks with and without a run, also through forms that hide the flag; quoted --input/--plan values pass', () => {
+  const P = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  const asks = [
+    'mis start --input x --unattended', 'mis start --plan docs/make-it-ship/plans/p.md --unattended', `${P} start --unattended --input x`,
+    `mis() { ${P} "$@"; }; mis start --input x --unattended`,
+    'F=--unattended; mis start --input x $F', 'mis start --input x $(printf -- --unattended)', 'mis start --input x --un$(printf attended)',
+    'mis start --input x $F', 'mis start --input x ${F}', 'mis start --input x `printf -- --unattended`',
+    'ARGS="--input x --unattended"; mis start $ARGS', 'mis start --input $(cat req.md)', 'mis start --input `cat req.md`',
+    'm() { mis start --input $1; }; m "x --unattended"', 'mis start --input x --{un,}attended', 'mis $SUB --input x --unattended', 'mis st$(echo art) --input x --unattended',
+  ];
+  const allows = ['mis start --input x', 'mis start --input "$REQ"', 'mis start --input "$(cat req.md)"', 'mis start --plan "$PLAN"', `${P} start --input req.md`, 'mis status'];
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of asks) assert.equal(d(bash(cmd), c), 'ask', cmd);
+    for (const cmd of allows) assert.equal(d(bash(cmd), c), 'allow', cmd);
+  }
+  const q = classify(bash('mis start --input x --unattended'), ctx).reason;
+  for (const re of [/plan approval once the plan gates pass/, /risk flags included/, /runtime-limit extensions, so the run has no time cap/,
+    /taste decisions are made by the agent and recorded/, /changes to the scope or your stated constraints/, /the retry limit/, /the loop's --max and its stall pause/,
+    /push, package installs, sending content to other services, and every other guard question/]) assert.match(q, re);
+  const hidden = classify(bash('mis start --input x $F'), { ...ctx, activeRun: false }).reason;
+  assert.match(hidden, /cannot tell whether this mis start passes --unattended/);
+  assert.match(hidden, /plan approval once the plan gates pass/, 'the same question, with why the guard asks');
+  // every other approval still asks as before (policy.mjs:248), in unattended runs too: the guard never reads the run's flag
+  for (const cmd of ['mis approve plan', 'mis approve continue', 'mis approve config']) assert.equal(d(bash(cmd)), 'ask', cmd);
+});
+
+// G10 fix B1, round 3 (fail closed): a subcommand word that still holds an expansion after the parser resolved what it can hides
+// which mis command runs and with what (`mis {start,} … --unattended`, `mis $S plan`): ask. Only the wrapper's "$@" / "$*" pass.
+test('a mis subcommand that still holds an expansion asks (it could be an approval or an unattended start); only the wrapper forms "$@" and "$*" pass', () => {
+  const P = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  const asks = ['mis {start,} --input x --unattended', 'mis st{a,}rt --input x --unattended', 'mis $(echo start --unattended) --input x',
+    'mis `echo start --unattended` --input x', 'mis st$(echo art) --input x --unattended', 'mis {approve,} plan', 'mis $(echo approve) plan', 'mis st*rt --input x',
+    // fix round 2: a word the guard resolved from a same-command assignment or a function argument, which bash splits
+    'SUB="start --unattended"; mis $SUB --input x', 'A="start --input x --unattended"; mis $A', 'f() { mis $1 --input x; }; f "start --unattended"', 'S="approve plan"; mis $S',
+    'S="$(echo start) $(echo --unattended)"; mis $S --input x',
+    // fix round 2 (N1): an array expands to several words, so it is no simple parameter
+    'ARGS=(start --input x --unattended); mis "${ARGS[@]}"', 'ARGS=(approve plan); mis "${ARGS[@]}"', 'mis "${ARGS[@]}"',
+    // coordinator decision: a command substitution in the subcommand asks even when quoted, because an assignment or a function
+    // argument holding one reaches the guard as the same word and bash splits its output
+    'mis "$(echo start)" --input x', `SUB="$(echo 'start --unattended')"; mis $SUB`, `f() { mis $1 --input x; }; f "$(echo 'start --unattended')"`, `S="$(echo 'approve plan')"; mis $S`,
+    // round 3: any expansion left in the subcommand word asks (quoted $(…) without spaces, two-step assignments, plain variables)
+    'g() { echo start --unattended; }; SUB="$(g)"; mis $SUB --input x', 'SUB="$(<s.txt)"; mis $SUB --input x', 'f() { mis $1 --input x; }; f "$(g)"', 'mis "$(g)"', 'mis "$(pwd)"',
+    'X="start --unattended"; SUB="$X"; mis $SUB --input x', 'X="approve plan"; S="$X"; mis $S', 'mis $SUB status', 'mis ${SUB} status', 'export S=approve; mis $S plan'];
+  const allows = [`mis() { ${P} "$@"; }; mis status`, `mis() { ${P} "\${@}"; }; mis status`, `mis() { ${P} "$*"; }; mis status`, `mis() { ${P} "$@"; }`,
+    `mis() { ${P} "$@"; }; mis check unit`, `mis() { ${P} "$@"; }; mis start --input "$(cat req.md)"`, `mis() { ${P} "$@"; }; mis start --plan p.md`,
+    'run() { node "$SCRIPT" "$@"; }; run lint', 'node scripts/x.mjs "$@"', 'npm test -- tests/unit/*.test.mjs', 'for f in tests/*.test.mjs; do node $f; done', 'SUB=status; mis $SUB'];
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of asks) assert.equal(d(bash(cmd), c), 'ask', cmd);
+    for (const cmd of allows) assert.equal(d(bash(cmd), c), 'allow', cmd);
+  }
+  assert.match(classify(bash('mis {approve,} plan'), { ...ctx, activeRun: false }).reason, /the mis subcommand \{approve,\} cannot be resolved here; it could be an approval or an unattended start — needs your approval/);
+  // N2: with --unattended or an unresolved expansion among the words, the question also says what an unattended start pre-approves
+  for (const cmd of ['SUB="start --unattended"; mis $SUB --input x', 'mis {start,} --input x --unattended', 'ARGS=(start --input x --unattended); mis "${ARGS[@]}"']) {
+    assert.match(classify(bash(cmd), ctx).reason, /needs your approval \[if it is an unattended start: mis start --unattended starts an unattended run: it pre-approves this run's plan approval once the plan gates pass/, cmd);
+  }
+  assert.doesNotMatch(classify(bash('S="approve plan"; mis $S'), ctx).reason, /pre-approves/, 'a resolved word without --unattended: the generic question only');
+});
+
+// G10 fix B2: mis reads only the first --input and --plan, so the guard exempts only their values; a repeated one is checked
+test('only the first --input and --plan values are exempt: an expansion after a repeated one asks', () => {
+  for (const cmd of ['export F=--unattended; mis start --input x --input "$F"', 'export F=--unattended; mis start --plan p.md --plan "$F"',
+    'export F=--unattended; mis start --input x --plan p.md --input "$F"', 'mis start --input x --input "$(echo --unattended)"', 'mis start $F']) {
+    assert.equal(d(bash(cmd), { ...ctx, activeRun: false }), 'ask', cmd);
+  }
+  assert.equal(d(bash('mis start --input "$REQ" --plan "$PLAN"'), { ...ctx, activeRun: false }), 'allow', 'one of each stays exempt');
+  // fix round 2 (spec B2): a value that expands to several words ("$@", $*, an array) passes --unattended after it
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of ['ARGS=(x --unattended); mis start --input "${ARGS[@]}"', 'ARGS=(p.md --unattended); mis start --plan "${ARGS[@]}"',
+      'set -- x --unattended; mis start --input "$@"', 'set -- x --unattended; mis start --input $*', 'mis start --input "${ARR[@]:1}"']) assert.equal(d(bash(cmd), c), 'ask', cmd);
+    for (const cmd of ['mis start --input "$REQ"', 'mis start --input "$(cat req.md)"']) assert.equal(d(bash(cmd), c), 'allow', cmd);
+  }
+});
+
+// G10 round 3: "$@" / "$*" pass in the subcommand only as a wrapper's arguments; where the same command gives the shell its own
+// positional parameters (`set -- …`, `sh -c '…' name args`), they are the shell's and could be `start --unattended`
+test('positional parameters set in the same command make "$@" / "$*" in the subcommand ask; set options and the wrapper pass', () => {
+  const N = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of [`set -- start --unattended; ${N} "$@" --input x`, `set -- start --unattended; ${N} $* --input x`,
+      `mis() { ${N} "$@"; }; set -- start --unattended; mis "$@" --input x`, `set start --unattended; ${N} "$@" --input x`,
+      `bash -c '${N} "$@" --input x' _ start --unattended`]) assert.equal(d(bash(cmd), c), 'ask', cmd);
+    for (const cmd of ['set -e; mis status', 'set -o pipefail; mis check unit | tail', 'set -euo pipefail; mis status', `mis() { ${N} "$@"; }; mis status`,
+      `bash -c '${N} status'`]) assert.equal(d(bash(cmd), c), 'allow', cmd);
+  }
+});
+
+// G10: a quoted blank word (" ", $'\n') is a real argument: as an --input value it is the value, and as a node option's value it
+// keeps the mis.mjs path where the guard finds it, so neither hides --unattended or an approval
+test('a quoted blank --input value or node option value hides neither --unattended nor mis.mjs', () => {
+  const P = '"${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of ['export F=--unattended; mis start --input " " $F', "export F=--unattended; mis start --input $'\\n' $F", `node --title " " ${P} start --input x --unattended`]) assert.equal(d(bash(cmd), c), 'ask', cmd);
+  }
+  assert.equal(d(bash(`node -C " " ${P} approve plan`)), 'ask');
+});
+
+// The shell parser keeps a line continuation (`\` + newline) as a blank word (shell.mjs), which bash drops; skipping it in the
+// guard let a node option's blank value swallow the mis.mjs path (round 5), so the fix belongs in the parser (goal G12)
+test('a line continuation after the mis program or between node and mis.mjs is dropped like bash does', { todo: 'G12: the shell parser drops backslash-newline' }, () => {
+  const N = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of [`${N} \\\n  start --input "$(cat req.md)"`, `${N} \\\n  status`, `mis() { ${N} "$@"; }; mis \\\n  check unit`]) assert.equal(d(bash(cmd), c), 'allow', cmd);
+    assert.equal(d(bash(`${N} \\\n  start --input x --unattended`), c), 'ask');
+  }
+  assert.equal(d(bash('node \\\n  "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" approve plan')), 'ask', 'a continuation between node and mis.mjs must not hide the approval');
+});
+
+// G10 final round: zsh's argv array is the positional parameters
+test('zsh argv assignments set positional parameters, so "$@" in the subcommand asks', () => {
+  for (const cmd of ['argv=(start --unattended); mis "$@" --input x', 'argv[1]=start; mis "$@" --input x']) assert.equal(d(bash(cmd), { ...ctx, activeRun: false }), 'ask', cmd);
+});
+
+// G10 final round (spec B4): a first --input/--plan value set earlier in the same command, by export/declare/typeset/readonly/local
+// (which the parser does not resolve) or by X=… (which it does), is checked like the words bash splits it into
+test('a first --input/--plan value from a variable set in the same command asks when it holds --unattended or an expansion', () => {
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of ['export X="x --unattended"; mis start --input $X', 'declare X="x --unattended"; mis start --input $X', 'typeset X="x --unattended"; mis start --input $X',
+      'readonly X="x --unattended"; mis start --input $X', 'f() { local X="x --unattended"; mis start --input $X; }; f', 'export X="x --unattended"; mis start --input ${X}',
+      'export X="p.md --unattended"; mis start --plan $X', 'export X="$(echo x --unattended)"; mis start --input $X', 'X="$(echo x --unattended)"; mis start --input $X']) assert.equal(d(bash(cmd), c), 'ask', cmd);
+    for (const cmd of ['mis start --input "$REQ"', 'mis start --input "$(cat req.md)"', 'export REQ="fix the login bug"; mis start --input "$REQ"']) assert.equal(d(bash(cmd), c), 'allow', cmd);
+  }
+});
+
+// G10 round 6: interim rules until the shell parser is fixed (goal G12). It reads `X=(…)` as a separator (so $X becomes ''),
+// splits `${X:-a b}` at the space, leaves $IFS, and ends "$( … )" at a `"` inside it. So a mis start whose command text mentions
+// "unattended" without the exact word asks, and so does an empty program, subcommand or start argument.
+test('round 6: forms the parser misreads (arrays, ${…} with a space, $IFS, a quote inside "$( … )") ask; ordinary starts pass', () => {
+  const asks = ['F=(--unattended); mis start --input x $F', 'S=(start); mis $S --input x --unattended', 'ARGS=(--input x --unattended); mis start $ARGS',
+    'A=(x --unattended); mis start --input $A', 'S=(approve); mis $S plan', 'M=(node /p/scripts/mis.mjs); $M approve plan',
+    'mis start --input ${X:-x --unattended}', 'mis start --plan ${X:-p.md --unattended}', 'mis start --input ${X:-x --un}attended',
+    'A=("x --unattended"); mis start --input ${A[0]}', 'mis start --input x$IFS--unattended',
+    `mis start --input "$(cat <<'EOF'\nMake the 27" monitor layout work\nEOF\n)" --unattended`,
+    `mis start --input "$(cat <<'EOF'\nChange the label to "Save\nand close"\nEOF\n)" --unattended`,
+    'mis start --input "add unattended mode"']; // the last one: an accepted false positive (the text names unattended)
+  const allows = ['mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }; mis status', 'mis start --input "$(cat req.md)"', 'mis start --input "$REQ"',
+    'mis start --plan "$PLAN"', 'mis start --input /tmp/req.md', 'mis start --input "$(cat /tmp/req.md)"', 'set -euo pipefail; mis status', 'node scripts/x.mjs "$@"',
+    `bash -c 'mis() { node /abs/scripts/mis.mjs "$@"; }; mis status' sh`]; // the last one: sh -c with only $0 sets no positionals
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of asks) assert.equal(d(bash(cmd), c), 'ask', cmd);
+    for (const cmd of allows) assert.equal(d(bash(cmd), c), 'allow', cmd);
+  }
+  assert.match(classify(bash('mis start --input x$IFS--unattended'), ctx).reason, /plan approval once the plan gates pass/, 'the unattended question');
+});
+
+// G10 round 7: `sh -c '…' $X` can split $0 into positionals; a `"` inside "$( … )" ends the word early, so the rest falls into a
+// command whose name starts with whitespace (a broken parse: ask); split spellings of the flag name "attended"; node ${X:-…mis.mjs}
+test('round 7: sh -c with a split $0, a broken parse, split spellings of --unattended and node ${X:-…mis.mjs} ask; ordinary commands pass', () => {
+  const H = (body, tail) => `mis start --input "$(cat <<'EOF'\n${body}\nEOF\n)" ${tail}`;
+  const asks = ['X="_ start --input x --unattended"; bash -c \'mis "$@"\' $X', 'export X="_ start --input x --unattended"; bash -c \'mis "$@"\' $X',
+    'bash -c \'mis "$@"\' $X', 'X="_ approve plan"; bash -c \'mis "$@"\' $X',
+    H('Make the 27" monitor layout work', '--un$(printf attended)'), H('Make the 27" monitor layout work', '--un`printf attended`'),
+    H('Change the label to "Save\nand close"', '--{un,}attended'), H('Make the 27" monitor layout work', '$F'),
+    `node "\${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" start --input "$(cat <<'EOF'\nMake the 27" monitor layout work\nEOF\n)" --un$(printf attended)`,
+    'node ${X:-scripts/mis.mjs} approve plan',
+    // an odd `"` in an earlier command swallows a later mis start whole: the raw text still names it
+    `REQ="$(cat <<'EOF'\nMake the 27" monitor layout work\nEOF\n)"; mis start --input "$REQ" --unattended`,
+    `git commit -m "$(cat <<'EOF'\nFix the 27" layout\nEOF\n)" && mis start --input /tmp/req.md --unattended`,
+    `REQ="$(cat <<'EOF'\nMake the 27" monitor layout work\nEOF\n)" && mis start --input "$REQ" --unattended`,
+    `REQ="$(cat <<'EOF'\nMake the 27" monitor layout work\nEOF\n)" mis start --input x --unattended`];
+  const allows = ['mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }; mis status', 'mis start --input "$(cat req.md)"', 'mis start --input "$REQ"',
+    'mis start --input /tmp/req.md', 'grep -rn unattended scripts/', 'mis status', 'set -euo pipefail; mis status', `bash -c 'mis() { node /abs/scripts/mis.mjs "$@"; }; mis status' sh`,
+    `git commit -m "$(cat <<'EOF'\nfix the 27\\" layout\nEOF\n)"`, `git commit -m "$(cat <<'EOF'\nFix the 27" monitor layout\nEOF\n)"`,
+    `git commit -m "$(cat <<'EOF'\nSupport 5'11" heights\nEOF\n)"`, 'mis check unit && grep -rn unattended tests/', 'grep -rn "mis start --unattended" docs/'];
+  for (const cmd of asks) assert.equal(d(bash(cmd)), 'ask', cmd);
+  for (const cmd of allows) assert.equal(d(bash(cmd)), 'allow', cmd);
+  assert.match(classify(bash(H('Make the 27" monitor layout work', '$F')), ctx).reason, /could not parse[\s\S]*plan approval once the plan gates pass/);
+});
+
+// G10 round 8: the raw-text rule is gone (it read heredocs and quoted strings); a rest swallowed by an unclosed quote starts with the
+// separator the parser lost; line continuations are dropped before the rules; an unresolved program word naming mis asks
+test('round 8: heredocs, commits and continuations pass; a swallowed approval, a continuation into mis and an unresolved program naming mis ask', () => {
+  const Q = (tail) => `git commit -m "$(cat <<'EOF'\nFix the 27" layout\nEOF\n)"${tail}`;
+  const allowBoth = ["mis review add spec - <<'MIS'\nVERDICT: PASS\nBLOCKING: 0\nMAJOR: 0\n\nThe guard asks before mis start --input x --unattended.\nMIS",
+    `mis decision add - <<'MIS'\n{"decision":"ask at mis start for unattended","rationale":"x"}\nMIS`, "mis note design - <<'MIS'\nBRIEF: dashboard\nSTACK: web\n3D: none; mis start runs attended\nMIS",
+    `git commit -m "$(cat <<'EOF'\nG10: mis start --unattended asks once\nEOF\n)"`, "git commit -F - <<'EOF'\nUnattended runs: mis start --unattended asks once\nEOF",
+    'git commit -m "Unattended runs: mis start --unattended asks once"', 'grep -rnE "(mis start|unattended)" docs/', 'grep -rn "run mis start --unattended" docs/',
+    `MSG="$(cat <<'EOF'\nx\nEOF\n)"; git commit -m "$MSG"`, 'npm run build && \\\n  npm test', 'git add -A && \\\n  git commit -m "Fix login"', 'ls -la | \\\n  wc -l',
+    'cd sub; \\\n  npm test', 'mis status && \\\n  mis verdict', 'for f in a b; do \\\n  echo "$f"; \\\ndone', `git commit -m "$(cat <<'EOF'\nRename the "Save\ndraft" button\nEOF\n)"`,
+    '"${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" status', '$EDITOR notes.txt', '"$PY" scripts/mis_report.py', 'X=$(git rev-parse HEAD) && echo "$X"'];
+  const askBoth = ['$UNSET mis start --input x --unattended', 'M=(node scripts/mis.mjs); ${M[@]} start --input x --unattended'];
+  const askRun = [Q('; mis approve plan'), Q(' && node /abs/scripts/mis.mjs approve plan'), Q('\nmis approve plan'), 'cd sub && \\\n  mis approve plan',
+    'true && \\\n  sudo mis approve plan', 'X=1 \\\n  Y=2 mis approve plan', 'M=(node scripts/mis.mjs); "${M[@]}" approve plan', '${X:-node scripts/mis.mjs} approve plan',
+    'typeset -a M=(node /p/scripts/mis.mjs); $M approve plan', 'declare -a M=(node /p/scripts/mis.mjs); $M approve plan', 'M+=(node /p/scripts/mis.mjs); $M approve plan'];
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of allowBoth) assert.equal(d(bash(cmd), c), 'allow', cmd);
+    for (const cmd of askBoth) assert.equal(d(bash(cmd), c), 'ask', cmd);
+  }
+  for (const cmd of askRun) assert.equal(d(bash(cmd)), 'ask', cmd);
+});
+
+test('round 9: assignments with a blank value and continuations into commands that only name mis pass; a rest glued to the closing quote asks', () => {
+  const R = (tail) => `REQ="$(cat <<'EOF'\nMake the 27" monitor layout work\nEOF\n)"${tail}`;
+  // base (653a0ff) allowed all of these: the raw parse keeps assignments in argv, and a continuation into a command that only names mis runs no mis
+  const allowBoth = [`IFS=$'\\n'; for f in $(ls); do echo "$f"; done`, `IFS=$'\\t' read -r a b <<< "$line"`, `IFS=' ' read -r a b <<< "x y"`, 'SEP=", "; echo "a${SEP}b"',
+    `PS4='+ ' bash -x script.sh`, 'X=" " node build.mjs', 'FOO=1 \\\n  npm test', 'IFS= read -r line < notes.txt', 'case "$x" in " ") echo space;; esac',
+    'git diff --stat && \\\n  git diff scripts/mis.mjs', 'cd sub && \\\n  grep -rn mis scripts/', '"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" .',
+    // found by replaying local transcripts: a variable holding the mis command, and a quoted `)` the nested quotes leave as a program word
+    'M="node /p/scripts/mis.mjs"; $M status', `eval "$(python3 -I -c "\nimport os\nprint('U=' + os.environ.get('URL', ''))\n")"`,
+    // a helper whose body runs mis with fixed words is not a wrapper: its call's first word is no mis subcommand (the expanded body is checked)
+    `T(){ printf '%s => ' "$1"; node scripts/mis.mjs test-prompt "$1"; }; T "Please address this PR's code review comments"`,
+    // an unresolved program word that is no mis: nothing names mis after it and no assignment here gives it a mis.mjs value (round 8 asked)
+    `bash -c 'pids=(); for i in 1 2; do yes > /dev/null & pids+=($!); done; trap "kill \${pids[*]}" EXIT; npm test' # mis-browse stress`,
+    'retry() { "$@" || "$@"; }; retry npm test; node scripts/mis.mjs status', 'node -e "console.log(`a:${1}`)"; mis status',
+    'for sh in bash zsh; do $sh -c "echo hi"; done; mis status',
+    // a broken parse asks only in a command that names mis (round 8 asked here too; base allowed it)
+    `git commit -m "$(cat <<'EOF'\nFix the 27" layout\nEOF\n)" && git status`, `B=x; f() { id=$(curl -s "$B/a?f=$(python3 -I -c "import sys;print(sys.argv[1])" "$2")"); }`];
+  // zsh runs these (bash 3.2 rejects the heredoc inside "$( … )"): a character glued after the closing quote starts the swallowed rest
+  const askBoth = [R('{ mis start --input y --unattended'), R('x node /abs/scripts/mis.mjs start --input y --unattended'), R('x mis start --input "$REQ" --unattended')];
+  const askRun = ['cd sub && \\\n  nohup node /abs/scripts/mis.mjs approve plan', 'true && \\\n  sudo mis approve plan', 'X=1 \\\n  Y=2 mis approve plan',
+    `T(){ node scripts/mis.mjs approve "$1"; }; T plan`, `m() { node "\${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }; m approve plan`, "alias m='node /p/scripts/mis.mjs'; m approve plan"];
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of allowBoth) assert.equal(d(bash(cmd), c), 'allow', cmd);
+    for (const cmd of askBoth) assert.equal(d(bash(cmd), c), 'ask', cmd);
+  }
+  for (const cmd of askRun) assert.equal(d(bash(cmd)), 'ask', cmd);
 });

@@ -33,7 +33,7 @@ const outsideFreeze = (abs, dir) => !(realish(abs) + sep).startsWith(dir + sep);
 // M9-F8 debug scope: entries are real paths of files or directories.
 const outsideScope = (abs, paths) => { const r = realish(abs); return !paths.some((p) => r === p || (r + sep).startsWith(p + sep)); };
 
-import { commandsOf } from './shell.mjs';
+import { commandsOf, normalize, parseShell } from './shell.mjs';
 import { describeFindings } from './redact.mjs';
 import { BROWSE_ALWAYS_ASK, alwaysAskIn, uploadsIn } from './browse/util.mjs';
 import { browseDir } from './browse/client.mjs';
@@ -120,13 +120,15 @@ function misSub(ws, functions) {
       if (['-e', '-p', '--eval', '--print'].includes(ws[k])) return null;
       k += NODE_VALUE_FLAGS.includes(ws[k]) || /^\d+$/.test(ws[k + 1] ?? '') ? 2 : 1;
     }
-    if (/(^|\/)mis\.mjs$/.test(ws[k] ?? '')) return ws.slice(k + 1);
+    if (/(^|\/)mis\.mjs$/.test(ws[k] ?? '') || (/mis\.mjs/.test(ws[k] ?? '') && /[$`{}*?[]/.test(ws[k]))) return ws.slice(k + 1); // also ${X:-…/mis.mjs}
     if (/^\$\{?\w+\}?$/.test(ws[k] ?? '')) return ws.slice(k + 1); // unresolved variable: could be mis.mjs
     return null;
   }
   if (/(^|\/)mis\.mjs$/.test(ws[0])) return ws.slice(1);
   if (ws[0] === 'mis') return ws.slice(1); // the skills' shorthand, possibly defined in the user's shell profile
-  if (functions.has(ws[0]) && /mis\.mjs/.test(functions.get(ws[0]))) return ws.slice(1);
+  // a function or alias is a mis wrapper when it passes its arguments straight on; for a helper that runs `mis test-prompt "$1"` the
+  // call's first word is no subcommand (G10 round 9), and the parser checks the expanded call either way
+  if (functions.has(ws[0]) && /mis\.mjs["']?\s+["']?\$\{?[@*]/.test(functions.get(ws[0]))) return ws.slice(1);
   return null;
 }
 
@@ -151,10 +153,29 @@ function classifyBash(cmd, ctx, cwd) {
       (text.includes(CONFIG) && /\b(sed\s+-i|tee|mv|cp|rm)\b/.test(text)))) {
     return ask('changing .make-it-ship.json invalidates existing evidence');
   }
-  let verdict = allow, lost = false; // lost: the shell's directory can no longer be followed (cd $X, cd -, pushd)
-  for (const { argv: ws, redirects, env = [], chdir } of commands) {
+  // G10 rounds 7-9, until the parser is fixed (G12): a `"` inside "$( … )" ends the word early and the rest of the command falls into
+  // one program word that starts with the separator the parser lost (whitespace, ; & |), or with a character glued to the closing
+  // quote and then holds a mis word (`)"x mis start …`); a real program name never does, so the parse is broken: ask. Checked on the
+  // raw parse too, since normalize cuts a program word holding a `/` to its basename (shell.mjs); the mis-word test only there, since
+  // normalize puts a variable's value in one word (`M="node …/mis.mjs"; $M status`). Only for a command that names mis: what this
+  // hides is a mis approval or an unattended start, and nested quotes in valid code (`"$(python3 -c "…" "$2")"`) misparse the same way.
+  const edge = (w) => /^[\s;&|]|\s$/.test(w);
+  const broken = !/\bmis\b|mis\.mjs/.test(cmd) ? undefined : commands.map((c) => programWord(c.argv)).find(edge) ??
+    parseShell(cmd).commands.map((c) => programWord(c.argv)).find((w) => edge(w) || (/\s/.test(w) && w.split(/\s+/).some((t) => /^(?:mis|\S*mis\.mjs)$/.test(t))));
+  let verdict = broken !== undefined ? ask(`the guard could not parse this command (a quote swallowed the rest: ${show(broken, 80)}) [if it holds an unattended start: ${UNATTENDED}] — needs your approval`) : allow;
+  let lost = false; // lost: the shell's directory can no longer be followed (cd $X, cd -, pushd)
+  const positional = commands.some(setsPositional); // "$@" here may be the shell's own parameters, not a wrapper's
+  const fromVar = sameCommandVars(commands); // B4: variables set earlier in this command, for the --input/--plan value check
+  for (const { argv: raw, redirects, env = [], chdir } of commands) {
+    const { argv: ws, dropped } = joined(raw);
     if (['cd', 'pushd', 'popd'].includes(ws[0])) {
       if (ws[0] === 'cd' && ws[1] && ws[1] !== '-' && !/[$`]/.test(ws[1])) dir = resolve(dir, ws[1].replace(/^~/, homedir())); else lost = true;
+      continue;
+    }
+    // G10 round 6, until the parser follows `X=(…)` (G12): `M=(node …/mis.mjs); $M approve plan` reaches it as an empty program
+    // (an unclosed quote at the end of a heredoc commit also leaves an empty word: only an empty-valued X= marks the array case)
+    if (ws[0] === '') {
+      if (verdict.decision === 'allow' && commands.some(({ env: e = [] }) => e.some((x) => /^[A-Za-z_]\w*=$/.test(x)))) verdict = ask('a command whose name the guard reads as empty (an array assignment it cannot follow, such as M=(…); $M …): it could run anything, mis approvals included — needs your approval');
       continue;
     }
     const m = misSub(ws, functions);
@@ -168,13 +189,40 @@ function classifyBash(cmd, ctx, cwd) {
     if (r.decision === 'allow') r = misInner(m, text, ctx, dir);
     if (r.decision === 'allow') r = storedMis(m, ctx, dir, text, env, lost || chdir || (dir !== cwd && !existsSync(dir)));
     if (r.decision === 'allow') r = externalMis(m, dir, text, env);
+    if (r.decision === 'allow') r = unresolvedSub(m, positional);
+    if (r.decision === 'allow') r = hiddenUnattended(m, fromVar, cmd);
     if (r.decision === 'allow') r = outsideRepoMis(misSub(ws, functions));
     if (r.decision === 'allow') r = lastingChange(ws, misSub(ws, functions), text, redirects, dir, ctx);
     if (r.decision === 'allow' && ctx.activeRun) r = runOnly(ws, ctx, functions);
+    // G10 rounds 8-9, until G12: a program the guard cannot follow that may still run mis. After a dropped line continuation,
+    // normalize never saw the real program (`\⏎ sudo mis approve plan`), so it runs again on the joined words. An unresolved
+    // program word can be mis when a mis word follows it ($UNSET mis …, ${X:-node scripts/mis.mjs} …) or this command gives its
+    // variable a value naming mis.mjs (M=(…), typeset -a M=(…), M+=(…)); other program words ($!, "$@", a template) pass.
+    if (r.decision === 'allow' && !m && dropped && misSub(normalize(ws, new Map()).argv, functions)) r = ask(`a line continuation hides which program runs here (${show(ws.join(' '), 80)}) and it runs mis — needs your approval`);
+    const v = /^\$\{?(\w+)/.exec(ws[0] ?? '')?.[1];
+    if (r.decision === 'allow' && !m && /[$`]/.test(ws[0] ?? '') && (ws.slice(1, 3).some((w) => /^mis$|mis\.mjs/.test(w)) ||
+        (v && new RegExp(`(?:^|[\\s;&|(])${v}\\+?=[^;&|\\n]*mis\\.mjs`).test(text)))) r = ask(`${UNATTENDED} [the program word ${show(ws[0], 60)} is an expansion the guard cannot resolve and may be mis: it could be an approval or an unattended start] — needs your approval`);
     if (r.decision === 'deny') return r;
     if (r.decision === 'ask' && verdict.decision === 'allow') verdict = r;
   }
   return verdict;
+}
+
+/** shell.mjs keeps a line continuation (`\` + newline) as a word "\n" or glues it to the next word ("\ndone"); bash drops it. Until
+ *  the parser drops it (G12): leading "\n" words go, and argv[0] loses a leading newline when no space follows in it ("\nmis approve
+ *  plan" stays: that is the rest of a command an unclosed quote swallowed). Nowhere else: a blank word inside is a real argument. */
+function joined(argv) {
+  let i = 0;
+  while (argv[i] === '\n') i++;
+  const ws = argv.slice(i);
+  if (/^\n\S+$/.test(ws[0] ?? '')) ws[0] = ws[0].slice(1);
+  return { argv: ws, dropped: i > 0 || ws[0] !== argv[0] };
+}
+/** The program word of a parsed command, past leading assignments (the raw parse keeps `IFS=' ' read …` in argv) and continuations. */
+function programWord(argv) {
+  let i = 0;
+  while (/^[A-Za-z_]\w*=/.test(argv[i] ?? '')) i++;
+  return joined(argv.slice(i)).argv[0] ?? '';
 }
 
 const SQL_CLIENTS = /^(psql|mysql|mariadb|sqlite3|sqlcmd|duckdb|clickhouse-client|cockroach|snowsql|bq|mongosh)$/;
@@ -261,10 +309,11 @@ function runOnly(ws, ctx, functions) {
  * run time (printf -v, read, source) are not seen (R2-4); the daemon still refuses flags outside the allow list.
  */
 const LAUNCH_VARS = new Set(['MIS_BROWSE_CHROME_ARGS', 'MIS_BROWSER', 'MIS_BROWSER_EXE']);
+const DECLARE = ['export', 'declare', 'typeset', 'readonly', 'local']; // builtins that set variables the parser does not resolve
 function browserLaunchOverride(mis, commands) {
   if (!mis?.length) return allow; // any mis command: browse, pdf, canary and pair-agent all start the browser daemon
   const names = commands.flatMap(({ argv, env = [] }) => [...env,
-    ...(['export', 'declare', 'typeset', 'readonly', 'local'].includes(argv[0]) ? argv.slice(1).filter((w) => !w.startsWith('-')) : [])]
+    ...(DECLARE.includes(argv[0]) ? argv.slice(1).filter((w) => !w.startsWith('-')) : [])]
     .map((w) => w.split('=')[0]));
   if (!names.some((n) => LAUNCH_VARS.has(n))) return allow;
   return ask('mis with a browser launch override (MIS_BROWSE_CHROME_ARGS / MIS_BROWSER): extra flags or another executable can open a DevTools port or turn off web security — needs your approval');
@@ -293,8 +342,12 @@ export const EXTERNAL_MIS = [
   [['android', 'daemon', 'start'], 'mis android daemon start --tailnet exposes the Android QA relay (screen and input) on your tailnet', { when: '--tailnet' }],
   [['android', 'mint'], 'mis android mint grants a remote agent a token for the Android QA relay on your tailnet'],
 ];
+// G10 (option B): the one question that lets a run record its own plan approval and runtime extensions. mis takes only this
+// exact word, and nothing else sets it (a plan JSON cannot carry it; under MIS_CLI this question refuses it, mis.mjs).
+const UNATTENDED = "mis start --unattended starts an unattended run: it pre-approves this run's plan approval once the plan gates pass (plans with risk flags included) and its runtime-limit extensions, so the run has no time cap; the approval gate's taste decisions are made by the agent and recorded (mis decision add, listed in the report). Still asked, or stopping the run: changes to the scope or your stated constraints, the retry limit, the loop's --max and its stall pause, push, package installs, sending content to other services, and every other guard question";
 // M9-D: local actions that change the project or touch a deployment only after the user confirms (never silently).
 export const APPROVAL_MIS = [
+  [['start'], UNATTENDED, { when: '--unattended' }],
   [['approve', 'proposal'], 'mis approve proposal applies a self-improve change to process or skill files'],
   [['deploy', 'setup'], 'mis deploy setup --write saves the deploy configuration (commands that land-and-deploy will run)', { when: '--write' }],
   [['deploy', 'run'], 'mis deploy run --auto-revert merges and deploys, and if the health check fails it rolls back (the configured rollback command, or git revert of the merge and a redeploy)', { when: '--auto-revert', unless: '--dry-run' }],
@@ -313,6 +366,80 @@ function externalMis(mis, dir = '.', text = '', env = []) {
   if (e) return ask(`${e[1]}${detail(mis, dir, text, env)}${envNote} — data leaves this machine; needs your approval`);
   const l = APPROVAL_MIS.find(hit(mis));
   return l ? ask(`${l[1]}${detail(mis, dir, text, env)}${envNote} — needs your approval`) : allow;
+}
+
+// The wrapper forms that pass the call's arguments on ($@, "$@", ${@}, $*, "$*", ${*}): the only expansions let through
+const PARAM = /\$(?:[@*]|\{[@*]\})/g;
+/** `set -- a b`, `set a b` or `sh -c '…' name a b` give the shell its own positional parameters, so "$@" in that command is
+ *  not a wrapper's arguments; option forms (`set -e`, `set -euo pipefail`) do not. In zsh, argv is the positional parameters. */
+function setsPositional({ argv: [cmd, ...a], env = [] }) {
+  if ([cmd, ...env].some((w) => /^argv(\[[^\]]*\])?\+?=/.test(w ?? ''))) return true; // argv=(…), argv[1]=…, argv+=(…)
+  if (cmd === 'builtin') return setsPositional({ argv: a });
+  if (cmd === 'set') {
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] === '--' || a[i] === '-' || !/^[-+]/.test(a[i])) return true;
+      if (/^[-+]\w*o$/.test(a[i])) i++; // -o / -euo take an option name
+    }
+    return false;
+  }
+  const c = /^(ba|z|da|k)?sh$/.test(cmd ?? '') ? a.findIndex((w) => /^-[a-z]*c[a-z]*$/i.test(w)) : -1;
+  // -c, the script and $0 come first; a word after them is $1, and so is a $0 word bash may split (`bash -c '…' $X`)
+  return c >= 0 && (a.length > c + 3 || /[\s$`{}*?[]/.test(a[c + 2] ?? ''));
+}
+const holdsFlag = (w) => w.split(/\s+/).includes('--unattended'); // as one of the words bash may split it into
+/** G10 fix B1, round 3 (fail closed): a subcommand word that still holds any expansion after the shell parser resolved what
+ *  it can ($VAR, $(…), a backtick, braces, a glob, or whitespace that bash splits) hides which mis command runs and with what
+ *  (an approval, an unattended start), so any mis command with one asks. Only the wrapper forms above pass. Round 6: so does
+ *  an empty subcommand, which the parser makes of an array it cannot follow (`S=(approve); mis $S plan`; G12 fixes the parser). */
+function unresolvedSub(mis, positional) {
+  const w = mis?.[0] ?? '', empty = mis?.length > 0 && w === '';
+  if (!empty && !/[$`{*?[\s]/.test(positional ? w : w.replace(PARAM, ''))) return allow;
+  // N2: when the words may hold --unattended, the question also says what an unattended start would pre-approve
+  const maybe = mis.some((x) => x === '' || holdsFlag(x) || /[$`{*?[]/.test(x));
+  return ask(`the mis subcommand ${empty ? '(an empty word, from an array assignment the guard cannot follow)' : show(w, 80)} cannot be resolved here; it could be an approval or an unattended start — needs your approval${maybe ? ` [if it is an unattended start: ${UNATTENDED}]` : ''}`);
+}
+
+/** G10 B4: what a first --input/--plan value stands for when a variable set earlier in the same command gives it: `$X` set by
+ *  export, declare, typeset, readonly or local (the parser does not resolve those), or a word the parser resolved from X=…; null
+ *  otherwise (`"$REQ"` from outside the command, a quoted "$(cat req.md)"). */
+function sameCommandVars(commands) {
+  const named = new Map(commands.flatMap(({ argv: [b, ...a] }) => (DECLARE.includes(b) ? a : [])).filter((w) => /^[A-Za-z_]\w*=/.test(w))
+    .map((w) => [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)]));
+  const resolved = new Set(commands.flatMap(({ env = [] }) => env).map((e) => e.slice(e.indexOf('=') + 1)));
+  return (w) => { const n = /^\$\{?(\w+)\}?$/.exec(w)?.[1]; return n !== undefined && named.has(n) ? named.get(n) : resolved.has(w) ? w : null; };
+}
+
+/**
+ * G10 flag contract: a `mis start` that may pass --unattended where the guard cannot see it asks the same question. Like the
+ * fail-closed rule for program names (misSub), a subcommand the guard cannot resolve counts as `start`. Asks for: an argument
+ * outside the first --input/--plan value with an expansion the guard cannot resolve; a first --input/--plan value that can
+ * become several words (an unquoted command substitution, "$@", $* or an array), or that comes from a variable set earlier in
+ * the same command (export/declare/typeset/readonly/local X=…, or X=… which the parser resolved) holding --unattended or an
+ * expansion; a word holding --unattended among whitespace-separated words; an empty word. Quoted values (`--input "$REQ"`,
+ * `--input "$(cat req.md)"`) pass: the shell parser marks only unquoted substitutions `$(…)`.
+ * Round 6, until the parser is fixed (G12): it reads `X=(…)` as a separator, splits `${X:-a b}` at the space, leaves $IFS and
+ * ends "$( … )" at a `"` inside it, so a start whose command text mentions "unattended" asks too (the text is the whole command,
+ * heredocs included: a request that only mentions the word asks as well).
+ */
+function hiddenUnattended(mis, fromVar, text) {
+  const unresolved = /[$`]/.test(mis?.[0] ?? '');
+  if (mis?.[0] !== 'start' && !unresolved) return allow;
+  // mis reads only the first --input and the first --plan (flag(); it refuses a repeated one): only their values are exempt
+  const args = mis.slice(1), valueOf = (i) => (i > 0 ? ['--input', '--plan'].find((f) => args.indexOf(f) === i - 1) ?? null : null);
+  const why = (w, i) => {
+    if (w === '') return 'an empty word, which the parser makes of an array assignment it cannot follow';
+    // the exact word with a literal `start` never gets here: the APPROVAL_MIS entry asked first
+    if (w === '--unattended') return `its subcommand ${show(mis[0], 40)} is an expansion the guard cannot resolve`;
+    if (holdsFlag(w)) return `${show(w, 80)} holds --unattended as a word bash may split off`;
+    if (!valueOf(i)) return /[$`{}*?[]/.test(w) ? `${show(w, 80)} holds an expansion the guard cannot resolve` : null;
+    if (/\$\(…\)|`…`|\$\{?[@*]|\[[@*]\]/.test(w)) return `the ${valueOf(i)} value ${show(w, 80)} can become several words (an unquoted command substitution, "$@", $* or an array), and mis reads only the first as the value`;
+    const v = fromVar(w); // B4: a variable set earlier in this command, which bash splits into words when it is unquoted
+    return v !== null && (holdsFlag(v) || /[$`]/.test(v)) ? `the ${valueOf(i)} value ${show(w, 80)} comes from a variable set in this command (${show(v, 80)}), which bash splits into words` : null;
+  };
+  // only a literal start: a wrapper body (`mis "$@"`) would otherwise ask for any command text that names the word
+  const r = args.map(why).find(Boolean) ?? (mis[0] === 'start' && /attended/i.test(text) // also split spellings: --un$(printf attended)
+    ? 'the command text mentions "attended" but the shell parser shows no exact --unattended word (an array, a ${…} default with a space, $IFS, a split spelling or a `"` inside "$( … )" can hide it)' : null);
+  return r ? ask(`${UNATTENDED} [the guard cannot tell whether this mis start passes --unattended: ${r}] — needs your approval`) : allow;
 }
 
 const DEPLOY_STEPS = [['mergeCmd', 'merge'], ['deployCmd', 'deploy'], ['statusCmd', 'status'], ['ciCmd', 'CI'], ['rollbackCmd', 'rollback']];

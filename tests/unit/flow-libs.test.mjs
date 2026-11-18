@@ -118,6 +118,21 @@ test('plan document in Korean: ## 화면 is the UI section, "없음" gives no ui
   assert.deepEqual(parsePlanDoc(koPlan('- 없음 (백엔드만)')).missing, ['screens under ## UI (or "none")']);
 });
 
+test('plan document: a ## UI or ## 화면 section that only says N/A, 해당 없음 or No UI is refused as unclear, with no ui', () => {
+  const withUi = (ui) => PLAN_MD.replace('## Tasks', `## UI\n${ui}\n\n## Tasks`);
+  for (const doc of [withUi, koPlan]) {
+    for (const unclear of ['N/A', '- n/a.', '해당 없음', '- 해당없음', '해당사항 없음', '해당 사항 없음', 'No UI', 'No  UI', '- No UI changes']) {
+      const { plan, missing } = parsePlanDoc(doc(unclear));
+      assert.deepEqual(missing, ['screens under ## UI (or "none")'], unclear);
+      assert.equal('ui' in plan, false, unclear);
+    }
+  }
+});
+
+test('plan schema: a ui that is not true or false is refused with the screens it means, desktop included', () => {
+  assert.deepEqual(validatePlan({ ...parsePlanDoc(PLAN_MD).plan, ui: 'yes' }), ['ui must be true or false (UI project: Web, desktop, iOS or Android screens)']);
+});
+
 test('plan-tune: skip preferences drop MED/LOW items only; HIGH is always asked', () => {
   const items = [{ qid: 'test-runner', impact: 'LOW' }, { qid: 'auth-provider', impact: 'HIGH' }, { qid: 'naming', impact: 'MED' }, { impact: 'LOW' }];
   const { ask, skip } = filterQuestions(items, { 'test-runner': 'skip', 'auth-provider': 'skip', naming: 'ask' });
