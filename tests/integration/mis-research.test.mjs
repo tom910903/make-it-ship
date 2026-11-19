@@ -1,7 +1,8 @@
 // Research loops — sciomc sessions, autoresearch evaluator contract and limits, self-improve approval gate, writer-memory.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, writeFileSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, readdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, mis, git } from '../helpers.mjs';
 import { extractFindings, checkEvaluator, checkResult } from '../../scripts/lib/commands-research.mjs';
@@ -90,12 +91,14 @@ function patch(dir, file, from, to) {
   writeFileSync(join(dir, file), from);
   return p;
 }
+const proposalJson = (dir, id) => JSON.parse(readFileSync(join(dir, '.make-it-ship/self-improve/proposals', id, 'proposal.json'), 'utf8'));
 
 test('self-improve proposes only; nothing changes until mis approve proposal, which the guard always asks about', () => {
   const dir = makeRepo({ 'skills/x/SKILL.md': 'old rule\n', 'src/app.js': 'code\n' });
   writeFileSync(join(dir, 'p.diff'), patch(dir, 'skills/x/SKILL.md', 'old rule\n', 'new rule\n'));
   const p = ok(mis(dir, ['self-improve', 'propose', 'tighten rule', '--patch', 'p.diff', '--why', 'retro found misses']));
   assert.equal(p.status, 'proposed');
+  assert.match(p.next, /\(the guard asks first when it is on[^)]*; nothing asks when it is off[^)]*\)/, 'G13: the next step says what each guard state does');
   assert.equal(readFileSync(join(dir, 'skills/x/SKILL.md'), 'utf8'), 'old rule\n', 'proposing does not apply');
   for (const activeRun of [false, true]) {
     assert.equal(classify({ tool_name: 'Bash', tool_input: { command: `node /p/scripts/mis.mjs approve proposal ${p.id}` }, cwd: dir }, { repoRoot: dir, activeRun, currentBranch: 'main' }).decision, 'ask');
@@ -105,7 +108,33 @@ test('self-improve proposes only; nothing changes until mis approve proposal, wh
   const a = ok(mis(dir, ['approve', 'proposal', p.id]));
   assert.equal(a.status, 'applied');
   assert.equal(readFileSync(join(dir, 'skills/x/SKILL.md'), 'utf8'), 'new rule\n');
+  assert.ok(!('guardOff' in proposalJson(dir, p.id)), 'the guard is on in the test home: proposal.json as before');
   assert.match(mis(dir, ['approve', 'proposal', p.id]).err, /proposal is applied/);
+});
+
+// G13: with the guard off no guard question was shown; proposal.json says so (there is no run event to carry it).
+test('mis approve proposal with the guard off writes guardOff: true into proposal.json', () => {
+  const dir = makeRepo({ 'skills/x/SKILL.md': 'old rule\n' });
+  writeFileSync(join(dir, 'p.diff'), patch(dir, 'skills/x/SKILL.md', 'old rule\n', 'new rule\n'));
+  const p = ok(mis(dir, ['self-improve', 'propose', 'tighten rule', '--patch', 'p.diff']));
+  assert.equal(ok(mis(dir, ['approve', 'proposal', p.id], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })).status, 'applied'); // an empty home: the guard is off
+  assert.deepEqual([proposalJson(dir, p.id).status, proposalJson(dir, p.id).guardOff], ['applied', true]);
+});
+
+// G13: with the guard off no ask shows the sha, so the --sha refusals point to mis self-improve show.
+test('mis approve proposal: the --sha refusals point to mis self-improve show and say the ask shows the sha only when the guard is on', () => {
+  const dir = makeRepo({ 'skills/x/SKILL.md': 'old rule\n' });
+  writeFileSync(join(dir, 'p.diff'), patch(dir, 'skills/x/SKILL.md', 'old rule\n', 'new rule\n'));
+  const p = ok(mis(dir, ['self-improve', 'propose', 'tighten rule', '--patch', 'p.diff']));
+  const bad = mis(dir, ['approve', 'proposal', p.id, '--sha', 'xyz']).err;
+  assert.match(bad, new RegExp(`--sha takes 12 to 64 hex digits of the patch sha256 \\(mis self-improve show ${p.id} prints it; so does the ask when the guard is on\\)`));
+  const rec = proposalJson(dir, p.id);
+  delete rec.patchSha; // a proposal recorded before patch hashes were
+  writeFileSync(join(dir, '.make-it-ship/self-improve/proposals', p.id, 'proposal.json'), JSON.stringify(rec));
+  const old = mis(dir, ['approve', 'proposal', p.id]).err;
+  assert.match(old, new RegExp(`no recorded patch hash; approve with --sha <sha256 from mis self-improve show ${p.id}>`));
+  for (const e of [bad, old]) assert.doesNotMatch(e, /shown in the ask/);
+  assert.equal(readFileSync(join(dir, 'skills/x/SKILL.md'), 'utf8'), 'old rule\n', 'refused: nothing applied');
 });
 
 test('self-improve tournament scores each candidate in a throwaway worktree and proposes the winner (still unapplied)', () => {

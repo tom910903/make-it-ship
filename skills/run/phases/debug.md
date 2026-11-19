@@ -19,9 +19,9 @@ EVIDENCE: <the experiment that confirmed it, file:line>
 MIS
 ```
 
-   Once the hypothesis names the files, lock the fix to them: `mis debug scope <file|dir…>` (the guard then asks before any edit outside them; `mis debug scope --clear` when done). Skip it when the bug genuinely spans the repository.
+   Once the hypothesis names the files, lock the fix to them: `mis debug scope <file|dir…>` (with the guard on it then asks before any edit outside them; with it off nothing asks, so stay inside them yourself; `mis debug scope --clear` when done). Skip it when the bug genuinely spans the repository.
 7. If the task was marked failed: `mis task <id> retry`. Then fix test-first: a regression test that fails without the fix, the single root-cause fix (smallest diff, no "while I'm here"), then `mis check` again.
-8. **Three failed hypotheses → stop.** Question the approach and ask the user: new direction, escalate to a human, or instrument and wait. If `mis` blocks the run on the retry limit, explain it in one sentence; only the user can lift it (`mis approve continue`).
+8. **Three failed hypotheses → stop.** Question the approach and ask the user: new direction, escalate to a human, or instrument and wait. If `mis` blocks the run on a limit, explain it in one sentence; a runtime limit is lifted with `mis approve continue`, which asks the user when the guard is on and runs with no question when it is off; a retry limit is lifted only by the user (`mis approve continue` is their call).
 
 Never weaken or delete a test to make it pass. Never say "this should fix it" — `mis check` decides.
 

@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, write, mis, MIS } from '../helpers.mjs';
-import { loadRun, readEvents } from '../../scripts/lib/state.mjs';
+import { loadRun, readEvents, stateRoot } from '../../scripts/lib/state.mjs';
 
 const CFG = { version: 1, checks: { unit: { argv: ['node', '-e', 'process.exit(0)'] } } };
 const PLAN = {
@@ -107,7 +109,49 @@ test('approve plan: gated by HIGH ambiguity and plan critic bound to current pla
   assert.equal(s.approvals[0].action, 'plan');
   assert.match(s.approvals[0].treeHash, /^[0-9a-f]{40}$/);
   assert.equal(s.approvals[0].planHash, s.planHash);
+  assert.ok(!('guardOff' in s.approvals[0]), 'the guard is on in the test home: no guardOff, as before');
   no(mis(dir, ['plan', 'set', 'plan.json']), /EXECUTING/);
+});
+
+// G13: with the guard off no guard question was shown, so mis approve marks the record and its event guardOff (apart from G10's auto).
+test('mis approve plan, config and continue: with the guard off the record and its event carry guardOff: true and no auto; with it on neither has the key', () => {
+  for (const off of [true, false]) {
+    const dir = setup(), opts = off ? { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } } : {}; // an empty home: the guard is off
+    ok(mis(dir, ['start', '--input', 'x']));
+    ok(mis(dir, ['plan', 'set', 'plan.json']));
+    ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
+    ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+    assert.equal(ok(mis(dir, ['approve', 'plan'], opts)).state, 'EXECUTING');
+    ok(mis(dir, ['approve', 'config'], opts));
+    const f = join(stateRoot(dir), 'runs', state(dir).runId, 'state.json');
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt: new Date(Date.now() - 1000).toISOString() }));
+    assert.equal(ok(mis(dir, ['task', 'T1', 'start'])).state, 'BLOCKED', 'past the deadline: a limit block for approve continue');
+    assert.equal(ok(mis(dir, ['approve', 'continue'], opts)).state, 'EXECUTING');
+    const recs = state(dir).approvals, evs = readEvents(loadRun(dir)).filter((e) => e.type === 'approve');
+    assert.deepEqual([recs.map((a) => a.action), evs.map((e) => e.action)], [['plan', 'config', 'continue'], ['plan', 'config', 'continue']]);
+    for (const x of [...recs, ...evs]) assert.deepEqual([x.guardOff, 'guardOff' in x, 'auto' in x], off ? [true, true, false] : [undefined, false, false], JSON.stringify(x));
+  }
+});
+
+// G13: with the guard off the run lifts a runtime limit with mis approve continue and no question, so the reason mis status and
+// the stop hook show says so; with it on the reason is unchanged.
+test('runtime limit with the guard off: the block reason names mis approve continue without "ask the user"; with it on it is unchanged', () => {
+  for (const off of [true, false]) {
+    const dir = setup(), opts = off ? { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } } : {}; // an empty home: the guard is off
+    ok(mis(dir, ['start', '--input', 'x']));
+    ok(mis(dir, ['plan', 'set', 'plan.json']));
+    ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'small']));
+    ok(mis(dir, ['task', 'T1', 'start']));
+    const f = join(stateRoot(dir), 'runs', state(dir).runId, 'state.json'), deadlineAt = new Date(Date.now() - 1000).toISOString();
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt }));
+    const r = ok(mis(dir, ['check', 'unit'], opts));
+    assert.equal(r.state, 'BLOCKED');
+    if (off) {
+      assert.match(r.reason, /^runtime limit exceeded .*guard is off.*mis approve continue/);
+      assert.doesNotMatch(r.reason, /ask the user/);
+    } else assert.equal(r.reason, `runtime limit exceeded (deadline ${deadlineAt}); ask the user: mis approve continue`);
+    assert.equal(state(dir).blockedReason, r.reason, 'mis status shows this reason');
+  }
 });
 
 test('unapproved execution is refused; quick low-risk skips approval', () => {
@@ -355,6 +399,7 @@ test('unattended: quick without risk flags records no approval; mis approve plan
   const [a] = state(dir).approvals;
   assert.equal(a.action, 'plan');
   assert.ok(!('auto' in a), 'approved by the user: no auto');
+  assert.ok(!('guardOff' in a), 'the guard is on in the test home: no guardOff');
   const att = setup();
   ok(mis(att, ['start', '--input', 'x']));
   ok(mis(att, ['plan', 'set', 'plan.json']));
@@ -362,6 +407,15 @@ test('unattended: quick without risk flags records no approval; mis approve plan
   ok(mis(att, ['review', 'add', 'plan-critic', 'critic-ok.md']));
   no(mis(att, ['task', 'T1', 'start']), /plan approval required before execution/);
   assert.deepEqual(state(att).approvals, []);
+});
+
+// G13 keeps G10 apart: an automatic approval is auto: true whatever the guard state, never guardOff (that marks mis approve).
+test('unattended with the guard off: the plan approval mis task start records itself keeps auto: true and gets no guardOff', () => {
+  const dir = unattendedRun();
+  ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
+  ok(mis(dir, ['task', 'T1', 'start'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })); // an empty home: the guard is off
+  assert.deepEqual(state(dir).approvals.map((a) => [a.action, a.auto, 'guardOff' in a]), [['plan', true, false]]);
+  assert.deepEqual(readEvents(loadRun(dir)).filter((e) => e.autoApproval).map((e) => [e.type, e.autoApproval, 'guardOff' in e]), [['task', 'plan', false]]);
 });
 
 // G10 fix B2: mis reads only the first --input and --plan; a second one left over could carry --unattended past the guard.

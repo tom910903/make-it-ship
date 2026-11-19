@@ -200,6 +200,7 @@ test('a lasting instruction in a prompt is suggested as a directive, never saved
 
 test('mis debug scope makes the guard ask for edits outside the hypothesis; --clear lifts it', () => {
   const dir = makeRepo({ 'src/parser/a.js': '', 'src/other.js': '' }), h = home();
+  writeFileSync(join(h, 'config.json'), '{"guard":"on"}'); // G13: the guard's asks print only with it on
   const env = { ...process.env, MIS_STATE_HOME: h }; delete env.NODE_TEST_CONTEXT; delete env.CLAUDE_CODE_SESSION_ID;
   const guard = (file) => {
     const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'guard.mjs')], { input: JSON.stringify({ tool_name: 'Edit', tool_input: { file_path: join(dir, file) }, cwd: dir }), encoding: 'utf8', env });
@@ -208,7 +209,7 @@ test('mis debug scope makes the guard ask for edits outside the hypothesis; --cl
   assert.equal(guard('src/other.js'), null);
   assert.deepEqual(mis(dir, ['debug', 'scope', 'src/parser'], { env: { MIS_STATE_HOME: h } }).json.debugScope.length, 1);
   assert.equal(guard('src/parser/a.js'), null);
-  assert.match(hook('SessionStart', { source: 'startup', cwd: dir }, { MIS_STATE_HOME: h }).ctx, /debug scope is set .*src\/parser/);
+  assert.match(hook('SessionStart', { source: 'startup', cwd: dir }, { MIS_STATE_HOME: h }).ctx, /debug scope is set .*src\/parser\): the guard asks before Write\/Edit outside it\./);
   const o = guard('src/other.js');
   assert.equal(o.permissionDecision, 'ask');
   assert.match(o.permissionDecisionReason, /outside the debug scope/);
@@ -222,6 +223,19 @@ test('mis debug scope makes the guard ask for edits outside the hypothesis; --cl
   assert.equal(mis(dir, ['debug', 'scope', 'nope'], { env: { MIS_STATE_HOME: h } }).code, 1);
   assert.match(readFileSync(join(ROOT, 'skills', 'run', 'phases', 'debug.md'), 'utf8'), /mis debug scope/);
   assert.match(readFileSync(join(ROOT, 'skills', 'debug', 'SKILL.md'), 'utf8'), /mis debug scope <file\|dir…>[\s\S]*--clear/);
+});
+
+// G13: with the guard off the debug scope is not enforced by a question; the session-start line must not promise one.
+test('the session-start debug-scope line follows the guard state: with it off it says nothing asks before Write/Edit outside the scope, except to a team worker', () => {
+  const dir = makeRepo({ 'src/parser/a.js': '' }), h = home(); // no config.json: the guard is off
+  assert.equal(mis(dir, ['debug', 'scope', 'src/parser'], { env: { MIS_STATE_HOME: h } }).code, 0);
+  const ctx = hook('SessionStart', { source: 'startup', cwd: dir }, { MIS_STATE_HOME: h }).ctx;
+  assert.match(ctx, /debug scope is set .*src\/parser\): the guard is off, so nothing asks before Write\/Edit outside it\. Clear it with mis debug scope --clear/);
+  assert.doesNotMatch(ctx, /the guard asks before Write\/Edit/);
+  // guard.mjs keeps every ask for a team worker (MIS_TEAM_ID), whatever the setting
+  const worker = hook('SessionStart', { source: 'startup', cwd: dir }, { MIS_STATE_HOME: h, MIS_TEAM_ID: 't1' }).ctx;
+  assert.match(worker, /debug scope is set .*src\/parser\): the guard asks before Write\/Edit outside it\./);
+  assert.doesNotMatch(worker, /nothing asks/);
 });
 
 test('run-less events go to the project timeline with the session kind, and trace_timeline reads them', async () => {

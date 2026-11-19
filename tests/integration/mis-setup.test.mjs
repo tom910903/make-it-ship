@@ -159,3 +159,40 @@ test('config get|set validates keys and values; version shows plugin, node and c
   assert.equal(v.node, process.versions.node);
   assert.match(v.commit, /^[0-9a-f]{40}$/);
 });
+
+test('G13: config set guard and setup guard write on or off at once; other values and further words are refused, naming on and off; setup guard alone prints the state and the command that changes it', () => {
+  const h = fakeHome(), guard = () => JSON.parse(readFileSync(join(h.state, 'config.json'), 'utf8')).guard;
+  const alone = ok(mis(h.home, ['setup', 'guard'], { env: h.env }));
+  assert.equal(alone.guard, 'off');
+  assert.match(alone.detail, /^off \(the default\)[\s\S]*mis setup guard on/);
+  assert.equal(existsSync(h.state), false, 'printing the state writes nothing');
+  assert.equal(ok(mis(h.home, ['setup', 'guard', 'on'], { env: h.env })).guard, 'on');
+  assert.equal(guard(), 'on');
+  assert.match(ok(mis(h.home, ['setup', 'guard'], { env: h.env })).detail, /^on\b[\s\S]*mis setup guard off/);
+  ok(mis(h.home, ['setup', 'guard', 'off'], { env: h.env }));
+  assert.equal(guard(), 'off');
+  ok(mis(h.home, ['config', 'set', 'guard', 'on'], { env: h.env }));
+  assert.equal(guard(), 'on');
+  ok(mis(h.home, ['config', 'set', 'guard', 'off'], { env: h.env }));
+  assert.equal(guard(), 'off');
+  for (const bad of [['config', 'set', 'guard', 'true'], ['config', 'set', 'guard', '"ON"'], ['config', 'set', 'guard', 'maybe'], ['setup', 'guard', 'maybe'],
+    ['setup', 'guard', 'on', '--write'], ['setup', 'guard', '--write'], ['setup', 'guard', 'on', 'now']]) {
+    const r = mis(h.home, bad, { env: h.env });
+    assert.equal(r.code, 1, bad.join(' '));
+    assert.match(r.err, /\bon\b.*\boff\b/, bad.join(' '));
+  }
+  assert.equal(guard(), 'off', 'refused values wrote nothing');
+  // the next steps that run a command the guard asks about say what each guard state does
+  assert.match(ok(mis(h.home, ['setup'], { env: h.env })).next, /mis setup --write \(the guard asks first when it is on; nothing asks when it is off\)/);
+  assert.match(ok(mis(h.home, ['config', 'get'], { env: h.env })).docs['statusLine.chain'], /asks first when the guard is on; nothing asks when it is off/);
+});
+
+test('G13: config get guard returns the state the guard uses, also when config.json is broken', () => {
+  const h = fakeHome(), get = () => ok(mis(h.home, ['config', 'get', 'guard'], { env: h.env })).value;
+  assert.equal(get(), 'off', 'no config.json: the default');
+  mkdirSync(h.state, { recursive: true });
+  for (const [config, want] of [['{"guard":"on",', 'on'], ['{"guard":true}', 'on'], ['{"guard":"off"}', 'off'], ['{"style":{"default":"lite"}}', 'off']]) {
+    writeFileSync(join(h.state, 'config.json'), config);
+    assert.equal(get(), want, config);
+  }
+});

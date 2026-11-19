@@ -23,11 +23,16 @@ const BASH = {
     'cd /tmp && rm -rf x', 'rm -rf .',
     'git reset --hard', 'git reset --hard HEAD~1', 'git clean -fdx', 'git clean -xfd',
     'node "/p/scripts/mis.mjs" approve plan', 'node /p/scripts/mis.mjs init --write',
-    'echo {} > .make-it-ship.json', "sed -i '' s/a/b/ .make-it-ship.json",
+    'echo {} > .make-it-ship.json', "sed -i '' s/a/b/ .make-it-ship.json", 'sed -i s/x/y/ .make-it-ship.json', 'echo {} > .make-it-ship/deploy.json',
     'node /p/scripts/mis.mjs setup routing --write',
   ],
   deny: [
     'git push --force origin main', 'git push -f origin master', 'git push origin +main', 'git push --force-with-lease origin main',
+    // final review 1A: the config change's ask (in a run) does not hide a deny later in the same command
+    'git rm --cached .make-it-ship.json && git commit --amend --no-edit && git push --force origin main',
+    'cp .make-it-ship.json /tmp/x && git push -f origin main', 'echo {} > .make-it-ship.json; git push origin +main',
+    // scan b: nor does a stored-file write's ask in the same command
+    'git push --force origin main > .make-it-ship/deploy.json',
     'cat .git/make-it-ship/runs/r1/state.json', 'echo x >> .git/make-it-ship/runs/r/events.jsonl',
     'echo r2 > .git/make-it-ship/current',
   ],
@@ -48,6 +53,22 @@ test('state forgery via Write/Edit is denied even without an active run', () => 
   }
   assert.equal(d({ tool_name: 'Write', tool_input: { file_path: '.git/make-it-ship/current' }, cwd: REPO }, noRun), 'deny');
   assert.equal(d(bash('cp x .git/make-it-ship/runs/r/state.json'), noRun), 'deny');
+});
+
+test('G13: MCP writes into run state are denied like Write and Edit, with or without a run; the plugin\'s own rewriters only when they write', () => {
+  const own = (name, input) => ({ tool_name: `mcp__plugin_make-it-ship_mis__${name}`, tool_input: { pattern: 'a', rewrite: 'b', language: 'json', ...input }, cwd: REPO });
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const input of [{ tool_name: 'mcp__filesystem__write_file', tool_input: { path: `${REPO}/.git/make-it-ship/runs/x/state.json`, content: '{}' }, cwd: REPO },
+      { tool_name: 'mcp__filesystem__edit_file', tool_input: { path: '.git/make-it-ship/runs/x/state.json', edits: [] }, cwd: REPO },
+      own('ast_grep_replace', { apply: true, paths: ['.git/make-it-ship/'] }), own('ast_grep_replace', { apply: true, paths: ['src', `${REPO}/.git/make-it-ship/runs`] }),
+      own('lsp_code_action_resolve', { file: '.git/make-it-ship/runs/x/state.json', line: 1, character: 0, actionIndex: 1 })]) {
+      const r = classify(input, c);
+      assert.equal(r.decision, 'deny', JSON.stringify(input));
+      assert.match(r.reason, /run state is written only by mis\.mjs/);
+    }
+    assert.equal(d(own('ast_grep_replace', { apply: false, paths: ['.git/make-it-ship/'] }), c), 'allow', 'a dry run writes nothing');
+    assert.equal(d({ tool_name: 'mcp__filesystem__read_file', tool_input: { path: `${REPO}/.git/make-it-ship/runs/x/state.json` }, cwd: REPO }, c), 'allow', 'reads pass');
+  }
 });
 
 test('config edits ask; normal edits pass', () => {
@@ -134,6 +155,17 @@ test('edits outside the plan\'s planned files ask (scope change)', () => {
   assert.equal(d({ tool_name: 'Write', tool_input: { file_path: `${REPO}/anything.js` }, cwd: REPO }, { ...ctx, plannedFiles: null }), 'allow', 'no plan scope → no check');
 });
 
+test('G11: plans and specs under docs/make-it-ship are not asked about as outside the plan\'s files; what mis writes there and other files still ask', () => {
+  const c = { ...ctx, plannedFiles: ['src/a.js'] };
+  const e = (tool, p, cc = c) => d({ tool_name: tool, tool_input: tool === 'NotebookEdit' ? { notebook_path: p } : { file_path: p }, cwd: REPO }, cc);
+  for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
+    for (const p of [`${REPO}/docs/make-it-ship/plans/x.md`, 'docs/make-it-ship/specs/x.md']) assert.equal(e(tool, p), 'allow', `${tool} ${p}`);
+    for (const p of ['docs/make-it-ship/r1/report.md', 'docs/make-it-ship/decisions.jsonl', 'docs/make-it-ship/health.jsonl', 'src/x.js',
+      'docs/make-it-ship/plans/../../src/x.js', 'docs/make-it-ship/plansx/x.md']) assert.equal(e(tool, p), 'ask', `${tool} ${p}`);
+  }
+  assert.equal(e('Write', 'docs/make-it-ship/plans/x.md', { ...c, debugScope: [`${REPO}/src`] }), 'ask', 'the debug scope still asks');
+});
+
 test('glob matcher', async () => {
   const { globToRegExp } = await import('../../scripts/lib/policy.mjs');
   const m = (g, p) => globToRegExp(g).test(p);
@@ -195,6 +227,11 @@ test('own MCP tools: memory-style writes are not treated as external writes; fil
   assert.equal(t('ast_grep_replace', { apply: true, paths: ['src/a.js'] }, frozen), 'allow');
   assert.equal(t('ast_grep_replace', { apply: true, paths: ['lib'] }, frozen), 'deny');
   assert.equal(t('lsp_rename', { apply: true, file: `${REPO}/src/a.js` }, frozen), 'deny', 'rename may touch any file → frozen means no');
+  // final review 1B: freeze is checked before the stored-file ask, as for Write and Edit
+  const stored = (c) => classify({ tool_name: 'mcp__plugin_make-it-ship_mis__ast_grep_replace', tool_input: { apply: true, paths: ['.make-it-ship/deploy.json'] }, cwd: REPO }, c);
+  assert.equal(stored(frozen).decision, 'deny', 'a stored file outside the freeze dir');
+  assert.match(stored(frozen).reason, /frozen/);
+  assert.match(stored({ ...frozen, freezeDir: REPO }).reason, /runs later/, 'inside the freeze dir it still asks');
 });
 
 test('unstaging is not a discard', () => {
@@ -556,6 +593,17 @@ test('autoresearch eval, check, bench, health and deploy run classify the comman
   }
   wf(pj(r, '.make-it-ship', 'deploy.json'), JSON.stringify({ deployCmd: 'git push --force origin main' }));
   assert.equal(classify({ tool_name: 'Bash', tool_input: { command: `${M9F} deploy run` }, cwd: r }, { ...ctx, repoRoot: r }).decision, 'deny', 'a stored command is decided like the same Bash command');
+  rmf(r, { recursive: true, force: true });
+});
+
+// scan c: every stored step is checked, so an asking step cannot hide a later step's deny; scan b: nor can a stored-file write
+test('a stored step that denies wins over an earlier step that asks, and over a stored-file write in the same command', () => {
+  const r = storedRepo({ '.make-it-ship/deploy.json': { mergeCmd: 'gh pr merge 1', deployCmd: 'git push --force origin main' },
+    '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['git', 'push', '--force', 'origin', 'main'] } } } });
+  const v = (cmd) => classify({ tool_name: 'Bash', tool_input: { command: cmd }, cwd: r }, { ...ctx, repoRoot: r });
+  assert.equal(v(`${M9F} deploy run`).decision, 'deny', 'in a run the merge step asks; the deploy step force-pushes main');
+  assert.match(v(`${M9F} deploy run`).reason, /stored deploy deploy command[^\n]*force push to the default branch/);
+  assert.equal(v(`${M9F} check unit > .make-it-ship/deploy.json`).decision, 'deny', 'the stored check denies; the stored-file write only asks');
   rmf(r, { recursive: true, force: true });
 });
 

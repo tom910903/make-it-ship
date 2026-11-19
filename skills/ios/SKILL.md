@@ -17,7 +17,7 @@ description: Make It Ship iOS on real devices (absorbs gstack ios-qa, ios-fix, i
 4. Before shipping: remove the bridge; `mis ios bridge-scan` must list nothing (`mis ship` refuses READY otherwise). `mis ios daemon stop`.
 
 ## Template sync (ios-sync)
-`mis ios sync` shows the diff between the project's bridge copy and the current template. Show it to the user; update only with their OK: `mis ios sync --apply` (the guard asks).
+`mis ios sync` shows the diff between the project's bridge copy and the current template. Show it to the user; update only with their OK: `mis ios sync --apply` (the guard asks when it is on; with it off it runs with no question).
 
 ## Remote agents on your tailnet
-`mis ios daemon start --tailnet ...` also listens on your tailscale address, and every tailnet request needs a token from `mis ios mint <agent-name> [--ttl 24h]`; `mis ios tokens [revoke <name>]` lists or revokes. Both ask the user first: this exposes the device to other machines and **company policy may forbid it**.
+`mis ios daemon start --tailnet ...` also listens on your tailscale address, and every tailnet request needs a token from `mis ios mint <agent-name> [--ttl 24h]`; `mis ios tokens [revoke <name>]` lists or revokes. With the guard on both ask the user first; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation: this exposes the device to other machines and **company policy may forbid it**.

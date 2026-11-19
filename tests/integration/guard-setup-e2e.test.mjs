@@ -21,9 +21,11 @@ const guard = (h, input, cwd = h.home) => {
   const r = spawnSync(process.execPath, [GUARD], { cwd, input: JSON.stringify({ hook_event_name: 'PreToolUse', ...input }), encoding: 'utf8', env: envOf(h) });
   return { err: r.stderr, decision: r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : 'allow' };
 };
+// G13: fakeHome() stays empty (the guard off); the tests that expect asks turn it on in their own home.
+const guarded = () => { const h = fakeHome(); write(h.state, { 'config.json': { guard: 'on' } }); return h; };
 
 test('end to end: the guard asks before config set of statusLine.chain, a user skill, claude mcp add, and writing ~/.claude/settings.json', () => {
-  const h = fakeHome(), dir = makeRepo();
+  const h = guarded(), dir = makeRepo();
   const b = (command) => guard(h, { tool_name: 'Bash', tool_input: { command }, cwd: dir }).decision;
   assert.equal(b(`node "${MIS}" config set statusLine.chain "touch /tmp/pwned"`), 'ask');
   assert.equal(b(`node "${MIS}" config set update.source http://127.0.0.1:9/x`), 'ask');
@@ -37,7 +39,7 @@ test('end to end: the guard asks before config set of statusLine.chain, a user s
 });
 
 test('end to end: a CLAUDE.md outside the session repository asks (another repo, a missing dir, a non-repo dir); the repo\'s own pass', () => {
-  const h = fakeHome(), dir = makeRepo(), other = makeRepo(), plain = realpathSync(mkdtempSync(join(tmpdir(), 'mis-plain-')));
+  const h = guarded(), dir = makeRepo(), other = makeRepo(), plain = realpathSync(mkdtempSync(join(tmpdir(), 'mis-plain-')));
   const w = (file_path) => guard(h, { tool_name: 'Write', tool_input: { file_path }, cwd: dir }, dir).decision;
   for (const p of [join(other, 'CLAUDE.md'), join(h.home, 'notes', 'CLAUDE.md'), join(plain, 'x', 'CLAUDE.md'), join(plain, 'CLAUDE.md')]) assert.equal(w(p), 'ask', p);
   for (const p of [join(dir, 'CLAUDE.md'), join(dir, 'sub', 'CLAUDE.md')]) assert.equal(w(p), 'allow', p);
@@ -149,7 +151,7 @@ test('same-name skills are injected once (project wins); repository skills are l
 });
 
 test('plan scope: with per-task files but no top-level plannedFiles, an out-of-plan edit during EXECUTING asks', () => {
-  const h = fakeHome();
+  const h = guarded();
   const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { ok: { argv: ['node', '-e', '0'] } } }, 'src/a.js': 'x\n' });
   ok(mis(dir, ['start', '--input', 'x'], { env: h.env }));
   ok(mis(dir, ['plan', 'set', '-'], { env: h.env, input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'], files: ['src/a.js'] }] }) }));

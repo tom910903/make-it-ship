@@ -409,11 +409,45 @@ test('unattended runs: the run skill, product-review and resume go on with mis t
   const run = read('skills/run/SKILL.md');
   assert.match(run, /`mis start --input <file\|text> \[--unattended\]`/, 'command list');
   assert.match(run, /^\| approval \| skipped if no risk flags \| `mis approve plan`; unattended: [^|\n]*`mis task <id> start`[^|\n]*\| `mis approve plan`; unattended: [^|\n]*`mis task <id> start`[^|\n]*\|$/m, 'mode table: the unattended branch');
-  assert.match(run, /^0\. \*\*Setup\*\*[^\n]*Add `--unattended`[^\n]*only when the user asked for an unattended run[^\n]*the guard asks them once/m);
+  assert.match(run, /^0\. \*\*Setup\*\*[^\n]*Add `--unattended`[^\n]*only when the user asked for an unattended run[^\n]*with the guard on, the guard asks them once what it pre-approves, and with it off nothing asks; never add it on your own/m);
   assert.match(run, /^0\. \*\*Setup\*\*[^\n]*A long request goes in a file outside the repository, passed as `mis start --input \/tmp\/<name>\.md` \(or `--input "\$\(cat \/tmp\/<name>\.md\)"`\)[^\n]*`--unattended`, when the user asked for it, goes right after `start` \(`mis start --unattended --input …`\)/m);
-  assert.match(run, /^5\. \*\*approval\*\*[^\n]*In an unattended run[^\n]*show the plan[^\n]*`mis task <id> start` or `mis worktree add <id>` instead of `mis approve plan`[^\n]*a refusal names the gate to fix/m);
+  assert.match(run, /^5\. \*\*approval\*\*[^\n]*In an unattended run[^\n]*show the plan[^\n]*`mis task <id> start` or `mis worktree add <id>` instead of `mis approve plan` \(with the guard on it would ask the user, who is away; in both states the unattended run records its own approval\)[^\n]*a refusal names the gate to fix/m);
   const pr = read('skills/run/phases/product-review.md');
   assert.match(pr, /In an unattended run[^\n]*taste decisions are not asked[^\n]*sensible default[^\n]*`mis decision add [^`\n]*"source":"approval-gate"[^`\n]*`[^\n]*the report lists them[^\n]*scope or the user's stated constraints is still asked before the first `mis task <id> start`[^\n]*the run waits for the answer/);
   const resume = read('skills/resume/SKILL.md');
   assert.match(resume, /^ {3}- AWAITING_APPROVAL: present the plan again and run `mis approve plan`; in an unattended run[^\n]*`mis task <id> start`[^\n]*records the approval once the gates pass[^\n]*a refusal names the gate to fix/m);
+});
+
+// G13: the guard is off by default, so the run skill says what happens in each state where it relied on the guard to ask.
+// User decision: with it off, mis approve plan and a runtime-limit mis approve continue run with no question (no conversation
+// yes before them: that would bring back the confirmation the user turned off); only outward actions wait for the user's request.
+test('guard on or off: the run skill\'s promise, approval row, setup and step 5 say what each state does; no conversation yes before mis approve', () => {
+  const run = read('skills/run/SKILL.md');
+  assert.match(run, /^2\. \*\*Risky actions need the user's approval when the guard is on\.\*\* With the guard on, the guard hook asks the user and enforces it; never try to route around it\. With it off \(the default; `mis doctor`'s `guard` check and `mis status`'s `Guard:` line show which\) nothing asks first: send repository content to another service, upload, open a tunnel, deploy, push or install only when the user asked for it in this conversation; `mis approve plan` and a runtime-limit `mis approve continue` run without a question and are recorded with no guard question, which `mis status` and the report show\. The guard's denies apply in both states\. With it off, a retry limit still stops the run: report it to the user, since repeated failures need their decision\./m);
+  assert.match(run, /^\| approval \|[^\n]*guard on: its question is the approval, guard off: it runs with no question, recorded with no guard question \|[^\n]*guard on: its question is the approval, guard off: it runs with no question, recorded with no guard question \|$/m);
+  assert.match(run, /^0\. \*\*Setup\*\*: `mis doctor` \(its `guard` check says whether the guard is on: on, it asks the user before risky actions; off, the default, nothing asks first\)\./m);
+  assert.match(run, /^5\. \*\*approval\*\*[^\n]*With the guard on, the guard shows the user a confirmation; their confirmation is the approval\. With it off nothing asks: after showing the plan, run `mis approve plan`, which records the approval with no guard question \(`mis status` and the report show it\); the user can still stop or change the run at any time by saying so\./m);
+  assert.doesNotMatch(run, /only after (?:their|your|the user's) yes|yes in (?:this|the) conversation|whether they approve the plan|kept by asking in the conversation|`mis approve …` only after|a session that cannot ask stops here/);
+});
+
+// G13 (T7): every skill, run phase and agent line that relies on the guard to ask names its state. Outward actions wait for the
+// user's request when it is off; a runtime-limit mis approve continue gets no conversation question, a retry limit stays the
+// user's; approve proposal/config and skill trust keep their conversation rule; the agents' never rule stays absolute.
+test('guard on or off: skills, run phases and agents that relied on the guard to ask say what each state does', () => {
+  const ASKS = /guard (will |also |always )?asks?\b|asks first|always asks|the guard asks the user|which asks them|makes the guard ask|needs your approval|after your approval|asks you|Only the user approves/;
+  const files = [...readdirSync(join(ROOT, 'skills'), { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => `skills/${f}`),
+    ...readdirSync(join(ROOT, 'agents')).map((f) => `agents/${f}`)];
+  for (const f of files) {
+    read(f).split('\n').forEach((l, i) => { if (ASKS.test(l)) assert.match(l, /when it is on|when the guard is on|with the guard on/i, `${f}:${i + 1} relies on the guard to ask without naming its state`); });
+    assert.doesNotMatch(read(f), /without a person/i, f);
+  }
+  const outward = /with (?:it|the guard) off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation/;
+  for (const f of [...['ask', 'design-images', 'pair-agent', 'deploy', 'telemetry', 'ios', 'team', 'session', 'browse'].map((s) => `skills/${s}/SKILL.md`), 'skills/run/phases/implement.md', 'skills/run/phases/ship.md']) assert.match(read(f), outward, f);
+  for (const f of ['skills/research/SKILL.md', 'skills/skill/SKILL.md', 'skills/run/phases/verify.md', 'skills/run/phases/qa.md']) assert.match(read(f), /the guard asks when it is on[^;)]*; with it off it runs with no question, so run it only after the user said yes here/, f);
+  for (const f of ['skills/resume/SKILL.md', 'skills/run/phases/debug.md']) assert.ok(read(f).includes('a runtime limit is lifted with `mis approve continue`, which asks the user when the guard is on and runs with no question when it is off; a retry limit is lifted only by the user (`mis approve continue` is their call)'), f);
+  for (const a of ['analyst', 'code-simplifier', 'debugger', 'designer', 'document-specialist', 'executor', 'planner', 'scientist', 'test-engineer', 'tracer', 'writer']) assert.match(read(`agents/${a}.md`), /^- Never `git push`, never install packages \(the guard asks the user when it is on\), never /m, a);
+  const setup = read('skills/setup/SKILL.md');
+  for (const re of [/The guard is off by default/, /`mis setup guard` prints the state/, /`mis setup guard on\|off` writes it at once/, /so run it only when the user asked for that/, /with the guard on, turning it off asks/]) assert.match(setup, re);
+  assert.match(read('skills/team/SKILL.md'), /other guard asks have no one to answer in print mode, so they act as blocks, with the guard on or off/);
+  assert.ok(read('skills/team/SKILL.md').includes("then `mis approve plan` (with the guard on, its question is the user's approval; with it off, it runs with no question and is recorded with no guard question). No worker starts before approval."), 'team plan approval names the guard state');
 });

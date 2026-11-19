@@ -73,6 +73,8 @@ test('approve proposal asks with the files change.patch really touches (and a pr
 
 test('end to end: mis detach --log onto change.patch asks through guard.mjs', () => {
   const h = fakeHome(), dir = makeRepo();
+  mkdirSync(h.state, { recursive: true });
+  writeFileSync(join(h.state, 'config.json'), JSON.stringify({ guard: 'on' })); // G13: asks print only with the guard on
   const r = spawnSync(process.execPath, [GUARD], { cwd: dir, encoding: 'utf8', env: envOf(h),
     input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `node "${MIS}" detach --log .make-it-ship/self-improve/proposals/p1/change.patch -- cat evil.patch` }, cwd: dir }) });
   assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, 'ask');
@@ -81,7 +83,7 @@ test('end to end: mis detach --log onto change.patch asks through guard.mjs', ()
 test('a URL password in an ask never reaches trace.jsonl', () => {
   const h = fakeHome(), dir = makeRepo();
   mkdirSync(h.state, { recursive: true });
-  writeFileSync(join(h.state, 'config.json'), JSON.stringify({ telemetry: { enabled: true, endpoint: 'https://alice:hunter2pass@tele.example/ingest' } }));
+  writeFileSync(join(h.state, 'config.json'), JSON.stringify({ guard: 'on', telemetry: { enabled: true, endpoint: 'https://alice:hunter2pass@tele.example/ingest' } }));
   const r = spawnSync(process.execPath, [GUARD], { cwd: dir, encoding: 'utf8', env: envOf(h),
     input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `node "${MIS}" telemetry sync` }, cwd: dir }) });
   const reason = JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason;

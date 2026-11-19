@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleRules, currentStyle } from './lib/style.mjs';
-import { globalConfig } from './lib/home.mjs';
+import { globalConfig, guardOn } from './lib/home.mjs';
 import { contextPercent } from './lib/context.mjs';
 import { readSession, writeSession } from './lib/home.mjs';
 import { timelineLog, sessionKind } from './lib/timeline.mjs';
@@ -71,7 +71,8 @@ const handlers = {
       const frozen = f?.dir && f.root && f.root === realpathSync((await import('./lib/tree-hash.mjs')).repoRoot(cwd)) ? f.dir : null;
       if (frozen) parts.push(`Edits are frozen to ${frozen}: Write/Edit outside it are denied until the user runs mis unfreeze.`);
       const ds = (await import('./lib/home.mjs')).readHome('debug-scope.json');
-      if (ds?.paths?.length && ds.root === realpathSync((await import('./lib/tree-hash.mjs')).repoRoot(cwd))) parts.push(`A debug scope is set (${ds.paths.join(', ')}): the guard asks before Write/Edit outside it. Clear it with mis debug scope --clear when the fix is done.`);
+      // G13: asks show as in guard.mjs: with the guard on, and always to a team worker (MIS_TEAM_ID)
+      if (ds?.paths?.length && ds.root === realpathSync((await import('./lib/tree-hash.mjs')).repoRoot(cwd))) parts.push(`A debug scope is set (${ds.paths.join(', ')}): ${process.env.MIS_TEAM_ID || guardOn() ? 'the guard asks' : 'the guard is off, so nothing asks'} before Write/Edit outside it. Clear it with mis debug scope --clear when the fix is done.`);
       const loop = (await import('./lib/loop.mjs')).readLoop(cwd);
       if (loop.active && (!loop.session || loop.session === input.session_id)) parts.push(`There is an active Make It Ship loop: "${loop.task}" (${loop.iteration}/${loop.max} continues used). Keep working toward a REPORTED, VERIFIED run, or ask the user and run mis loop cancel.`);
     } catch {

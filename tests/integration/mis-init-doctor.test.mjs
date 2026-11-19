@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeRepo, mis } from '../helpers.mjs';
+import { fakeHome, makeRepo, mis } from '../helpers.mjs';
 import { validateConfig } from '../../scripts/lib/config.mjs';
 
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json; };
@@ -58,4 +58,34 @@ test('doctor: environment checks and duplicate-plugin warning (warning only)', (
   assert.equal(by2.plugins.status, 'ok');
   assert.equal(by2.config.status, 'error');
   assert.equal(d2.ok, false);
+});
+
+test('G13: doctor\'s guard check is ok with the state (off by default) and the command that changes it, and warns when the guard is on only because config.json is broken or holds another value', () => {
+  const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['true'] } } } });
+  const h = fakeHome(); // its MIS_STATE_HOME does not exist yet: the default
+  const guard = (config) => {
+    if (config !== undefined) { mkdirSync(h.state, { recursive: true }); writeFileSync(join(h.state, 'config.json'), config); }
+    return ok(mis(dir, ['doctor'], { env: h.env })).checks.find((c) => c.name === 'guard');
+  };
+  const off = guard();
+  assert.equal(off.status, 'ok');
+  assert.match(off.detail, /^off \(the default\)[\s\S]*mis setup guard on/);
+  for (const c of ['{"style":{"default":"lite"}}', '{"guard":"off"}']) assert.deepEqual(guard(c), off, c);
+  const on = guard('{"guard":"on"}');
+  assert.equal(on.status, 'ok');
+  assert.match(on.detail, /^on\b[\s\S]*mis setup guard off/);
+  for (const [c, why] of [['{"guard":true}', /guard is true/], ['{"guard":"ON"}', /guard is "ON"/], ['["off"]', /not a readable JSON object/], ['{"guard":"off"', /not a readable JSON object/]]) {
+    const w = guard(c);
+    assert.equal(w.status, 'warn', c);
+    assert.match(w.detail, /^on\b/, c);
+    assert.match(w.detail, why, c);
+  }
+});
+
+test('G13: doctor session keeps the trace\'s shown field, so an ask the guard did not print reads as not shown', () => {
+  const h = fakeHome();
+  mkdirSync(h.state, { recursive: true });
+  writeFileSync(join(h.state, 'trace.jsonl'), [{ decision: 'ask', shown: false }, { decision: 'ask' }]
+    .map((e) => JSON.stringify({ at: '2026-11-18T00:00:00.000Z', cwd: h.home, hook: 'PreToolUse', tool: 'Bash', ...e })).join('\n') + '\n');
+  assert.deepEqual(ok(mis(h.home, ['doctor', 'session'], { env: h.env })).recentHooks.map((e) => e.shown), [false, undefined]);
 });

@@ -6,7 +6,7 @@ English | [한국어](README.ko.md)
 
 ![version 1.1.0](https://img.shields.io/badge/version-1.1.0-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
 
-Make It Ship is a Claude Code plugin that takes an idea, a requirements `.md` or an issue in your git repository and runs it through planning, implementation, **real** verification and review. It ends with one of four verdicts: `VERIFIED`, `PARTIAL`, `BLOCKED` or `FAILED`. The model never picks the verdict. `mis check` runs your project's own test and build commands and records the exit code for the exact code state; `mis verdict` applies fixed rules to that evidence. A PreToolUse hook (the guard) asks you before risky actions.
+Make It Ship is a Claude Code plugin that takes an idea, a requirements `.md` or an issue in your git repository and runs it through planning, implementation, **real** verification and review. It ends with one of four verdicts: `VERIFIED`, `PARTIAL`, `BLOCKED` or `FAILED`. The model never picks the verdict. `mis check` runs your project's own test and build commands and records the exit code for the exact code state; `mis verdict` applies fixed rules to that evidence. A PreToolUse hook (the guard) asks you before risky actions once you turn it on with `mis setup guard on`; it is off by default, and then nothing asks first while its denies still apply.
 
 ```
 plan ──▶ approve ──▶ implement ──▶ verify ──▶ review ──▶ verdict + report
@@ -85,11 +85,11 @@ The report's ten sections cover the goal, task status, changed files, real check
 
 Quick mode requires `required.quick`; Standard and Full require `required.standard` plus every `qa-*` check, except that `qa-a11y` and `qa-layout` (accessibility and layout) are required only for a plan that builds or changes screens (`ui: true`; when `mis qa detect` finds a web surface, even before they are defined) or when `required.standard` (in Full also `required.full`) names them. Reviews: quality (Quick), spec and quality (Standard, Full), plus security when risk flags (auth, payment, PII, migration, security) are set. Evidence recorded before the code or config changed becomes `STALE`. Run state lives in `.git/make-it-ship/`, so it is never committed.
 
-**The guard.** While a run is active it asks before plan approval, `git push`, PR creation, package installs, config changes and external MCP writes. Destructive commands (`git reset --hard`, `git clean -f`, `git checkout .`, force push, recursive delete outside the repo, database `DROP`/`TRUNCATE`, `kubectl delete`, `docker system prune`) and calls to other model services are asked about **at any time**, run or not. Force-pushing to `main`/`master` and editing run state by hand are always denied. It protects against careless mistakes, not against a model deliberately obfuscating commands.
+**The guard.** It is off by default; `mis setup guard on` (or `mis config set guard on`) turns it on, and `mis setup guard` shows which it is. **On:** while a run is active it asks before plan approval, `git push`, PR creation, package installs, config changes and external MCP writes; destructive commands (`git reset --hard`, `git clean -f`, `git checkout .`, force push, recursive delete outside the repo, database `DROP`/`TRUNCATE`, `kubectl delete`, `docker system prune`), calls to other model services and `mis launch` without permission prompts are asked about **at any time**, run or not. **Off:** nothing asks first: push, installs, sending repository content to other services, destructive commands and `mis launch` without permission prompts are not asked about; the agent pushes, installs, sends repository content to other services, uploads, opens tunnels or deploys only when you asked for it in the conversation, and approvals are recorded with no guard question, which `mis status` (`Guard:`) and the report (section 8) show. **Either way** force-pushing to `main`/`master`, editing run state by hand and edits outside a `mis freeze` made with Write, Edit, MultiEdit, NotebookEdit or the plugin's own rewriters (`ast_grep_replace`, `lsp_rename`, `lsp_code_action_resolve`) are denied (shell commands and other MCP tools are not checked against it), and team workers keep every question, which blocks them because print mode cannot show it. Turning the guard off while it is on asks; turning it on never does. A `~/.make-it-ship/config.json` that cannot be read counts as on (`mis doctor` warns). It protects against careless mistakes, not against a model deliberately obfuscating commands.
 
 **MCP tools.** A bundled MCP server adds memory (`notepad_*`, `project_memory_*`, `state_*`), knowledge (`wiki_*`, `session_search`, `memory_search`, `trace_timeline`), code intelligence (`lsp_*`, `ast_grep_*`, `python_repl`, using tools already installed) and skill loading. They appear as `mcp__plugin_make-it-ship_mis__<name>`.
 
-**Built-in browser.** `mis browse` drives a Chrome, Chromium or Edge already on the machine, headless, through the DevTools Protocol. No Playwright, nothing installed; with no browser it reports `BLOCKED`. `mis browse start --local-only` starts a browser that can reach only this machine (localhost, `127.0.0.1`, `[::1]`); file uploads run without asking only there. Credential commands (cookies, headers, downloads, …) always ask.
+**Built-in browser.** `mis browse` drives a Chrome, Chromium or Edge already on the machine, headless, through the DevTools Protocol. No Playwright, nothing installed; with no browser it reports `BLOCKED`. `mis browse start --local-only` starts a browser that can reach only this machine (localhost, `127.0.0.1`, `[::1]`); only there do file uploads run without `--remote`. With the guard on, `--remote` uploads and credential commands (cookies, headers, downloads, …) always ask; with it off nothing asks, and the agent uploads only when you asked for it.
 
 All details: [docs/reference.md](docs/reference.md).
 
@@ -107,7 +107,7 @@ It finds the code involved and picks **Quick** mode for a small low-risk fix (no
 ```
 /make-it-ship:run Implement docs/feature-request.md
 ```
-It asks only the questions the code cannot answer, one at a time, then writes a plan that the critic agent reviews. **You approve** the goal, tasks, acceptance criteria and required checks; nothing is built before that, and declining stops the run. Each task is test-first; with 3+ tasks each gets a fresh subagent, a spec review and a quality review. In Standard and Full a task that builds or changes screens goes to the `designer` agent whatever the number of tasks; in Quick the session builds screens itself. Add "and prepare a PR" to ship; push and PR creation still ask. `/make-it-ship:plan` plans now and builds later.
+It asks only the questions the code cannot answer, one at a time, then writes a plan that the critic agent reviews. With the guard on, **you approve** the goal, tasks, acceptance criteria and required checks in its question; nothing is built before that, and declining stops the run. With it off the agent shows the plan and goes on with no question; the approval is recorded with no guard question, which `mis status` and the report show, and you can stop or change the run at any time by saying so. Each task is test-first; with 3+ tasks each gets a fresh subagent, a spec review and a quality review. In Standard and Full a task that builds or changes screens goes to the `designer` agent whatever the number of tasks; in Quick the session builds screens itself. Add "and prepare a PR" to ship; with the guard on, push and PR creation still ask, and with it off that request is your go-ahead. `/make-it-ship:plan` plans now and builds later.
 
 **3. You only have an idea**
 ```
@@ -125,13 +125,13 @@ Read-only reviewers check the working-tree changes; each finding has a severity 
 ```
 /make-it-ship:resume
 ```
-It summarizes where the run stopped, what changed since, which checks are now `STALE` and what waits for you. Only you can lift a runtime or retry limit (an unattended run extends its runtime limit itself). `/make-it-ship:status` shows phase, tasks, checks, reviews and the current verdict.
+It summarizes where the run stopped, what changed since, which checks are now `STALE` and what waits for you. With the guard on, only you can lift a runtime or retry limit (`mis approve continue` asks you); with it off, the agent lifts a runtime limit itself with no question, recorded as such, and stops at a retry limit for your decision. An unattended run extends its runtime limit itself. `/make-it-ship:status` shows phase, tasks, checks, reviews and the current verdict.
 
 **6. Browser QA (local-only)**
 ```
 /make-it-ship:qa Check the sign-up page at http://localhost:3000 in local-only mode, including the profile photo upload
 ```
-Headless screenshots and console errors from your installed browser. In local-only mode the upload runs without asking; in a normal browser it always asks, because the file could leave the machine.
+Headless screenshots and console errors from your installed browser. In local-only mode the upload runs without `--remote` or a question; in a normal browser it needs `--remote`, because the file could leave the machine, and with the guard on it asks first (with it off nothing asks, so the agent uploads only when you asked for it).
 
 ## Reference
 
@@ -145,7 +145,7 @@ Headless screenshots and console errors from your installed browser. In local-on
 | Teams | `/make-it-ship:team`, `/make-it-ship:session` |
 | Skills | `/make-it-ship:skill`, `/make-it-ship:skillify`, `/make-it-ship:writing-skills` |
 | Setup and help | `/make-it-ship:setup`, `/make-it-ship:help`, `/make-it-ship:reference` |
-| Outside services (ask first) | `/make-it-ship:ask`, `/make-it-ship:research`, `/make-it-ship:deploy`, `/make-it-ship:ops`, `/make-it-ship:ios`, `/make-it-ship:android`, `/make-it-ship:telemetry`, `/make-it-ship:gbrain`, `/make-it-ship:design-images`, `/make-it-ship:pair-agent`, `/make-it-ship:writer-memory` |
+| Outside services (ask first only when the guard is on) | `/make-it-ship:ask`, `/make-it-ship:research`, `/make-it-ship:deploy`, `/make-it-ship:ops`, `/make-it-ship:ios`, `/make-it-ship:android`, `/make-it-ship:telemetry`, `/make-it-ship:gbrain`, `/make-it-ship:design-images`, `/make-it-ship:pair-agent`, `/make-it-ship:writer-memory` |
 
 ### Key `mis` commands
 
@@ -162,12 +162,12 @@ Headless screenshots and console errors from your installed browser. In local-on
 | `mis browse <command>` | built-in headless browser |
 | `mis bench <check> --runs N` | performance; +20% is WARN, +50% REGRESSION |
 | `mis learn add\|list\|search` | project learnings |
-| `mis second-opinion detect` | find codex/gemini CLIs for a second opinion (sending code asks first) |
+| `mis second-opinion detect` | find codex/gemini CLIs for a second opinion (sending code asks first when the guard is on; with it off, only when you ask) |
 | `mis help [topic]` | commands, skills, agents, keywords, styles, MCP tools, hooks |
 
 ### Always on
 
-Installing the plugin is enough. Every session gets the working discipline (ask when unclear, test first, root cause before fixes, verify before claiming done), a coding style level (`/make-it-ship:style off|lite|full|ultra`), the guard, a status line (`/make-it-ship:hud` picks a preset: `minimal`, `focused` (the default) or `full`, which shows every part in five themed rows: repository, model and usage, session, time and cost, activity), memory across sessions and auto-allow for plain read-only Bash inside the repository. Keywords in a prompt route to skills: `ralph` (persistent loop, only as a prefix such as "ralph: …"), `autopilot`, `ulw`, `ralplan`, `deep interview`, `deslop`, `tdd`, `code review`, `security review`, `ultrathink`, `ccg` (asks first), `office hours`, `cso`, `cancelomc`; Korean and Japanese forms work too. Check a prompt with `mis test-prompt "<text>"`.
+Installing the plugin is enough. Every session gets the working discipline (ask when unclear, test first, root cause before fixes, verify before claiming done), a coding style level (`/make-it-ship:style off|lite|full|ultra`), the guard, a status line (`/make-it-ship:hud` picks a preset: `minimal`, `focused` (the default) or `full`, which shows every part in five themed rows: repository, model and usage, session, time and cost, activity), memory across sessions and auto-allow for plain read-only Bash inside the repository. Keywords in a prompt route to skills: `ralph` (persistent loop, only as a prefix such as "ralph: …"), `autopilot`, `ulw`, `ralplan`, `deep interview`, `deslop`, `tdd`, `code review`, `security review`, `ultrathink`, `ccg` (asks first when the guard is on), `office hours`, `cso`, `cancelomc`; Korean and Japanese forms work too. Check a prompt with `mis test-prompt "<text>"`.
 
 ### Planning, review, design, docs and release inside the flow
 
@@ -216,7 +216,7 @@ Learned skills live in `.make-it-ship/skills/` or `~/.make-it-ship/skills/`. `/m
 }
 ```
 
-Commands run without a shell. A command that is missing or times out counts as `BLOCKED`, never as passed. Going over `limits` makes the run `BLOCKED`; continuing needs your approval. A run started with `mis start --unattended` (the guard asks you once) has no time cap: past `maxRuntimeMinutes` it extends itself, while the retry limit and a persistent loop's `--max` remain. Per-user settings: `mis config get|set` (`~/.make-it-ship/config.json`).
+Commands run without a shell. A command that is missing or times out counts as `BLOCKED`, never as passed. Going over `limits` makes the run `BLOCKED`; continuing needs `mis approve continue`, which asks you when the guard is on; with it off the agent runs it with no question past the runtime limit (recorded with no guard question) and leaves the retry limit to you. A run started with `mis start --unattended` (with the guard on it asks you once; with it off nothing asks) has no time cap: past `maxRuntimeMinutes` it extends itself, while the retry limit and a persistent loop's `--max` remain. Per-user settings: `mis config get|set` (`~/.make-it-ship/config.json`).
 
 ### Project layout and docs
 
@@ -236,18 +236,18 @@ docs/             for people, one file per language: guide/x.md + guide/x.ko.md
 ```
 
 - `mis init` proposes a `layout` from your top-level folders (written only with `mis init --write`; if `.make-it-ship.json` already exists, `mis init --layout --write` adds only `layout`, and during a run that config change needs `mis approve config`). With two or more `layout.docs.languages`, a planned glob over human docs (`docs/**`) is refused: list each doc and its translations. The report lists human docs changed in the run that still miss a translation (section 6; the verdict rules are unchanged).
-- `mis layout` lists files outside the rules and docs missing a translation. `mis layout write` creates missing `.ai/` skeletons (never overwritten), regenerates the marked part of `.ai/structure.md`, and writes a marked section in AGENTS.md and `@AGENTS.md` in CLAUDE.md (asks first). `.ai/` files are read on demand, not imported.
+- `mis layout` lists files outside the rules and docs missing a translation. `mis layout write` creates missing `.ai/` skeletons (never overwritten), regenerates the marked part of `.ai/structure.md`, and writes a marked section in AGENTS.md and `@AGENTS.md` in CLAUDE.md (asks first when the guard is on). `.ai/` files are read on demand, not imported.
 - At plan time inside a run, `mis plan set` refuses a plan with files outside `paths` or a human doc without its translation, and says how to fix each. Changing the layout is a config change (`mis approve config`).
 
 ## FAQ
 
 **How is this different from oh-my-claudecode, superpowers, gstack or ponytail?** It absorbs their workflows into one plugin (`THIRD_PARTY_NOTICES.md`) and adds one rule: the verdict comes from recorded check results, not from the model.
 
-**Does it send my code anywhere?** Not by itself. Commands that send data off the machine (other models, deploys, telemetry, which is off by default) always ask first, and their skills say company policy may forbid them.
+**Does it send my code anywhere?** Not by itself. Commands that send data off the machine (other models, deploys, telemetry, which is off by default) ask first when the guard is on; with it off (the default) nothing asks, so the agent runs them only when you asked for it in the conversation. Their skills say company policy may forbid them.
 
 **Why is my verdict `PARTIAL` when the tests pass?** Something else is missing: a review, a task not marked done, or a check that went `STALE`. The report lists each reason.
 
-**Can it run headless (`claude -p`)?** Yes, but approval prompts cannot be shown there, so steps that need approval stop. Continue interactively with `/make-it-ship:resume`.
+**Can it run headless (`claude -p`)?** Yes. With the guard on, its questions cannot be shown there, so steps that need approval stop; continue interactively with `/make-it-ship:resume`. With it off nothing asks: the plan approval and runtime-limit extensions are recorded with no guard question, a retry limit still stops the run, and the agent pushes, installs or sends data out only when your prompt asked for it.
 
 ## Troubleshooting
 
@@ -268,5 +268,5 @@ docs/             for people, one file per language: guide/x.md + guide/x.ko.md
   node scripts/mis.mjs capabilities --write        # after adding a command, skill, agent, MCP tool or hook
   ```
   To release, bump `version` in `.claude-plugin/plugin.json` and `package.json`, add a `CHANGELOG.md` entry, go through the [manual checks](docs/manual-checks.md) the change touches and tag the release commit `v<version>`. Write the failing test first, never weaken, skip or delete a test to get green, and record only checks that actually ran. Runtime code has no npm dependencies: a marketplace install does not run `npm install`.
-- **Limits:** the guard stops careless mistakes, not deliberate obfuscation. Token budgets are not supported (plugins cannot read token usage); runtime and retry limits are enforced instead. For a run you will not be there to confirm, ask for an unattended run (`mis start --unattended`): the guard asks you once what it pre-approves; after that the plan approval and the runtime-limit extensions are recorded without asking, while push, installs, lifting the retry limit and every other guard question still ask. Headless runs stop at approval steps, and that one question cannot be answered there either.
+- **Limits:** the guard stops careless mistakes, not deliberate obfuscation. Token budgets are not supported (plugins cannot read token usage); runtime and retry limits are enforced instead. For a run you will not be there to confirm, ask for an unattended run (`mis start --unattended`): the plan approval and the runtime-limit extensions are then recorded without asking. With the guard on, it asks you once what it pre-approves, while push, installs, lifting the retry limit and every other guard question still ask; headless runs stop at approval steps, and that one question cannot be answered there either. With it off nothing asks, and the agent still pushes, installs or lifts the retry limit only when you asked for it in the conversation.
 - **License:** this private repository has no license file yet. Bundled third-party work is listed in `THIRD_PARTY_NOTICES.md`.

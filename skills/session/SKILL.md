@@ -24,5 +24,5 @@ Absorbs: OMC project-session-manager / psm (worktree-first sessions for issues, 
 Flow:
 1. Create the session and tell the user the path (and attach command). For an issue, read it first (`gh issue view <n>` is a read) and put the title in your summary; the branch name stays `fix/<n>`.
 2. Work inside the worktree (`cd <path>`). For build work start a run there with `/make-it-ship:run`; for a PR review use `/make-it-ship:review` against the PR's base.
-3. Fetching a PR ref is a git read. Pushing, opening or merging a pull request is a remote write and needs the user's approval (the guard asks) — never route around it.
+3. Fetching a PR ref is a git read. Pushing, opening or merging a pull request is a remote write and needs the user's approval — never route around it. With the guard on it asks during a run; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
 4. When done, `mis session remove <name>` after the work is committed (and pushed with approval, if the user wants that).

@@ -17,7 +17,7 @@ For each task, in plan order:
 7. FAIL: go to the debug phase (`phases/debug.md`): reproduce, find the root cause, record it with `mis note rootcause`, then fix. Fix the cause, not the test.
 8. `mis task <id> done` when its acceptance criteria are met by the code and its tests; `mis task <id> fail` if it cannot be completed now (say why); restarting it later requires `mis task <id> retry` after a root-cause note.
 
-Do not commit or push unless the user asked. Never run package installs or remote writes without the user's approval (the guard will ask them). If a new dependency is truly needed, record why: `mis note dep "<why the standard library or existing code is not enough>"`; otherwise the verdict stays PARTIAL.
+Do not commit or push unless the user asked. Never run package installs or remote writes without the user's approval: with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation. If a new dependency is truly needed, record why: `mis note dep "<why the standard library or existing code is not enough>"`; otherwise the verdict stays PARTIAL.
 
 ## Delegating tasks (Superpowers subagent-driven-development)
 

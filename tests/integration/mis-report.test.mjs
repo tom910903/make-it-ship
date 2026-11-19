@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, writeFileSync, appendFileSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, appendFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, write, mis, passingReview } from '../helpers.mjs';
 import { stateRoot } from '../../scripts/lib/state.mjs';
@@ -49,6 +50,12 @@ test('quick run end-to-end: no review → PARTIAL; with review → VERIFIED; rep
   assert.match(md, /node --test test\.mjs/);
   assert.match(md, /VERIFIED/);
   assert.match(md, /토큰 예산/);
+  const guardNote = md.match(/^- \*\*가드 상태\*\*:[^\n]*$/m)?.[0] ?? '';
+  assert.match(guardNote, /mis approve[^\n]*MIS_STATE_HOME[^\n]*`mis setup guard on && mis approve plan`[^\n]*달라질 수 있다\.$/, 'G13 accepted limit (Q11): an environment prefix, or the same command changing the setting first');
+  assert.equal(guardNote.split('다.').length, 2, 'one sentence');
+  const s8 = md.split('## 8. ')[1].split('## 9. ')[0];
+  assert.match(s8, /^- 원격 push·PR·배포는 사용자 승인 후에만 수행한다\.$/m, 'the guard is on in the test home: the line as before');
+  assert.doesNotMatch(s8, /가드가 꺼진/, 'no approval recorded with the guard off: no count line');
   assert.match(md, /가정: Q1 \(MED\) Overflow behavior\? → use JS number semantics/, 'resolved assumptions are listed for the user');
   // report path is excluded from the tree hash, so reporting does not make evidence stale
   assert.equal(ok(mis(dir, ['verdict'])).verdict, 'VERIFIED');
@@ -70,6 +77,8 @@ test('human status, block and cancel', () => {
   const out = ok(mis(dir, ['status']));
   assert.match(out, /EXECUTING · mode quick/);
   assert.match(out, /\[IN_PROGRESS\] T1 mul/);
+  assert.match(out, /^Guard: on$/m, 'G13: the guard is on in the test home');
+  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })), /^Guard: off \(approvals are recorded with no guard question; mis setup guard on turns it on\)$/m, 'an empty home: off');
   const b = ok(mis(dir, ['block', 'needs', 'hardware']));
   assert.equal(b.state, 'BLOCKED');
   assert.equal(ok(mis(dir, ['verdict'])).verdict, 'BLOCKED');
@@ -78,6 +87,23 @@ test('human status, block and cancel', () => {
   assert.equal(r.verdict, 'BLOCKED');
   assert.ok(existsSync(join(dir, r.path)));
   assert.match(readFileSync(join(dir, r.path), 'utf8'), /needs hardware/);
+});
+
+// G13: the push/PR/deploy line follows the guard state at report time; approvals recorded with it off are counted from their records.
+test('report section 8: the push/PR/deploy line follows the guard state at report time, and approvals recorded with the guard off are counted', () => {
+  const dir = quickRun(), off = { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } }; // an empty home: the guard is off
+  const s8 = (r) => readFileSync(join(dir, r.path), 'utf8').split('## 8. ')[1].split('## 9. ')[0];
+  ok(mis(dir, ['approve', 'config'], off));
+  ok(mis(dir, ['approve', 'config']));
+  ok(mis(dir, ['task', 'T1', 'done']));
+  const a = s8(ok(mis(dir, ['report'], off)));
+  assert.match(a, /^- 가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 1건 있다\.$/m);
+  assert.match(a, /^- 가드가 꺼져 있어 원격 push·PR·배포 전에 아무것도 묻지 않는다[^\n]*mis setup guard on/m);
+  assert.doesNotMatch(a, /사용자 승인 후에만 수행한다\./);
+  const b = s8(ok(mis(dir, ['report'])));
+  assert.match(b, /^- 가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 1건 있다\.$/m, 'counted from the records, whatever the state now');
+  assert.match(b, /^- 원격 push·PR·배포는 사용자 승인 후에만 수행한다\.$/m);
+  assert.doesNotMatch(b, /아무것도 묻지 않는다/);
 });
 
 test('plan and review can be piped on stdin (no temp files in the repo)', () => {

@@ -1,13 +1,13 @@
 ---
 name: ask
-description: Make It Ship other-model advisors (absorbs OMC ask, ccg, omc interop; gstack codex, codex-probe, benchmark-models). Ask Codex, Gemini or Claude CLI for a second opinion, run both and synthesize (ccg), compare models on one prompt, or open a Claude+Codex tmux pair. Sends repository content to another model service; the guard always asks.
+description: Make It Ship other-model advisors (absorbs OMC ask, ccg, omc interop; gstack codex, codex-probe, benchmark-models). Ask Codex, Gemini or Claude CLI for a second opinion, run both and synthesize (ccg), compare models on one prompt, or open a Claude+Codex tmux pair. Sends repository content to another model service; with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
 ---
 
 # Make It Ship — ask other models
 
 `mis <args>` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" <args>`.
 
-**Policy.** Every command here except `probe` sends your prompt and repository content to another company's model service. The guard asks the user each time, with or without a run. **Company policy may forbid it**: if the user declines or is unsure, answer with Claude alone and say the external advisor was not used. Never call `codex`/`gemini` directly; use these commands.
+**Policy.** Every command here except `probe` sends your prompt and repository content to another company's model service. With the guard on it asks the user each time, with or without a run; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation. **Company policy may forbid it**: if the user declines or is unsure, answer with Claude alone and say the external advisor was not used. Never call `codex`/`gemini` directly; use these commands.
 
 1. `mis second-opinion probe` — installed CLIs, versions, login state (AUTH_OK/AUTH_MISSING). Sends nothing. A missing CLI is BLOCKED: tell the user how to install and log in; do not install it yourself.
 2. One advisor (OMC ask, gstack codex review/challenge/consult): `mis ask <codex|gemini|claude> "<question>" [--file <diff or notes>]`. Shape the question by mode: **review** (find bugs in this diff, P1/P2), **challenge** (argue against this plan), **consult** (answer a design question). The answer is written to `.make-it-ship/ask/second-opinion-<provider>-*.md`.

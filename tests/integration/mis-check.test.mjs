@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, write, mis, passingReview } from '../helpers.mjs';
 import { stateRoot } from '../../scripts/lib/state.mjs';
+import { FAKE } from '../fixtures/fake-secrets.mjs';
 
 const node = (code) => ['node', '-e', code];
 const CFG = {
@@ -38,6 +39,7 @@ test('check PASS / FAIL record exit code, argv, hashes, log', () => {
   const ev = state(dir).evidence;
   assert.deepEqual(ev.map((e) => e.id), ['E1', 'E2']);
   assert.deepEqual(ev[1].argv, CFG.checks.fail.argv);
+  assert.equal('failingTests' in ev[1], false, 'G14: a FAIL whose output names no test adds no field');
   assert.match(ev[0].treeHash, /^[0-9a-f]{40}$/);
   assert.match(ev[0].configHash, /^[0-9a-f]{64}$/);
   const runDir = join(stateRoot(dir), 'runs', state(dir).runId);
@@ -186,4 +188,52 @@ test('check timeout kills the whole process tree, not only the direct child', ()
   for (let i = 0; i < 20 && alive; i++) { try { process.kill(pid, 0); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); } catch { alive = false; } }
   if (alive) process.kill(pid, 'SIGKILL');
   assert.equal(alive, false, 'the grandchild was killed');
+});
+
+// G14: a failing node:test check names its failing tests, read from the masked output (a secret in a name is ***): in the record
+// and what mis check prints, under the check's line in mis status, and in the report's table with | escaped; PASS adds nothing.
+test('a failing node:test check names its failing tests in the record, mis check, mis status and the report', () => {
+  const dir = makeRepo({
+    '.make-it-ship.json': { version: 1, checks: { pass: { argv: node('0') }, unit: { argv: ['node', '--test', 't.test.mjs'] } } },
+    't.test.mjs': [
+      "import { test } from 'node:test';",
+      "test('parent', async (t) => { await t.test('nested fails', () => { throw new Error('x'); }); });",
+      "test('todo fails', { todo: true }, () => { throw new Error('x'); });",
+      "test('a | b', () => { throw new Error('x'); });",
+      "test(`leaks ${process.env.MY_SECRET_TOKEN}`, () => { throw new Error('x'); });",
+      "for (let i = 1; i <= 8; i++) test(`f${i}`, () => { throw new Error('x'); });",
+    ].join('\n'),
+  });
+  ok(mis(dir, ['start', '--input', 'x']));
+  assert.equal('failingTests' in ok(mis(dir, ['check', 'pass'])), false, 'a PASS result has no new field');
+  const f = mis(dir, ['check', 'unit'], { env: { MY_SECRET_TOKEN: 'sekrit-value-12345' } });
+  const names = ['nested fails', 'a | b', 'leaks ***', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7'];
+  assert.equal(ok(f).status, 'FAIL');
+  assert.deepEqual(f.json.failingTests, { total: 11, names });
+  assert.ok(!f.out.includes('sekrit-value-12345'));
+  const [p, u] = state(dir).evidence;
+  assert.equal('failingTests' in p, false, 'a PASS record has no new field');
+  assert.deepEqual(u.failingTests, { total: 11, names });
+  const st = mis(dir, ['status']);
+  assert.equal(st.code, 0, st.err);
+  assert.ok(st.out.includes(`\n  unit  FAIL  E2\n    failing tests (11, first 10):\n${names.map((n) => `      - ${n}\n`).join('')}Reviews on current code:`), st.out);
+  const md = readFileSync(join(dir, ok(mis(dir, ['report'])).path), 'utf8');
+  assert.ok(md.includes('| 1 | FAIL — 실패한 테스트: `nested fails`, `a \\| b`, `leaks ***`, `f1`, `f2`, `f3`, `f4`, `f5`, `f6`, `f7` 등 (총 11개) | FAIL |'), md);
+  assert.ok(md.includes('| 0 | PASS | PASS |'), md);
+});
+
+// Final review (security open question 3): an ANSI code inside a secret hides it from the output's masking; the name is masked again
+test('a failing test name holding a secret split by an ANSI code is stored masked', () => {
+  const name = `leaks ${FAKE.gh.slice(0, 4)}\x1b[31m${FAKE.gh.slice(4)}`;
+  const dir = makeRepo({
+    '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['node', '--test', 't.test.mjs'] } } },
+    't.test.mjs': `import { test } from 'node:test';\ntest(${JSON.stringify(name)}, () => { throw new Error('x'); });\n`,
+  });
+  ok(mis(dir, ['start', '--input', 'x']));
+  const f = mis(dir, ['check', 'unit']);
+  assert.equal(ok(f).status, 'FAIL');
+  assert.deepEqual(f.json.failingTests, { total: 1, names: ['leaks ***'] });
+  const s = state(dir);
+  assert.deepEqual(s.evidence[0].failingTests, { total: 1, names: ['leaks ***'] });
+  assert.ok(!JSON.stringify(s).includes(FAKE.gh.slice(4)), 'the joined token is not in the state');
 });

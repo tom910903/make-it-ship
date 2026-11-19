@@ -1,14 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, symlinkSync } from 'node:fs';
+import { readFileSync, mkdtempSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeRepo, GUARD, ROOT } from '../helpers.mjs';
+import { makeRepo, write, git, mis, GUARD, ROOT } from '../helpers.mjs';
 import { createRun } from '../../scripts/lib/state.mjs';
+import { classify } from '../../scripts/lib/policy.mjs';
+import { FAKE } from '../fixtures/fake-secrets.mjs';
 
-const run = (input) => {
-  const r = spawnSync(process.execPath, [GUARD], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
+const run = (input, env = {}) => {
+  const r = spawnSync(process.execPath, [GUARD], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: { ...process.env, ...env } });
   return { code: r.status, out: r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null };
 };
 const bash = (cwd, command) => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd });
@@ -125,6 +127,34 @@ test('guard: a file inside a task worktree is scoped by that worktree, whatever 
   assert.equal(w(dir, `${dir}/src/b.js`), 'allow', 'main repo keeps the whole plan scope');
 });
 
+test('G11: guard: plans and specs under docs/make-it-ship are not asked about as outside the plan\'s files, in the main checkout and in a task worktree; what mis writes there, other files and links that lead out still ask', () => {
+  const dir = makeRepo({ 'src/x.js': '' });
+  const { state: { runId } } = createRun(dir, { input: { kind: 'text', text: 'x' } });
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+  assert.equal(spawnSync(process.execPath, [`${ROOT}/scripts/mis.mjs`, 'plan', 'set', '-'], { cwd: dir, encoding: 'utf8', env,
+    input: JSON.stringify({ goal: 'g', plannedFiles: [], tasks: [{ id: 'T1', title: 't', acceptance: ['a'], files: ['src/a.js'] }] }) }).status, 0);
+  const wt = `${dir}/.worktrees/T1`;
+  assert.equal(spawnSync('git', ['worktree', 'add', '-q', '-b', `mis/${runId}/T1`, wt], { cwd: dir }).status, 0);
+  const w = (cwd, tool, p) => run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: tool === 'NotebookEdit' ? { notebook_path: p } : { file_path: p }, cwd }).out?.permissionDecision ?? 'allow';
+  // shortcut: the directory links lead out of the repository, since one inside it at another depth hides the run from the
+  // guard (stateRoot, state.mjs:8, resolves git's relative common dir against the link); add that case once it is fixed
+  const outside = mkdtempSync(join(tmpdir(), 'mis-out-'));
+  for (const root of [dir, wt]) {
+    const plans = join(root, 'docs', 'make-it-ship', 'plans');
+    write(root, { 'docs/make-it-ship/plans/x.md': '# plan\n' });
+    symlinkSync(join(root, 'src', 'x.js'), join(plans, 'link.md'));
+    symlinkSync(outside, join(plans, 'out'));
+    for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
+      for (const f of ['plans/x.md', 'specs/x.md']) assert.equal(w(root, tool, `${root}/docs/make-it-ship/${f}`), 'allow', `${tool} ${root}/docs/make-it-ship/${f}`);
+    }
+    for (const f of [`docs/make-it-ship/${runId}/report.md`, 'docs/make-it-ship/decisions.jsonl', 'docs/make-it-ship/health.jsonl', 'src/x.js',
+      'docs/make-it-ship/plans/../../src/x.js', 'docs/make-it-ship/plans/link.md', 'docs/make-it-ship/plans/out/y.js']) assert.equal(w(root, 'Write', `${root}/${f}`), 'ask', `${root}/${f}`);
+  }
+  assert.equal(w(dir, 'Edit', `${wt}/docs/make-it-ship/plans/x.md`), 'allow', 'main-session cwd, a plan in the T1 worktree');
+  symlinkSync(outside, join(dir, 'docs', 'make-it-ship', 'specs'));
+  assert.equal(w(dir, 'Write', `${dir}/docs/make-it-ship/specs/y.js`), 'ask', 'specs/ itself a link that leads out');
+});
+
 test('guard: files under .git/ or in a nested repo keep the session run scope (not an unrelated context without a run)', () => {
   const dir = makeRepo();
   createRun(dir, { input: { kind: 'text', text: 'x' } });
@@ -227,4 +257,69 @@ test('guard: in an unattended run push, installs, other models, PRs and every mi
   }
   const w = run({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(dir, '.git', 'make-it-ship', 'runs', runId, 'state.json'), content: '{}' }, cwd: dir });
   assert.equal(w.out?.permissionDecision, 'deny');
+});
+
+// G13: a fresh state home has no config.json, so the guard is off (the default); the suite's own home has it on (helpers.mjs).
+const newHome = () => mkdtempSync(join(tmpdir(), 'mis-home-'));
+const traced = (h) => readFileSync(join(h, 'trace.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+
+test('G13: with the guard off the hook prints no ask (approve plan, a push, an edit outside the plan), traces each as not shown, and still prints denies', () => {
+  const dir = makeRepo(), h = newHome(), off = { MIS_STATE_HOME: h };
+  const { runId } = createRun(dir, { input: { kind: 'text', text: 'x' } }).state;
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+  assert.equal(spawnSync(process.execPath, [`${ROOT}/scripts/mis.mjs`, 'plan', 'set', '-'], { cwd: dir, encoding: 'utf8', env,
+    input: JSON.stringify({ goal: 'g', plannedFiles: ['src/**'], tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }) }).status, 0);
+  const asks = [bash(dir, 'mis approve plan'), bash(dir, 'git push origin x'), { hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(dir, 'other.js') }, cwd: dir }];
+  for (const input of asks) {
+    assert.equal(run(input).out?.permissionDecision, 'ask', 'with the guard on it asks');
+    assert.equal(run(input, off).out, null, JSON.stringify(input.tool_input));
+  }
+  assert.deepEqual(traced(h).map((e) => [e.decision, e.shown]), [['ask', false], ['ask', false], ['ask', false]]);
+  const state = join(dir, '.git', 'make-it-ship', 'runs', runId, 'state.json');
+  assert.equal(run({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: state, content: '{}' }, cwd: dir }, off).out?.permissionDecision, 'deny');
+  assert.equal(run(bash(dir, 'echo x > .git/make-it-ship/runs/a/state.json'), off).out?.permissionDecision, 'deny');
+  assert.equal(traced(h).at(-1).shown, undefined, 'a printed decision is traced as before');
+});
+
+test('G13: with the guard off a guard error prints nothing and is traced as not shown (mis doctor session lists it); a team worker (MIS_TEAM_ID) keeps every ask, the fail-closed one included', () => {
+  const dir = makeRepo(), h = newHome(), off = { MIS_STATE_HOME: h }, worker = { ...off, MIS_TEAM_ID: 't1' };
+  const boom = { hook_event_name: 'PreToolUse', tool_name: 5, cwd: dir };
+  assert.throws(() => classify(boom, { repoRoot: dir, activeRun: false }), TypeError, 'classify() throws on a tool_name that is not a string');
+  assert.match(run(boom).out?.permissionDecisionReason ?? '', /guard error \(fail-closed\)/, 'with the guard on it fails closed');
+  assert.equal(run(boom, off).out, null);
+  const [e] = traced(h);
+  assert.equal(e.shown, false);
+  assert.match(e.error, /tool\.startsWith is not a function/);
+  assert.ok(mis(h, ['doctor', 'session'], { env: off }).json.hookErrors.some((x) => x.error === e.error), 'outside a repository every hook error is listed');
+  const w = run(boom, worker).out;
+  assert.equal(w?.permissionDecision, 'ask');
+  assert.match(w.permissionDecisionReason, /guard error \(fail-closed\)/);
+  assert.equal(run(bash(dir, 'git push origin feature'), worker).out?.permissionDecision, 'ask');
+  assert.equal(run(bash(dir, 'npm install lodash'), worker).out?.permissionDecision, 'ask');
+});
+
+test('G13: with the guard off the pre-push secret scan does not run; with it on, or for a team worker, the push ask names the secret', () => {
+  const dir = makeRepo(), h = newHome();
+  write(dir, { 'k.txt': `${FAKE.gh}\n` });
+  git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'add');
+  const push = bash(dir, 'git push origin main');
+  assert.equal(run(push, { MIS_STATE_HOME: h }).out, null);
+  assert.deepEqual(traced(h).map((e) => [e.decision, e.reason]), [['allow', undefined]], 'classify() got no scan result: a push outside a run is allowed');
+  assert.match(run(push).out?.permissionDecisionReason ?? '', /SECRET SCAN.*k\.txt:1/, 'with the guard on the scan runs');
+  assert.match(run(push, { MIS_STATE_HOME: h, MIS_TEAM_ID: 't1' }).out?.permissionDecisionReason ?? '', /SECRET SCAN.*k\.txt:1/);
+});
+
+test('G13: with guard "on" and in each on-by-error case the hook asks as in c485a2a, traced as before', () => {
+  const dir = makeRepo();
+  createRun(dir, { input: { kind: 'text', text: 'x' } });
+  const cases = [['guard "on"', '{"guard":"on"}'], ['guard true', '{"guard":true}'], ['guard "ON"', '{"guard":"ON"}'],
+    ['JSON that is not an object', '["off"]'], ['invalid JSON', '{"guard":"off"'], ['an unreadable file', '{"guard":"off"}', 0o000]];
+  for (const [why, config, mode] of cases) {
+    if (mode !== undefined && process.getuid?.() === 0) continue; // root reads a mode-000 file
+    const h = newHome();
+    writeFileSync(join(h, 'config.json'), config);
+    if (mode !== undefined) chmodSync(join(h, 'config.json'), mode);
+    assert.equal(run(bash(dir, 'git push origin feature'), { MIS_STATE_HOME: h }).out?.permissionDecision, 'ask', why);
+    assert.equal(traced(h)[0].shown, undefined, why);
+  }
 });

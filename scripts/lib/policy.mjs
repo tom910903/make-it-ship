@@ -11,6 +11,8 @@ const ask = (reason) => ({ decision: 'ask', reason: `${R}: ${reason}` });
 const deny = (reason) => ({ decision: 'deny', reason: `${R}: ${reason}` });
 
 const STATE_PATH = /\.git\/(?:.*\/)?make-it-ship\/(?:runs\/|current$)/;
+// The state directory itself or anything in it: what rm/mv/cp/rsync/ln of it and MCP file writers (G13) may not touch
+const STATE_DIR = /(^|\/)\.git\/(?:[^/]+\/)*make-it-ship\/?$|(^|\/)\.git\/(?:[^/]+\/)*make-it-ship\//;
 // Any mention of the state dir in a shell command is denied: mis.mjs never takes state paths as arguments.
 const BASH_STATE = /make-it-ship\/(?:runs|current)\b/; // §7: state paths; `cd` into the state dir is checked separately
 const MCP_WRITE = /create|update|delete|send|push|merge|upload|transition|edit|write/i;
@@ -42,6 +44,7 @@ import { claudeDir, homeDir } from './home.mjs';
 import { ingestCandidates } from './commands-gbrain.mjs';
 import { rootOf } from './cli-util.mjs';
 import { proposalPatch } from './commands-research.mjs';
+import { INPUT_DIRS } from './tree-hash.mjs';
 
 // M9 fix1 D1/D6: files holding commands or changes that mis runs or applies later. Writing one is asked like running it
 // (a stored command is a Bash command run later), with or without a run, through any tool.
@@ -141,7 +144,7 @@ function classifyBash(cmd, ctx, cwd) {
   for (const c of commands) if (c.redirects.some((t) => BASH_STATE.test(t))) return deny('run state is written only by mis.mjs');
   let dir = cwd;
   for (const c of commands) {
-    if (['rm', 'mv', 'cp', 'rsync', 'ln'].includes(c.argv[0]) && c.argv.slice(1).some((a) => /(^|\/)\.git\/(?:[^/]+\/)*make-it-ship\/?$|(^|\/)\.git\/(?:[^/]+\/)*make-it-ship\//.test(a))) {
+    if (['rm', 'mv', 'cp', 'rsync', 'ln'].includes(c.argv[0]) && c.argv.slice(1).some((a) => STATE_DIR.test(a))) {
       return deny('run state is managed only by mis.mjs (deleting or moving it destroys the run history)');
     }
     if (c.argv[0] === 'cd' && c.argv[1] && /\.git(\/|$)/.test(c.argv[1]) && /make-it-ship/.test(resolve(dir, c.argv[1]))) {
@@ -149,10 +152,9 @@ function classifyBash(cmd, ctx, cwd) {
     }
   }
   // Careful rules (M6-07, absorbs gstack careful) apply with or without a run; the rest only while a run is active.
-  if (ctx.activeRun && (commands.some((c) => c.redirects.some((t) => t.endsWith(CONFIG))) ||
-      (text.includes(CONFIG) && /\b(sed\s+-i|tee|mv|cp|rm)\b/.test(text)))) {
-    return ask('changing .make-it-ship.json invalidates existing evidence');
-  }
+  // Final review 1A: an ask, not a return, so a deny later in the command (a force push to main) still wins.
+  const configAsk = ctx.activeRun && (commands.some((c) => c.redirects.some((t) => t.endsWith(CONFIG))) ||
+      (text.includes(CONFIG) && /\b(sed\s+-i|tee|mv|cp|rm)\b/.test(text))) ? ask('changing .make-it-ship.json invalidates existing evidence') : null;
   // G10 rounds 7-9, until the parser is fixed (G12): a `"` inside "$( … )" ends the word early and the rest of the command falls into
   // one program word that starts with the separator the parser lost (whitespace, ; & |), or with a character glued to the closing
   // quote and then holds a mis word (`)"x mis start …`); a real program name never does, so the parse is broken: ask. Checked on the
@@ -162,7 +164,7 @@ function classifyBash(cmd, ctx, cwd) {
   const edge = (w) => /^[\s;&|]|\s$/.test(w);
   const broken = !/\bmis\b|mis\.mjs/.test(cmd) ? undefined : commands.map((c) => programWord(c.argv)).find(edge) ??
     parseShell(cmd).commands.map((c) => programWord(c.argv)).find((w) => edge(w) || (/\s/.test(w) && w.split(/\s+/).some((t) => /^(?:mis|\S*mis\.mjs)$/.test(t))));
-  let verdict = broken !== undefined ? ask(`the guard could not parse this command (a quote swallowed the rest: ${show(broken, 80)}) [if it holds an unattended start: ${UNATTENDED}] — needs your approval`) : allow;
+  let verdict = configAsk ?? (broken !== undefined ? ask(`the guard could not parse this command (a quote swallowed the rest: ${show(broken, 80)}) [if it holds an unattended start: ${UNATTENDED}] — needs your approval`) : allow);
   let lost = false; // lost: the shell's directory can no longer be followed (cd $X, cd -, pushd)
   const positional = commands.some(setsPositional); // "$@" here may be the shell's own parameters, not a wrapper's
   const fromVar = sameCommandVars(commands); // B4: variables set earlier in this command, for the --input/--plan value check
@@ -183,7 +185,7 @@ function classifyBash(cmd, ctx, cwd) {
     const misPaths = (m ?? []).flatMap((w) => (!w.startsWith('-') ? [w] : /^--[\w-]+=./.test(w) ? [w.slice(w.indexOf('=') + 1)] : []));
     const written = [...(redirects ?? []), ...(FILE_WRITER.test(ws[0] ?? '') ? ws.slice(1).filter((w) => !w.startsWith('-')) : []), ...misPaths];
     const stored = written.map((t) => resolve(dir, t.replace(/^~/, homedir()))).find(isStored);
-    let r = stored ? storedWrite(stored) : careful(ws, ctx, dir, functions);
+    let r = careful(ws, ctx, dir, functions);
     if (r.decision === 'allow') r = otherModelTeam(m, text);
     if (r.decision === 'allow') r = browserLaunchOverride(m, commands);
     if (r.decision === 'allow') r = misInner(m, text, ctx, dir);
@@ -202,6 +204,8 @@ function classifyBash(cmd, ctx, cwd) {
     const v = /^\$\{?(\w+)/.exec(ws[0] ?? '')?.[1];
     if (r.decision === 'allow' && !m && /[$`]/.test(ws[0] ?? '') && (ws.slice(1, 3).some((w) => /^mis$|mis\.mjs/.test(w)) ||
         (v && new RegExp(`(?:^|[\\s;&|(])${v}\\+?=[^;&|\\n]*mis\\.mjs`).test(text)))) r = ask(`${UNATTENDED} [the program word ${show(ws[0], 60)} is an expansion the guard cannot resolve and may be mis: it could be an approval or an unattended start] — needs your approval`);
+    // writing a stored file asks like running it, after this command's checks so that their deny (a force push) still wins (scan b)
+    if (stored && r.decision !== 'deny') r = storedWrite(stored);
     if (r.decision === 'deny') return r;
     if (r.decision === 'ask' && verdict.decision === 'allow') verdict = r;
   }
@@ -529,15 +533,14 @@ function storedMis(mis, ctx, dir, text, env = [], lost = false) {
     const own = EXTERNAL_MIS.find(hit(mis)) ?? APPROVAL_MIS.find(hit(mis)); // its reason, without details read from the wrong dir
     return ask(`${own ? `${own[1]} [${why}]` : why}${env.length ? ` [env: ${list(env)}]` : ''} — needs your approval`);
   }
-  for (const [what, cmd] of storedCommands(mis, dir)) {
-    const r = classifyBash(cmd, { ...ctx, depth: (ctx.depth ?? 0) + 1 }, repoOf(dir) ?? dir); // mis runs them at the root
-    if (r.decision === 'allow') continue;
-    const why = `mis ${mis[0]} runs the stored ${what} command \`${show(cmd)}\` — ${r.reason.replace(`${R}: `, '')}`;
-    // a command that asks anyway (deploy run) keeps its own question, which lists every stored command
-    const own = r.decision === 'ask' ? externalMis(mis, dir, text, env) : allow;
-    return own.decision === 'ask' ? ask(`${own.reason.replace(`${R}: `, '')} [${why}]`) : { decision: r.decision, reason: `${R}: ${why}` };
-  }
-  return allow;
+  // every step is checked, so a step that asks cannot hide a later one that denies (scan c); else the first that asks
+  const steps = storedCommands(mis, dir).map(([what, cmd]) => ({ what, cmd, r: classifyBash(cmd, { ...ctx, depth: (ctx.depth ?? 0) + 1 }, repoOf(dir) ?? dir) })); // mis runs them at the root
+  const s = steps.find((x) => x.r.decision === 'deny') ?? steps.find((x) => x.r.decision === 'ask');
+  if (!s) return allow;
+  const why = `mis ${mis[0]} runs the stored ${s.what} command \`${show(s.cmd)}\` — ${s.r.reason.replace(`${R}: `, '')}`;
+  // a command that asks anyway (deploy run) keeps its own question, which lists every stored command
+  const own = s.r.decision === 'ask' ? externalMis(mis, dir, text, env) : allow;
+  return own.decision === 'ask' ? ask(`${own.reason.replace(`${R}: `, '')} [${why}]`) : { decision: s.r.decision, reason: `${R}: ${why}` };
 }
 
 /** M9-C: `mis tty start -- <cmd>` runs and `mis tty send <text>` types a command line: classify it as that Bash command. */
@@ -582,7 +585,7 @@ function ttyKeys(words, ctx, dir) {
 function outsideRepoMis(m) {
   if (!m) return allow;
   const [sub, a] = m, has = (f) => m.includes(f);
-  const why = (sub === 'setup' && a !== 'team' && (has('--write') || has('--apply'))) ? 'mis setup --write edits ~/.claude/settings.json and ~/.claude/CLAUDE.md (review the diff from `mis setup` first)'
+  const why = (sub === 'setup' && a !== 'team' && a !== 'guard' && (has('--write') || has('--apply'))) ? 'mis setup --write edits ~/.claude/settings.json and ~/.claude/CLAUDE.md (review the diff from `mis setup` first)'
     : (sub === 'doctor' && has('--fix')) ? 'mis doctor --fix repairs ~/.claude/settings.json and Make It Ship state'
     : (sub === 'mcp-setup' && a === 'add' && has('--write')) ? 'mis mcp-setup add --write registers an MCP server in your Claude Code config'
     : (sub === 'upgrade' && has('--yes')) ? 'mis upgrade --yes updates the installed plugin'
@@ -630,7 +633,8 @@ function protectedFile(abs, repoRoot) {
     if (p === join(home, '.claude.json') || cds.some((c) => p === join(c, '.claude.json'))) return `${shown} holds your Claude Code MCP servers and project settings`;
     if (basename(d) === '.claude' && /^settings.*\.json$/.test(name)) return `${shown} is Claude Code settings (permissions and hooks that run commands)`;
     if (CLAUDE_MD.test(name) && !under(p, lc(realish(repoRoot)))) return `${shown} is a ${basename(shown)} outside this repository (instructions for other sessions)`;
-    if (p === join(mh, 'config.json') || under(p, join(mh, 'skills')) || p === join(mh, 'trusted-repos.json')) return `${shown} is Make It Ship user configuration (applies to every repository)`;
+    // G13: the home itself too, since moving or removing it takes config.json and the guard setting with it
+    if (p === mh || p === join(mh, 'config.json') || under(p, join(mh, 'skills')) || p === join(mh, 'trusted-repos.json')) return `${shown} is Make It Ship user configuration (applies to every repository)`;
   }
   return null;
 }
@@ -683,7 +687,9 @@ function lastingChange(ws, m, text, redirects, dir, ctx) {
     if (m) {
       const [sub, a] = m, has = (f) => m.includes(f);
       if (/\bxargs\b/.test(text)) return 'mis.mjs run through xargs takes its subcommand from input the guard cannot see';
-      if (sub === 'config' && a === 'set' && !NON_SENSITIVE_CONFIG.includes(m[2])) return `mis config set ${m[2] ?? ''} stores a command or URL that Make It Ship runs or contacts later (or a key the guard cannot check)`;
+      // G13: any guard value but the exact word on asks (mis setup guard alone only prints it): once it is off, no later question reaches you
+      if ((sub === 'config' && a === 'set' && m[2] === 'guard' && m[3] !== 'on') || (sub === 'setup' && a === 'guard' && m[2] !== undefined && m[2] !== 'on')) return 'this turns the guard off (any value but on does): from then on nothing asks before risky actions, only the denies stay';
+      if (sub === 'config' && a === 'set' && m[2] !== 'guard' && !NON_SENSITIVE_CONFIG.includes(m[2])) return `mis config set ${m[2] ?? ''} stores a command or URL that Make It Ship runs or contacts later (or a key the guard cannot check)`;
       if (sub === 'telemetry' && a === 'endpoint' && m[2] !== undefined) return 'mis telemetry endpoint sets the URL that usage events are uploaded to';
       if (sub === 'skill' && ['add', 'edit'].includes(a) && (has('--scope=user') || m.some((w, i) => w === '--scope' && m[i + 1] === 'user'))) return 'a user-scope skill is offered in every repository\'s prompts as an instruction to follow';
       if (sub === 'skill' && a === 'trust' && !has('--remove')) return 'mis skill trust lets this repository\'s .make-it-ship/skills be followed as instructions';
@@ -760,7 +766,8 @@ export function classify(input, ctx) {
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
     const p = ti.file_path ?? ti.notebook_path;
     if (!p) return allow;
-    const abs = resolve(cwd, p);
+    // only a leading ~, as Claude Code's file tools expand it: $HOME/x is a literal path under cwd (G13: ~/.make-it-ship/config.json is the protected file)
+    const abs = resolve(cwd, p.replace(/^~(?=\/|$)/, homedir()));
     if (STATE_PATH.test(abs)) return deny('run state is written only by mis.mjs');
     if (ctx.freezeDir && outsideFreeze(abs, ctx.freezeDir)) return deny(`edits are frozen to ${ctx.freezeDir} (run mis unfreeze to lift)`);
     if (isStored(abs)) return storedWrite(abs, ti.content ?? ti.new_string ?? ti.edits?.map((e) => e.new_string).join(' | ') ?? ti.new_source);
@@ -772,24 +779,35 @@ export function classify(input, ctx) {
     const inRepo = (abs + sep).startsWith(ctx.repoRoot + sep);
     if (inRepo && ctx.plannedFiles?.length) {
       const rel = abs.slice(ctx.repoRoot.length + 1);
+      // G11: plans and specs (tree-hash INPUT_DIRS) are not asked about. By real path under the real root, so a link in them
+      // (or plans/ itself as a link) cannot widen this; what mis writes in docs/make-it-ship itself (reports, ledgers) still asks.
+      if (!outsideScope(abs, INPUT_DIRS.map((d) => join(realish(ctx.repoRoot), d)))) return allow;
       if (!ctx.plannedFiles.some((g) => globToRegExp(g).test(rel))) return ask(`${rel} is outside the approved plan's files; editing it widens the scope`);
     }
     return allow;
   }
-  if (tool.startsWith('mcp__') && MCP_WRITER(tool.split('__').slice(2).join('__'))) {
-    for (const p of mcpPathsDeep(ti)) { const pf = protectedFile(resolve(cwd, expandHome(p)), ctx.sessionRoot ?? ctx.repoRoot); if (pf) return ask(`${pf} — a lasting configuration change (${tool}); needs your approval`); }
+  // the plugin's own tools write files only as these rewriters (code.mjs): lsp_code_action_resolve always, the others with apply
+  const own = tool.startsWith(OWN_MCP) ? tool.slice(OWN_MCP.length) : null;
+  const ownWrites = own === 'lsp_code_action_resolve' || (FILE_WRITERS.includes(own) && ti.apply === true);
+  const writer = tool.startsWith('mcp__') && MCP_WRITER(tool.split('__').slice(2).join('__'));
+  const deep = writer || ownWrites ? mcpPathsDeep(ti) : [];
+  // G13 (plan-critic M1): writes into run state are denied like Write and Edit, with or without a run and before any ask (with
+  // the guard off an ask passes unseen); an own tool only when it writes, so a rewriter's dry run passes
+  if ((own === null ? writer : ownWrites) && deep.some((p) => STATE_DIR.test(resolve(cwd, p)))) return deny('run state is written only by mis.mjs');
+  // freeze (a deny) before the protected-file and stored-file asks, as for Write and Edit (final review 1B, scan a): the own
+  // rewriters ast_grep_replace and lsp_rename are MCP writers too
+  if (ownWrites && ctx.freezeDir) {
+    const paths = own === 'ast_grep_replace' ? [].concat(ti.paths ?? []) : [];
+    if (!paths.length || paths.some((p) => outsideFreeze(resolve(cwd, p), ctx.freezeDir))) return deny(`edits are frozen to ${ctx.freezeDir} (run mis unfreeze to lift)`);
+  }
+  if (writer) {
+    for (const p of deep) { const pf = protectedFile(resolve(cwd, expandHome(p)), ctx.sessionRoot ?? ctx.repoRoot); if (pf) return ask(`${pf} — a lasting configuration change (${tool}); needs your approval`); }
   }
   if (tool.startsWith(OWN_MCP)) {
-    const name = tool.slice(OWN_MCP.length);
-    const writes = name === 'lsp_code_action_resolve' || (FILE_WRITERS.includes(name) && ti.apply === true);
-    if (!writes) return allow;
+    if (!ownWrites) return allow;
     const stored = mcpPaths(ti).map((p) => resolve(cwd, p)).find(isStored);
     if (stored) return storedWrite(stored);
-    if (ctx.freezeDir) {
-      const paths = name === 'ast_grep_replace' ? [].concat(ti.paths ?? []) : [];
-      if (!paths.length || paths.some((p) => outsideFreeze(resolve(cwd, p), ctx.freezeDir))) return deny(`edits are frozen to ${ctx.freezeDir} (run mis unfreeze to lift)`);
-    }
-    return ctx.activeRun ? ask(`${name} rewrites files outside the plan's per-file check; confirm the change`) : allow;
+    return ctx.activeRun ? ask(`${own} rewrites files outside the plan's per-file check; confirm the change`) : allow;
   }
   if (tool.startsWith('mcp__')) {
     const name = tool.split('__').slice(2).join('__');

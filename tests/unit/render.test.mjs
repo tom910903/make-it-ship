@@ -12,12 +12,13 @@ const state = {
   interview: [{ id: 'Q1', impact: 'HIGH', question: 'Which IdP?', answer: null }, { id: 'Q2', impact: 'LOW', question: 'Color?', answer: 'blue' }],
   blockedReason: null,
 };
-const ctx = { treeHash: T, configHash: C, required: ['unit', 'lint', 'e2e'], dependencyChanged: false };
+const ctx = { treeHash: T, configHash: C, required: ['unit', 'lint', 'e2e'], dependencyChanged: false, guardOn: true };
 
 test('status snapshot', () => {
   const expected = `MIS run 20261019-0953-ab12 · AWAITING_APPROVAL · mode standard (new feature)
 Goal: Add login
 Risk flags: auth
+Guard: on
 Tasks (1/2 done):
   [DONE] T1 form
   [IN_PROGRESS] T2 session (attempt 2)
@@ -62,4 +63,14 @@ test('status of an unattended run: an Unattended: line counts the automatic exte
   assert.doesNotMatch(out, /approve the plan/);
   assert.match(out, /\nNeeds your decision:\n  - answer Q1: Which IdP\?\nVerdict now:/);
   assert.doesNotMatch(renderStatus(state, ctx), /Unattended/, 'attended: no such line');
+});
+
+// G13: the guard state as mis status read it; the approvals recorded with it off are counted, whatever the state now.
+test('status shows Guard: on, or Guard: off saying approvals are recorded with no guard question and how to turn it on; approvals recorded with it off are counted', () => {
+  const guard = (s, c) => renderStatus(s, c).split('\n').filter((l) => l.startsWith('Guard:'));
+  const OFF = 'Guard: off (approvals are recorded with no guard question; mis setup guard on turns it on)';
+  assert.deepEqual(guard(state, { ...ctx, guardOn: false }), [OFF]);
+  const s = { ...state, approvals: [{ action: 'plan', guardOff: true }, { action: 'config' }, { action: 'continue', auto: true }, { action: 'continue', guardOff: true }] };
+  assert.deepEqual(guard(s, ctx), ['Guard: on; approvals recorded with it off: 2']);
+  assert.deepEqual(guard(s, { ...ctx, guardOn: false }), [`${OFF}; approvals recorded with it off: 2`]);
 });

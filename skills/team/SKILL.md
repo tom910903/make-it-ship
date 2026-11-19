@@ -19,14 +19,14 @@ Invoke only on an explicit request. Arguments: `[N[:claude|codex|gemini]] <task>
 | Use when | normal parallel work inside this session | the user asks for CLI workers / omc-teams, long tasks that should survive this session, or codex/gemini workers |
 | Needs | nothing | tmux (`mis team start` reports BLOCKED without it) |
 
-Codex and gemini workers send repository content to an external model service: `--worker codex|gemini` (or a custom `MIS_TEAM_WORKER_CMD`) makes the guard ask the user. Company policy may forbid it; if the user declines, use claude workers. Never call codex/gemini directly.
+Codex and gemini workers send repository content to an external model service: `--worker codex|gemini` (or a custom `MIS_TEAM_WORKER_CMD`) makes the guard ask the user when it is on; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation. Company policy may forbid it; if the user declines, use claude workers. Never call codex/gemini directly.
 
-Claude tmux workers run `claude --plugin-dir <this plugin> --allowedTools Bash,Read,Edit,Write,Grep,Glob --disallowedTools <push, gh pr/release, installs> --permission-mode acceptEdits -p <task prompt>`. The guard and hooks are active in them with run-level rules (`MIS_TEAM_ID`), push/PR/install commands are disallowed outright, and other guard asks have no one to answer in print mode. Remote writes, installs and config changes stay with you, the lead.
+Claude tmux workers run `claude --plugin-dir <this plugin> --allowedTools Bash,Read,Edit,Write,Grep,Glob --disallowedTools <push, gh pr/release, installs> --permission-mode acceptEdits -p <task prompt>`. The guard and hooks are active in them with run-level rules (`MIS_TEAM_ID`), push/PR/install commands are disallowed outright, and other guard asks have no one to answer in print mode, so they act as blocks, with the guard on or off (workers keep every ask). Remote writes, installs and config changes stay with you, the lead.
 
 ## Stage 1 — plan
 
 1. `mis start --input "<task>"`, then the run phases discover → interview (only if ambiguous) → plan (`skills/run/phases/plan.md`). Every task needs `files` (ownership) and `dependsOn`; split until tasks in one wave share no files.
-2. `mis mode set ...`, plan-critique for standard/full, then the user approves: `mis approve plan`. No worker starts before approval.
+2. `mis mode set ...`, plan-critique for standard/full, then `mis approve plan` (with the guard on, its question is the user's approval; with it off, it runs with no question and is recorded with no guard question). No worker starts before approval.
 3. `mis parallel plan` prints the waves. Write a 5-line stage handoff (decided / rejected / risks / files / remaining) with the `shared_memory_write` tool (namespace `team-<run id>`, key `handoff-<stage>`); subagent briefs and the next stages read it with `shared_memory_read`, so context survives compaction.
 
 ## Stage 2 — exec (one wave at a time)

@@ -10,6 +10,7 @@ import { treeHash, repoRoot } from './tree-hash.mjs';
 import { validatePlan, hashPlan } from './plan.mjs';
 import { planLayoutErrors, LAYOUT_FIX, proposeLayout, layoutCommand, layoutViolations } from './layout.mjs';
 import { maskSecrets } from './mask.mjs';
+import { failingTests } from './test-names.mjs';
 import { verdict as judge } from './verdict.mjs';
 import { changedManifests } from './deps.mjs';
 import { spawnSync } from 'node:child_process';
@@ -32,7 +33,7 @@ import { alwaysCommands } from './commands-always.mjs';
 import { setupCommands, cancelAll } from './commands-setup.mjs';
 import { isOurStatusLine } from './install.mjs';
 import { readJson } from './cli-util.mjs';
-import { claudeDir } from './home.mjs';
+import { claudeDir, guardOn } from './home.mjs';
 import { browseCommands } from './commands-browse.mjs';
 import { teamCommands, excludeWorktrees } from './commands-team.mjs';
 import { skillCommands } from './commands-skill.mjs';
@@ -102,6 +103,8 @@ function readJsonArg(cwd, arg) {
 }
 
 const hashes = (cwd) => ({ treeHash: treeHash(cwd), configHash: loadConfig(repoRoot(cwd)).configHash });
+// G13: with the guard off no guard question was shown; read once per approval, spread into its record and its event (apart from G10's auto)
+const guardMark = () => (guardOn() ? {} : { guardOff: true });
 
 function needsApproval(s) { return s.mode !== 'quick' || s.riskFlags.length > 0; }
 
@@ -304,7 +307,8 @@ function limitBlock(s, reason, taskId = null) {
 }
 
 const pastDeadline = (s) => s.deadlineAt && Date.now() > Date.parse(s.deadlineAt);
-const deadlineBlock = (s) => limitBlock(s, `runtime limit exceeded (deadline ${s.deadlineAt}); ask the user: mis approve continue`);
+// G13: with the guard off the run lifts a runtime limit itself and asks no question; a retry limit still asks the user
+const deadlineBlock = (s) => limitBlock(s, `runtime limit exceeded (deadline ${s.deadlineAt}); ${guardOn() ? 'ask the user: mis approve continue' : 'the guard is off, so lift it with mis approve continue (recorded with no guard question)'}`);
 const limits = (cwd) => loadConfig(repoRoot(cwd)).config?.limits ?? { maxAttemptsPerTask: 2, maxRuntimeMinutes: 120 };
 /** G10: past the deadline an unattended run extends it itself (no time cap, pre-approved at `mis start --unattended`), recorded
  *  as an automatic continue; the command's event carries the new deadline as extendedTo. The retry limit still blocks. */
@@ -316,7 +320,7 @@ function extendDeadline(run, lim) {
 }
 
 function approve([what, id, ...rest], cwd) {
-  if (what === 'proposal') return approveProposal(id, cwd, rest); // self-improve: no run needed; the guard always asks
+  if (what === 'proposal') return approveProposal(id, cwd, rest); // self-improve: no run needed; the guard asks when it is on
   if (what === 'continue') return approveContinue(cwd);
   if (what === 'config') return approveConfig(cwd);
   if (what !== 'plan') fail('usage: mis approve <plan|continue|config|proposal <id>>');
@@ -324,10 +328,10 @@ function approve([what, id, ...rest], cwd) {
     const s = run.state;
     needState(run, ['PLANNING', 'AWAITING_APPROVAL'], 'approve plan');
     executionGates(s, cwd);
-    const h = hashes(cwd);
-    s.approvals.push({ action: 'plan', ...h, planHash: s.planHash, at: new Date().toISOString() });
+    const h = hashes(cwd), g = guardMark();
+    s.approvals.push({ action: 'plan', ...h, planHash: s.planHash, at: new Date().toISOString(), ...g });
     transition(s, 'EXECUTING');
-    return { event: { type: 'approve', action: 'plan', ...h }, result: { state: s.state } };
+    return { event: { type: 'approve', action: 'plan', ...h, ...g }, result: { state: s.state } };
   });
 }
 
@@ -336,9 +340,9 @@ function approveConfig(cwd) {
   return mutate(cwd, (run) => {
     const s = run.state;
     if (TERMINAL.includes(s.state)) fail(`run is ${s.state}`);
-    const { configHash } = loadConfig(repoRoot(cwd));
-    s.approvals.push({ action: 'config', configHash, at: new Date().toISOString() });
-    return { event: { type: 'approve', action: 'config', configHash }, result: { configHash } };
+    const { configHash } = loadConfig(repoRoot(cwd)), g = guardMark();
+    s.approvals.push({ action: 'config', configHash, at: new Date().toISOString(), ...g });
+    return { event: { type: 'approve', action: 'config', configHash, ...g }, result: { configHash } };
   });
 }
 
@@ -355,8 +359,9 @@ function approveContinue(cwd) {
     s.state = s.blockedFrom;
     s.deadlineAt = new Date(Date.now() + lim.maxRuntimeMinutes * 60000).toISOString();
     Object.assign(s, { blockedReason: null, blockKind: null, blockedTask: null, blockedFrom: null });
-    s.approvals.push({ action: 'continue', at: new Date().toISOString() });
-    return { event: { type: 'approve', action: 'continue' }, result: { state: s.state, deadlineAt: s.deadlineAt } };
+    const g = guardMark();
+    s.approvals.push({ action: 'continue', at: new Date().toISOString(), ...g });
+    return { event: { type: 'approve', action: 'continue', ...g }, result: { state: s.state, deadlineAt: s.deadlineAt } };
   });
 }
 
@@ -505,6 +510,8 @@ async function check([name], cwd) {
   }
   rec.endedAt = new Date().toISOString();
   const masked = maskSecrets(`$ ${(def?.argv ?? [name]).join(' ')}\n${output}${rec.reason ? `\n[make-it-ship] BLOCKED: ${rec.reason}\n` : ''}`);
+  // G14: a FAIL names the failing tests, from the masked output (a secret in a test name is not stored)
+  if (rec.status === 'FAIL') { const t = failingTests(masked); if (t.total) rec.failingTests = t; }
   writeFileSync(join(dir, rec.log), masked);
   return mutate(cwd, (run) => {
     const s = run.state;
@@ -559,7 +566,7 @@ function verdictCmd(args, cwd) {
 function status(args, cwd) {
   const run = requireRun(cwd);
   if (args.includes('--json')) return { state: run.state };
-  return renderStatus(run.state, verdictContext(run, cwd));
+  return renderStatus(run.state, { ...verdictContext(run, cwd), guardOn: guardOn() });
 }
 
 function changedFiles(root, base, tree) {
@@ -619,7 +626,7 @@ function report(args, cwd) {
     const changes = changedFiles(root, s.baseCommit, ctx.treeHash);
     const gate = s.unattended ? gateDecisions(root, s.startedAt) : { decisions: [], unreadable: [] };
     writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root),
-      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, generatedAt: new Date().toISOString() }));
+      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, guardOn: guardOn(), generatedAt: new Date().toISOString() }));
     s.lastReport = { path: rel, verdict: v.verdict, treeHash: ctx.treeHash };
     return { event: { type: 'report', verdict: v.verdict, path: rel }, result: { path: rel, verdict: v.verdict, reasons: v.reasons, state: s.state } };
   });
@@ -839,7 +846,7 @@ function secondOpinion([sub], cwd) {
       if (d && existsSync(p)) { available.push({ name, path: p }); break; }
     }
   }
-  return { available, note: 'Optional. Running another model sends repository content to an external service: ask the user first (the guard also asks while a Make It Ship run is active). Record the result with mis note second-opinion - (it does not change the verdict).' };
+  return { available, note: 'Optional. Running another model sends repository content to an external service: ask the user first (when the guard is on it also asks while a Make It Ship run is active; when it is off nothing else asks). Record the result with mis note second-opinion - (it does not change the verdict).' };
 }
 
 /** mis bench <check> [--runs N]: wall-clock median of N runs, compared with the run's first measurement of that check. */

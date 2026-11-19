@@ -111,6 +111,7 @@ test('redact: personal data and legal markers (opt-in for scan), file --apply re
 test('guard: a push whose unpushed commits contain a secret asks, naming file:line (no run needed)', () => {
   const dir = makeRepo();
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'mis-home-'))); // the guard traces to its state home
+  write(home, { 'config.json': { guard: 'on' } }); // G13: the push ask prints only with the guard on
   const guard = (command) => {
     const r = spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: dir }), encoding: 'utf8', env: { ...process.env, MIS_STATE_HOME: home } });
     return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;

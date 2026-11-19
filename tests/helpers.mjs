@@ -16,7 +16,11 @@ delete process.env.FORCE_COLOR;
 // Hooks run in tests start the memory summarizer at Stop: it must never reach the real claude (cost). Tests that need it set a fake.
 process.env.MIS_MEMORY_CLAUDE = 'false';
 // The memory store is global (~/.make-it-ship/memory) and auto-imports ~/.claude-mem: tests get a temp home and no claude-mem DB.
-process.env.MIS_STATE_HOME ??= mkdtempSync(join(tmpdir(), 'mis-test-home-'));
+// G13: the guard is off by default and tests expect its asks, so the home made here has it on; a preset MIS_STATE_HOME is left alone.
+if (!process.env.MIS_STATE_HOME) {
+  process.env.MIS_STATE_HOME = mkdtempSync(join(tmpdir(), 'mis-test-home-'));
+  writeFileSync(join(process.env.MIS_STATE_HOME, 'config.json'), '{ "guard": "on" }\n');
+}
 process.env.MIS_CLAUDE_MEM_DB = '/nonexistent/claude-mem.db';
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');

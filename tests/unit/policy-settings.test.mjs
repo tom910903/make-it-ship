@@ -34,6 +34,43 @@ test('mis config set of a key that runs a command or contacts a URL asks; other 
   for (const [k, s] of Object.entries(CONFIG_KEYS)) assert.ok(typeof s.doc === 'string' && s.doc.length > 10 && typeof s.check === 'function', `${k} has a doc and a check`);
 });
 
+test('G13: setting the guard to anything but on, and rm or mv of ~/.make-it-ship or its config.json, ask; switching it on and printing it pass', () => {
+  const cfg = join(HOME, '.make-it-ship', 'config.json');
+  expectAll('ask', [`${M} config set guard off`, `${M} config set guard '"off"'`, `${M} config set guard true`, `${M} config set guard $V`, `${M} setup guard off`,
+    `${M} setup guard ''`, 'mis setup guard off', 'rm -rf ~/.make-it-ship', 'mv ~/.make-it-ship ~/.make-it-ship.bak', 'rm ~/.make-it-ship/config.json',
+    'mv ~/.make-it-ship/config.json /tmp/x', 'mv ~/.make-it-ship/ /tmp/x', 'mv $HOME/.make-it-ship /tmp/x', 'mv "${HOME}/.make-it-ship" /tmp/x',
+    'cd ~ && mv .make-it-ship x', 'cd ~/.make-it-ship && rm config.json',
+    { tool_name: 'Write', tool_input: { file_path: cfg, content: '{"guard":"off"}' }, cwd: REPO },
+    { tool_name: 'Edit', tool_input: { file_path: cfg, old_string: '"on"', new_string: '"off"' }, cwd: REPO },
+    // a leading ~ is the home directory, as in the shell checks
+    ...['Write', 'Edit', 'MultiEdit'].map((tool) => ({ tool_name: tool, tool_input: { file_path: '~/.make-it-ship/config.json' }, cwd: REPO })),
+    { tool_name: 'NotebookEdit', tool_input: { notebook_path: '~/.make-it-ship/config.json' }, cwd: REPO }]);
+  expectAll('allow', [`${M} config set guard on`, `${M} setup guard on`, `${M} setup guard`, 'mis setup guard on', `${M} config get guard`,
+    // the other files of the home are no guard switch, and copying the home leaves it in place
+    'ls ~/.make-it-ship', 'rm ~/.make-it-ship/trace.jsonl', "echo '{}' > ~/.make-it-ship/freeze.json", 'cp -r ~/.make-it-ship /tmp/b']);
+  for (const c of [`${M} setup guard off`, `${M} config set guard true`]) assert.match(classify(bash(c), both[1]).reason, /turns the guard off/, c);
+});
+
+// Claude Code's file tools expand only a leading ~, so $HOME in their path is a literal directory name under cwd
+test('file tools: a leading ~ is the home directory; $HOME is a literal path under cwd, judged like any other', () => {
+  for (const c of both) {
+    const w = (p) => classify({ tool_name: 'Write', tool_input: { file_path: p }, cwd: REPO }, { ...c, freezeDir: join(REPO, 'src') }).decision;
+    assert.equal(w('$HOME/work/repo/src/a.js'), 'deny', 'lands in <cwd>/$HOME/…, outside the freeze dir');
+    assert.equal(w('${HOME}/work/repo/src/a.js'), 'deny');
+    assert.equal(w('~/work/repo/src/a.js'), 'allow');
+  }
+  expectAll('ask', [{ tool_name: 'Write', tool_input: { file_path: '~/.make-it-ship/config.json' }, cwd: REPO }]);
+  // the file written is <cwd>/$HOME/.make-it-ship/config.json, not the guard setting
+  expectAll('allow', ['$HOME', '${HOME}'].map((h) => ({ tool_name: 'Write', tool_input: { file_path: `${h}/.make-it-ship/config.json` }, cwd: REPO })));
+});
+
+// scan a: the plugin's own rewriters are checked against freeze before the protected-file ask (they match MCP_WRITER too)
+test('freeze: the plugin\'s own rewriter on a protected file outside the freeze dir is denied, not asked', () => {
+  const own = (p, c) => classify({ tool_name: 'mcp__plugin_make-it-ship_mis__ast_grep_replace', tool_input: { pattern: 'a', rewrite: 'b', apply: true, paths: [p] }, cwd: REPO },
+    { ...c, freezeDir: join(REPO, 'src') }).decision;
+  for (const c of both) for (const p of [join(HOME, '.claude', 'settings.json'), '~/.claude/settings.json', 'lib/x.js']) assert.equal(own(p, c), 'deny', `${p} run=${c.activeRun}`);
+});
+
 test('user-scope skills, repository trust, and direct claude mcp/plugin changes ask; reads and validate pass', () => {
   expectAll('ask', [`${M} skill add s.md --scope user`, `${M} skill edit x s.md --scope user`, `${M} skill add - --scope=user`, `${M} skill trust`,
     'claude mcp add x -- npx y', 'claude mcp add --scope user x -- npx y', 'claude mcp add-json x {}', 'claude mcp remove x',

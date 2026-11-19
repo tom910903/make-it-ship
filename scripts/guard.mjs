@@ -1,12 +1,18 @@
 #!/usr/bin/env node
-// PreToolUse hook entry. Prints a decision only for ask/deny; errors fail closed (ask).
+// PreToolUse hook entry. Prints a decision only for ask/deny; errors fail closed (ask). With the guard off (G13) only denies
+// print, except to a team worker (MIS_TEAM_ID), which keeps every ask.
 import { execFileSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { classify } from './lib/policy.mjs';
 import { loadRun } from './lib/state.mjs';
+import { guardOn } from './lib/home.mjs';
 
 const TEAM_WORKER = Boolean(process.env.MIS_TEAM_ID);
+// G13: an ask reaches a person only with the guard on (off by default; Claude Code's own permission settings still apply,
+// nothing is ever allowed explicitly). A team worker keeps every ask: in print mode nobody sees it, so it blocks as before.
+// An exception reading the setting counts as on: thrown up here it would end the hook, denies included.
+const SHOW_ASKS = TEAM_WORKER || (() => { try { return guardOn(); } catch { return true; } })();
 const out = (permissionDecision, permissionDecisionReason) =>
   console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } }));
 
@@ -60,16 +66,21 @@ try {
     if (s?.paths?.length && (s.root ?? null) === root) debugScope = s.paths;
   } catch { /* no home */ }
   // M9-B: scan the commits a push would send for secrets; the result goes into the push ask (never blocks silently).
+  // Skipped when no ask would be printed (G13): its result only feeds an ask.
   let pushScan = null;
   // Parsed commands, not raw text: a heredoc body (a review that mentions git push) must not trigger a git log -p.
   const isPush = (c) => c.argv[0]?.endsWith('git') && c.argv.includes('push');
-  if (input.tool_name === 'Bash' && ctx.inRepo && /\bpush\b/.test(String(input.tool_input?.command ?? ''))
+  if (SHOW_ASKS && input.tool_name === 'Bash' && ctx.inRepo && /\bpush\b/.test(String(input.tool_input?.command ?? ''))
       && (await import('./lib/shell.mjs')).commandsOf(String(input.tool_input.command)).commands.some(isPush)) {
     try { pushScan = (await import('./lib/redact.mjs')).prePushScan(ctx.repoRoot); } catch (e) { pushScan = { error: e.message.split('\n')[0].slice(0, 120) }; }
   }
   const r = classify(input, { ...ctx, freezeDir, debugScope, pushScan, sessionRoot });
-  try { (await import('./lib/trace.mjs')).appendTrace({ cwd, hook: 'PreToolUse', tool: input.tool_name, decision: r.decision, reason: r.reason }); } catch { /* tracing is optional */ }
-  if (r.decision !== 'allow') out(r.decision, r.reason);
+  const shown = r.decision !== 'allow' && (SHOW_ASKS || r.decision === 'deny');
+  // classify()'s decision is traced either way; an ask the guard did not print is marked shown: false (G13)
+  try { (await import('./lib/trace.mjs')).appendTrace({ cwd, hook: 'PreToolUse', tool: input.tool_name, decision: r.decision, reason: r.reason, ...(r.decision !== 'allow' && !shown && { shown: false }) }); } catch { /* tracing is optional */ }
+  if (shown) out(r.decision, r.reason);
 } catch (e) {
-  out('ask', `make-it-ship guard error (fail-closed): ${e.message}`);
+  if (SHOW_ASKS) out('ask', `make-it-ship guard error (fail-closed): ${e.message}`);
+  // G13: an error the guard did not print is still recorded, so `mis doctor session` lists it (hookErrors)
+  else try { (await import('./lib/trace.mjs')).appendTrace({ hook: 'PreToolUse', error: String(e?.message ?? e).slice(0, 300), shown: false }); } catch { /* tracing is optional */ }
 }

@@ -9,7 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { claudeDir, globalConfig, homeDir, readHome, writeHome } from './home.mjs';
+import { claudeDir, globalConfig, guardOn, homeDir, readHome, writeHome } from './home.mjs';
 import { applyChanges, claudeJsonPath, diffText, isOurStatusLine, KNOWN_MCP, mcpRegistrations, planSetup, PLUGIN_ROOT, statusLineCommand } from './install.mjs';
 import { installKind, pluginUpdatesCheck, pluginVersion, updateCheck, upgradeCommands } from './update.mjs';
 import { detectConfig, doctor as baseDoctor, writeConfig } from './setup.mjs';
@@ -25,6 +25,8 @@ const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } ca
 const tryRoot = (cwd) => { try { return repoRoot(cwd); } catch { return null; } };
 const tryState = (cwd) => { try { return stateRoot(cwd); } catch { return null; } };
 const onPath = (name) => (process.env.PATH ?? '').split(':').some((d) => d && existsSync(join(d, name)));
+// G13: what happens before a command the guard asks about, in each guard state (off is the default)
+const ASKS = '(the guard asks first when it is on; nothing asks when it is off)';
 
 // ---------------------------------------------------------------- setup
 
@@ -46,15 +48,24 @@ function setupTeam(args, cwd) {
   return { dryRun: false, files: files.map((f) => ({ path: f.path })) };
 }
 
+/** G13: the guard switch is written at once (no dry run); alone it prints the state and the command that changes it. */
+function setupGuard([v, ...rest]) {
+  if (rest.length || (v !== undefined && v !== 'on' && v !== 'off')) fail('usage: mis setup guard [on|off] (writes at once: no --write, no further words)');
+  if (v) config(['set', 'guard', v]);
+  const { status, detail } = guardCheck();
+  return { guard: guardOn() ? 'on' : 'off', status, detail };
+}
+
 function setup(args, cwd) {
   if (args[0] === 'team') return setupTeam(args.slice(1), cwd);
   if (args[0] === 'routing') return setupRouting(args, cwd);
-  if (args[0] !== undefined && !args[0].startsWith('--')) fail('usage: mis setup [--write] | setup team [--write] | setup routing [--write]');
+  if (args[0] === 'guard') return setupGuard(args.slice(1));
+  if (args[0] !== undefined && !args[0].startsWith('--')) fail('usage: mis setup [--write] | setup team [--write] | setup routing [--write] | setup guard [on|off]');
   const { changes, review } = planSetup();
   const reviewNote = review.length ? 'These lines refer to plugins Make It Ship replaces; edit them by hand if they no longer apply.' : undefined;
   if (!args.includes('--write') && !args.includes('--apply')) {
     return { dryRun: true, changes: changes.map(({ file, diff }) => ({ file, diff })), review, reviewNote,
-      next: changes.length ? 'Show the diff to the user. After they approve, run mis setup --write (the guard asks first); backups are kept next to each file.' : 'already set up' };
+      next: changes.length ? `Show the diff to the user. After they approve, run mis setup --write ${ASKS}; backups are kept next to each file.` : 'already set up' };
   }
   const backups = applyChanges(changes);
   return { dryRun: false, changes: changes.map((c) => c.file), backups, review, reviewNote, next: changes.length ? 'Restart Claude Code to load the new status line and CLAUDE.md.' : undefined };
@@ -135,6 +146,15 @@ function stateCheck(cwd) {
   } catch (e) { return { name: 'state', status: 'error', detail: `${homeDir()} not writable: ${e.message}` }; }
 }
 
+/** G13: the guard's state and the command that changes it; warn when it is on only because config.json is broken or holds another value. */
+function guardCheck() {
+  const g = readHome('config.json')?.guard, p = join(homeDir(), 'config.json');
+  if (!guardOn()) return { name: 'guard', status: 'ok', detail: 'off (the default): nothing asks before risky actions, the denies stay; mis setup guard on turns it on' };
+  if (g === 'on') return { name: 'guard', status: 'ok', detail: 'on: risky actions ask you first; mis setup guard off turns it off (that asks first)' };
+  // an object without guard is off above, so no guard here means the file is not a readable JSON object
+  return { name: 'guard', status: 'warn', detail: g === undefined ? `on, because ${p} is not a readable JSON object; fix or remove it` : `on, because guard is ${JSON.stringify(g)} in ${p} and only "on" and "off" count; mis setup guard on|off sets it` };
+}
+
 async function sessionDiag(cwd) {
   const sr = tryState(cwd);
   let run = null; try { run = loadRun(cwd); } catch { /* not a repo */ }
@@ -154,7 +174,8 @@ async function sessionDiag(cwd) {
     freeze: readHome('freeze.json'),
     mergeReadiness: gates,
     hookErrors: trace.filter((e) => e.error && (!root || !e.cwd || e.cwd.startsWith(root))).slice(-10),
-    recentHooks: trace.slice(-5).map(({ at, hook, tool, decision }) => ({ at, hook, tool, decision })),
+    // G13: shown: false marks an ask the guard did not print (it was off)
+    recentHooks: trace.slice(-5).map(({ at, hook, tool, decision, shown }) => ({ at, hook, tool, decision, shown })),
     malformedTraceEntries: all.length - trace.length,
   };
 }
@@ -172,6 +193,7 @@ async function doctor(args, cwd) {
   const sl = settings?.statusLine?.command;
   r.checks.push({ name: 'statusLine', status: isOurStatusLine(sl) ? 'ok' : 'warn', detail: !sl ? 'not set (mis setup)' : isOurStatusLine(sl) ? sl : `another status line is set: ${sl} (mis setup chains it after ours)` });
   r.checks.push(stateCheck(cwd));
+  r.checks.push(guardCheck());
   const agents = AGENTS.filter(onPath); // PATH presence only: never run another model's CLI
   r.checks.push({ name: 'coding-agents', status: 'ok', detail: agents.length ? `on PATH: ${agents.join(', ')}` : 'none on PATH' });
   const put = (c) => { const i = r.checks.findIndex((x) => x.name === c.name); if (i >= 0) r.checks[i] = c; else r.checks.push(c); };
@@ -183,7 +205,7 @@ async function doctor(args, cwd) {
   }
   for (const b of broken) put(b.check);
   r.ok = !r.checks.some((c) => c.status === 'error');
-  if (broken.length && !args.includes('--fix')) r.next = 'mis doctor --fix repairs the items marked fixable (the guard asks first)';
+  if (broken.length && !args.includes('--fix')) r.next = `mis doctor --fix repairs the items marked fixable ${ASKS}`;
   return r;
 }
 
@@ -208,7 +230,7 @@ function mcpSetup([sub, name, ...rest], cwd) {
   const shown = ['claude', 'mcp', 'add', '--scope', scope, ...envArgs(true), ...tail];
   if (!rest.includes('--write')) {
     return { argv: shown, ran: false, registered: scopesOf(name), missingEnv: missing,
-      next: missing.length ? `set ${missing.join(', ')} in the environment, then mis mcp-setup add ${name} --write` : `mis mcp-setup add ${name} --write runs it (the guard asks first)` };
+      next: missing.length ? `set ${missing.join(', ')} in the environment, then mis mcp-setup add ${name} --write` : `mis mcp-setup add ${name} --write runs it ${ASKS}` };
   }
   if (missing.length) fail(`${name} needs ${missing.join(', ')} in the environment (not set); nothing was run`);
   const r = spawnSync('claude', ['mcp', 'add', '--scope', scope, ...envArgs(false), ...tail], { encoding: 'utf8', cwd: root ?? cwd });
@@ -222,8 +244,8 @@ const validRegex = (v) => { try { new RegExp(v); return true; } catch { return f
 const bool = (v) => typeof v === 'boolean';
 /**
  * Keys of ~/.make-it-ship/config.json: validator, one-line doc, and `sensitive` when the value is a command Make It Ship
- * runs or a URL it contacts (the guard asks before `mis config set` of those; policy.mjs NON_SENSITIVE_CONFIG lists the
- * rest). Groups adding a setting, or a hook reading a new key, register it here.
+ * runs or a URL it contacts, or the guard switch (the guard asks before `mis config set` of those, of guard for any value
+ * but on; policy.mjs NON_SENSITIVE_CONFIG lists the rest). Groups adding a setting, or a hook reading a new key, register it here.
  */
 export const CONFIG_KEYS = {
   'style.default': { check: (v) => ['off', 'lite', 'full', 'ultra'].includes(v), doc: 'coding style level new sessions start with (off|lite|full|ultra; default full)' },
@@ -249,19 +271,21 @@ export const CONFIG_KEYS = {
   'memory.contextObservations': { check: (v) => Number.isInteger(v) && v >= 1, doc: 'memories shown at session start (default 50)' },
   'memory.contextMaxChars': { check: (v) => Number.isInteger(v) && v >= 500, doc: 'size budget of the session-start memory block (default 6000)' },
   proactive: { check: bool, doc: 'session start asks for a one-line next-skill suggestion when a piece of work ends (default true)' },
+  guard: { check: (v) => v === 'on' || v === 'off', sensitive: true, doc: 'on or off (default off): on, the guard asks you before risky actions; off, nothing asks first and the denies stay (mis setup guard on|off sets it too)' },
 };
 
 function config([sub, key, raw]) {
   if (sub === 'get' || sub === undefined) {
     const c = globalConfig();
-    if (!key) return { config: c, keys: Object.keys(CONFIG_KEYS), docs: Object.fromEntries(Object.entries(CONFIG_KEYS).map(([k, s]) => [k, `${s.doc}${s.sensitive ? ' (setting it asks first)' : ''}`])) };
+    if (!key) return { config: c, keys: Object.keys(CONFIG_KEYS), docs: Object.fromEntries(Object.entries(CONFIG_KEYS).map(([k, s]) => [k, `${s.doc}${s.sensitive ? ' (changing it asks first when the guard is on; nothing asks when it is off)' : ''}`])) };
     if (!CONFIG_KEYS[key]) fail(`unknown key ${key} (known: ${Object.keys(CONFIG_KEYS).join(', ')})`);
-    return { key, value: key.split('.').reduce((o, k) => o?.[k], c) ?? null };
+    // G13: the state the guard uses (on for a broken config.json), where the merged config would say nothing
+    return { key, value: key === 'guard' ? (guardOn() ? 'on' : 'off') : key.split('.').reduce((o, k) => o?.[k], c) ?? null };
   }
   if (sub !== 'set' || !key || raw === undefined) fail('usage: mis config get [key] | set <key> <value>');
   if (!CONFIG_KEYS[key]) fail(`unknown key ${key} (known: ${Object.keys(CONFIG_KEYS).join(', ')})`);
   let v; try { v = JSON.parse(raw); } catch { v = raw; }
-  if (!CONFIG_KEYS[key].check(v)) fail(`invalid value for ${key}: ${raw}`);
+  if (!CONFIG_KEYS[key].check(v)) fail(`invalid value for ${key}: ${raw} (${CONFIG_KEYS[key].doc})`);
   const c = readHome('config.json', {}) ?? {};
   const parts = key.split('.');
   let o = c;
@@ -289,7 +313,7 @@ const updateCheckCmd = (args) => updateCheck({ force: args.includes('--force') }
 function upgrade(args) {
   const cmds = upgradeCommands();
   if (!cmds.length) fail('cannot tell how this copy was installed (not a marketplace install or a git checkout); update it the way you installed it');
-  if (!args.includes('--yes')) return { commands: cmds.map((c) => c.join(' ')), ran: false, next: 'mis upgrade --yes runs these (the guard asks first); restart Claude Code afterwards' };
+  if (!args.includes('--yes')) return { commands: cmds.map((c) => c.join(' ')), ran: false, next: `mis upgrade --yes runs these ${ASKS}; restart Claude Code afterwards` };
   const results = cmds.map((c) => {
     const r = spawnSync(c[0], c.slice(1), { encoding: 'utf8' });
     return { command: c.join(' '), exit: r.status, output: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().slice(-2000) };
@@ -345,7 +369,7 @@ async function uninstall(args, cwd) {
   const plan = { remove, settings: changes.map(({ file, before, after }) => ({ file, diff: diffText(file, before, after) })), processes, keep,
     keepNote: keep.length ? 'run records (.git/make-it-ship) are kept; add --purge-runs to delete them' : undefined,
     routingNote: routingNote(cwd) };
-  if (!args.includes('--yes')) return { dryRun: true, ...plan, next: 'mis uninstall --yes removes the above (the guard asks first); then claude plugin uninstall make-it-ship' };
+  if (!args.includes('--yes')) return { dryRun: true, ...plan, next: `mis uninstall --yes removes the above ${ASKS}; then claude plugin uninstall make-it-ship` };
   for (const p of processes) {
     if (p.kind === 'browse') await stop(p.dir).catch(() => {});
     else try { await (await import('./commands-team.mjs')).teamCommands.team(['shutdown', '--team', p.id], cwd); } catch { /* already gone */ }

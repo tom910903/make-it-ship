@@ -1,13 +1,14 @@
 // M9-D D2: research loops (absorbs OMC sciomc, autoresearch, self-improve, writer-memory; `omc autoresearch` shim).
 // Everything is local files under <repo>/.make-it-ship/. Loops are bounded (max runtime and iterations), the
 // autoresearch evaluator has a strict JSON contract, and self-improve only proposes: a change is applied by
-// `mis approve proposal <id>`, which the guard always asks the user about.
+// `mis approve proposal <id>`, which the guard asks the user about when it is on.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, appendFileSync, copyFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fail, flag, projectDir, rootOf, readJson, writeJson, slug, stamp, duration, textArg, MIS_CLI_ENV } from './cli-util.mjs';
+import { guardOn } from './home.mjs';
 
 const now = () => new Date().toISOString();
 // shortcut: a timeout kills the `sh` only; grandchildren it started may keep running. Upgrade: spawn detached and kill the group.
@@ -252,7 +253,7 @@ function saveProposal(cwd, title, patchFile, extra) {
   writeFileSync(join(d, 'change.patch'), bytes);
   const p = { id, title, status: 'proposed', paths, patchSha: sha, createdAt: now(), ...extra };
   writeJson(join(d, 'proposal.json'), p);
-  return { ...p, next: `Show the user the patch (${join(d, 'change.patch')}). Only they approve it: mis approve proposal ${id} --sha ${sha.slice(0, 12)} (the guard asks and shows the files the patch touches).` };
+  return { ...p, next: `Show the user the patch (${join(d, 'change.patch')}). Only they approve it: mis approve proposal ${id} --sha ${sha.slice(0, 12)} (the guard asks first when it is on and shows the files the patch touches; nothing asks when it is off, so run it only once the user approved it in this conversation).` };
 }
 const loadProposal = (cwd, id) => {
   const d = join(proposalsDir(cwd), id ?? '');
@@ -310,20 +311,21 @@ function selfImprove([sub, ...argv], cwd) {
   return fail('usage: mis self-improve propose <title> --patch f | tournament --bench <cmd> <patch...> | list | show <id> | reject <id>  (apply: mis approve proposal <id>)');
 }
 
-/** `mis approve proposal <id>`: the user's approval (the guard always asks) applies the change. */
+/** `mis approve proposal <id>`: the user's approval applies the change (the guard asks when it is on; G13: with it off,
+ *  proposal.json records guardOff: no guard question was shown). */
 export function approveProposal(id, cwd, argv = []) {
   const args = [...argv], pin = flag(args, '--sha');
   const { d, p } = loadProposal(cwd, id);
   if (p.status !== 'proposed') fail(`proposal is ${p.status}`);
-  if (pin !== undefined && !/^[0-9a-f]{12,64}$/.test(pin)) fail('--sha takes 12 to 64 hex digits of the patch sha256 (shown in the ask)');
+  if (pin !== undefined && !/^[0-9a-f]{12,64}$/.test(pin)) fail(`--sha takes 12 to 64 hex digits of the patch sha256 (mis self-improve show ${id} prints it; so does the ask when the guard is on)`);
   // M9 r2 N3: read the patch once; check, hash and apply these same bytes (a later rewrite of the file cannot slip in)
   const root = rootOf(cwd), x = checkPatch(root, readFileSync(join(d, 'change.patch')));
   if (pin !== undefined && !x.sha.startsWith(pin)) fail(`change.patch (sha256 ${x.sha.slice(0, 12)}) does not match --sha ${pin}; show it again (mis self-improve show ${id})`);
-  if (pin === undefined && !p.patchSha) fail(`no recorded patch hash; approve with --sha <sha256 shown in the ask> (mis self-improve show ${id})`);
+  if (pin === undefined && !p.patchSha) fail(`no recorded patch hash; approve with --sha <sha256 from mis self-improve show ${id}>`);
   if (p.patchSha && p.patchSha !== x.sha) fail(`change.patch changed since it was proposed (sha256 ${p.patchSha.slice(0, 12)} → ${x.sha.slice(0, 12)}); not applied. Propose it again`);
   const r = spawnSync('git', ['apply', '-'], { cwd: root, input: x.bytes, encoding: 'utf8' });
   if (r.status !== 0) fail(`git apply failed: ${r.stderr.trim()}`);
-  Object.assign(p, { status: 'applied', approvedAt: now(), appliedSha: x.sha });
+  Object.assign(p, { status: 'applied', approvedAt: now(), appliedSha: x.sha, ...(guardOn() ? {} : { guardOff: true }) });
   writeJson(join(d, 'proposal.json'), p);
   return { id, status: 'applied', paths: x.paths, sha: x.sha, note: 'Changes are in the working tree, uncommitted; review with git diff.' };
 }
