@@ -434,15 +434,27 @@ test('guard on or off: the run skill\'s promise, approval row, setup and step 5 
 // user's request when it is off; a runtime-limit mis approve continue gets no conversation question, a retry limit stays the
 // user's; approve proposal/config and skill trust keep their conversation rule; the agents' never rule stays absolute.
 test('guard on or off: skills, run phases and agents that relied on the guard to ask say what each state does', () => {
-  const ASKS = /guard (will |also |always )?asks?\b|asks first|always asks|the guard asks the user|which asks them|makes the guard ask|needs your approval|after your approval|asks you|Only the user approves/;
+  const ASKS = /guard (\w+ ){0,2}asks?\b|asked by the guard|always asks?\b|asks first|ask the user first|ask the user every time|which asks them|needs your approval|after your approval|asks you|Only the user approves/;
+  // Conversation rules ask the user without relying on the guard and stay as they are in both states, so no widening of ASKS
+  // may flag them; each is found by file and text, not by line number, and only that text is exempt, not the rest of its line.
+  const CONVERSATION = [['skills/research/SKILL.md', 'until the user approves them'], ['skills/run/phases/design-explore.md', "a new dependency needs the user's approval"],
+    ['skills/run/phases/design-explore.md', 'a package the user approves']];
+  for (const [f, t] of CONVERSATION) assert.ok(read(f).includes(t), `${f}: the conversation rule "${t}" stays as it is`);
   const files = [...readdirSync(join(ROOT, 'skills'), { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => `skills/${f}`),
     ...readdirSync(join(ROOT, 'agents')).map((f) => `agents/${f}`)];
+  const flagged = [];
   for (const f of files) {
-    read(f).split('\n').forEach((l, i) => { if (ASKS.test(l)) assert.match(l, /when it is on|when the guard is on|with the guard on/i, `${f}:${i + 1} relies on the guard to ask without naming its state`); });
+    read(f).split('\n').forEach((l, i) => {
+      const rest = CONVERSATION.reduce((s, [cf, t]) => (cf === f ? s.replace(t, '') : s), l);
+      if (ASKS.test(rest) && !/when it is on|when the guard is on|with the guard on/i.test(l)) flagged.push(`${f}:${i + 1}`);
+    });
     assert.doesNotMatch(read(f), /without a person/i, f);
   }
+  assert.deepEqual(flagged, [], 'these lines rely on the guard to ask without naming its state');
   const outward = /with (?:it|the guard) off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation/;
-  for (const f of [...['ask', 'design-images', 'pair-agent', 'deploy', 'telemetry', 'ios', 'team', 'session', 'browse'].map((s) => `skills/${s}/SKILL.md`), 'skills/run/phases/implement.md', 'skills/run/phases/ship.md']) assert.match(read(f), outward, f);
+  for (const f of [...['ask', 'design-images', 'pair-agent', 'deploy', 'telemetry', 'ios', 'android', 'gbrain', 'ship', 'team', 'session', 'browse'].map((s) => `skills/${s}/SKILL.md`), 'skills/run/phases/implement.md', 'skills/run/phases/ship.md']) assert.match(read(f), outward, f);
+  assert.ok(read('skills/debug/SKILL.md').includes('(the guard then asks before edits elsewhere when it is on; with it off nothing asks, so stay inside the scope)'), 'debug scope names the guard state');
+  assert.ok(read('agents/implementer.md').includes('stop and report it (the guard will also ask when it is on)'), 'implementer scope names the guard state');
   for (const f of ['skills/research/SKILL.md', 'skills/skill/SKILL.md', 'skills/run/phases/verify.md', 'skills/run/phases/qa.md']) assert.match(read(f), /the guard asks when it is on[^;)]*; with it off it runs with no question, so run it only after the user said yes here/, f);
   for (const f of ['skills/resume/SKILL.md', 'skills/run/phases/debug.md']) assert.ok(read(f).includes('a runtime limit is lifted with `mis approve continue`, which asks the user when the guard is on and runs with no question when it is off; a retry limit is lifted only by the user (`mis approve continue` is their call)'), f);
   for (const a of ['analyst', 'code-simplifier', 'debugger', 'designer', 'document-specialist', 'executor', 'planner', 'scientist', 'test-engineer', 'tracer', 'writer']) assert.match(read(`agents/${a}.md`), /^- Never `git push`, never install packages \(the guard asks the user when it is on\), never /m, a);

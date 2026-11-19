@@ -24,7 +24,19 @@ const { classify } = await import('../../scripts/lib/policy.mjs');
 const M = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command }, cwd: REPO });
 const both = [{ repoRoot: REPO, activeRun: true, currentBranch: 'feature' }, { repoRoot: REPO, activeRun: false, currentBranch: 'feature' }];
-const decide = (input, ctxs = both) => { const ds = ctxs.map((c) => classify(input, c).decision); assert.equal(ds[0], ds[1], `same with and without a run: ${JSON.stringify(input)}`); return ds[0]; };
+const same = (input, ctxs) => { const ds = ctxs.map((c) => classify(input, c).decision); assert.equal(ds[0], ds[1], `same with and without a run: ${JSON.stringify(input)}`); return ds[0]; };
+// G18 generic check: every form decided 'ask' here hides no deny. A Bash form is denied with a force push to main after it and when
+// mis wait auto types it with --text in front of one (the same command); a file tool is denied with a freeze dir elsewhere; MCP
+// forms are skipped
+const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+const decide = (input, ctxs = both) => {
+  const d = same(input, ctxs), cmd = input.tool_input?.command;
+  if (d === 'ask' && input.tool_name === 'Bash') {
+    for (const f of [`${cmd}; git push --force origin main`, `mis wait auto --text ${q(cmd)} -- git push --force origin main`]) assert.equal(same({ ...input, tool_input: { command: f } }, ctxs), 'deny', f);
+  }
+  if (d === 'ask' && ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(input.tool_name)) assert.equal(same(input, ctxs.map((x) => ({ ...x, freezeDir: join(HOME, 'frozen') }))), 'deny', JSON.stringify(input));
+  return d;
+};
 const expectAll = (want, cmds) => { for (const c of cmds) assert.equal(decide(typeof c === 'string' ? bash(c) : c), want, typeof c === 'string' ? c : JSON.stringify(c)); };
 const cmds = (src) => commandsOf(src).commands.map((c) => ({ argv: c.argv, redirects: c.redirects }));
 

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { makeRepo, write, mis, MIS } from '../helpers.mjs';
@@ -83,4 +84,35 @@ test('resume of an unattended run awaiting approval names mis task <id> start fo
   assert.ok(!u.next.some((n) => /approve plan/.test(n)), u.next.join('\n'));
   const a = resumed();
   assert.ok(a.next.includes('plan approval: mis approve plan'), a.next.join('\n'));
+});
+
+// G15: the limit suffix follows the guard like the block reason does (commands.mjs deadlineBlock): with it off a runtime limit is
+// lifted with mis approve continue and no guard question; a retry limit stays the user's, and with the guard on both are as before.
+test('resume of a limit block: with the guard off a runtime limit says mis approve continue runs with no guard question; a retry limit, and the guard on, keep "user can lift"', () => {
+  const blockedLine = (kind, off) => {
+    const opts = off ? { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } } : {}; // an empty home: the guard is off
+    const dir = makeRepo({ '.make-it-ship.json': { ...CFG, limits: { maxAttemptsPerTask: 1 } } });
+    const { runId } = ok(mis(dir, ['start', '--input', 'x']));
+    ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }) }));
+    ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'small']));
+    ok(mis(dir, ['task', 'T1', 'start']));
+    if (kind === 'retry') {
+      ok(mis(dir, ['task', 'T1', 'fail']));
+      ok(mis(dir, ['task', 'T1', 'retry'], opts));
+    } else {
+      const f = join(stateRoot(dir), 'runs', runId, 'state.json');
+      writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt: new Date(Date.now() - 1000).toISOString() }));
+      ok(mis(dir, ['check', 'unit'], opts));
+    }
+    const r = ok(mis(dir, ['resume'], opts));
+    assert.equal(r.state, 'BLOCKED', kind);
+    return r.next.find((n) => n.startsWith('blocked: '));
+  };
+  const off = blockedLine('runtime', true);
+  assert.ok(off.endsWith(' (the guard is off: lift it with mis approve continue, which runs with no guard question)'), off);
+  assert.ok(!off.includes('user can lift'), off);
+  for (const [kind, guardOff] of [['runtime', false], ['retry', true], ['retry', false]]) {
+    const line = blockedLine(kind, guardOff);
+    assert.ok(line.endsWith(' (user can lift with mis approve continue)'), `${kind} limit, guard ${guardOff ? 'off' : 'on'}: ${line}`);
+  }
 });

@@ -100,7 +100,9 @@ test('README and docs/reference (en, ko): the guard is off by default and what e
   // MAJOR 2: test-names.mjs reads the spec summary first, TAP otherwise; notes: plan approval, and which approvals are counted
   assert.match(ref, /taken from the spec reporter's "failing tests" summary when the output has one \(best effort; `# TODO` tests left out\), otherwise from node:test's TAP output/);
   assert.match(refKo, /출력에 spec 리포터의 "failing tests" 요약이 있으면 거기서 읽고\(최선 노력\. `# TODO` 테스트는 뺌\), 없으면 node:test의 TAP 출력/);
-  assert.match(ref, /the run is BLOCKED or awaiting plan approval/); assert.match(refKo, /run이 BLOCKED이거나 계획 승인을 기다리거나/);
+  // G17: the loop waits for you at plan approval and a runtime limit only with the guard on; a refusing gate and a retry limit in both states
+  assert.match(ref, /^- \*\*Persistent loop:\*\*[^\n]*With the guard on, the run waits for you when it is BLOCKED or awaiting plan approval\. With it off, the loop has the agent show the plan and run `mis approve plan` once the approval gates pass, and lift a runtime limit with `mis approve continue`, both with no question and recorded with no guard question; a retry limit, any other block and a plan approval whose gate refuses \([^)\n]*\) still wait for you, and the loop names the refusing gate\./m);
+  assert.match(refKo, /^- \*\*지속 루프:\*\*[^\n]*guard가 켜져 있으면 run이 BLOCKED이거나 계획 승인을 기다릴 때 사용자를 기다립니다\. 꺼져 있으면 루프가 에이전트를 계속 일하게 하여, 승인 게이트를 통과한 계획은 보여 준 뒤 `mis approve plan`을 실행하고 실행 시간 한도는 `mis approve continue`로 풀게 합니다\. 둘 다 묻지 않고 실행되며 guard 질문 없이 기록됩니다\. 재시도 한도, 그 밖의 차단, 게이트가 거부하는 계획 승인\([^)\n]*\)에서는 여전히 사용자를 기다리며, 루프가 거부한 게이트를 알려 줍니다\./m);
   assert.match(ref, /Approvals made with it off \(`mis approve plan\|continue\|config`\) are recorded with no guard question[^\n]*`mis approve proposal` marks only its `proposal\.json`/);
   assert.match(refKo, /꺼진 상태에서 한 승인\(`mis approve plan\|continue\|config`\)은 guard 질문 없이 기록됩니다[^\n]*`mis approve proposal`은 자기 `proposal\.json`에만 표시합니다/);
 });

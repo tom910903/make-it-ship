@@ -47,6 +47,12 @@ test('conflicts: cancel wins alone; loop absorbs run; disabled keywords are drop
   assert.match(m.context, /make-it-ship:review/);
 });
 
+// G15: the injected text says what each guard state does; the company policy warning stays word for word
+test('second-opinion: the context says what each guard state does and keeps "company policy may forbid it"', () => {
+  const { context } = detectKeywords('ccg on this design').find((k) => k.name === 'second-opinion');
+  assert.match(context, /sends code outside the company boundary, so it needs the user's approval \(with the guard on it asks the user; with it off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation; company policy may forbid it\)\./);
+});
+
 test('style switch phrases (incl. migrating ponytail wording)', () => {
   assert.equal(styleSwitch('normal mode please'), 'off');
   assert.equal(styleSwitch('stop ponytail'), 'off');

@@ -22,6 +22,8 @@ const b = (...args) => mis(dir, ['browse', ...args], { env: ENV });
 const ok = (r) => { assert.equal(r.code, 0, `exit ${r.code}\n${r.err}${r.out}`); return r.json !== null && typeof r.json === 'object' ? r.json : r.out; };
 const failed = (r, re) => { assert.notEqual(r.code, 0, r.out); assert.match(r.err, re); return r; };
 const blocked = (r) => failed(r, /BLOCKED: no Chrome, Chromium or Edge/);
+// G15: the daemon cannot read the guard setting, so its errors say what each guard state does
+const STATES = /\(with the guard on it asks the user; with it off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation\)$/m;
 
 let unlock = () => {};
 before(async () => {
@@ -113,7 +115,7 @@ test('interaction: select, check, hover, type, press Enter submits, scroll, view
   assert.equal(ok(b('js', 'innerWidth')).trim(), '375');
   ok(b('viewport', '1280x720'));
   const f = join(out, 'up.txt'); writeFileSync(f, 'hello');
-  failed(b('upload', '#file', f), /local-only[\s\S]*--remote/); // a normal browser attaches files only with --remote
+  assert.match(failed(b('upload', '#file', f), /local-only[\s\S]*--remote/).err, STATES); // a normal browser attaches files only with --remote
   ok(b('upload', '#file', f, '--remote'));
   assert.equal(ok(b('js', 'document.querySelector("#file").files[0].name')).trim(), 'up.txt');
   ok(b('dialog-dismiss'));
@@ -161,7 +163,7 @@ test('storage/js on local pages run directly; on real sites they need --remote; 
   failed(b('storage'), /--remote/);
   failed(b('js', 'document.cookie'), /--remote/);
   assert.deepEqual(ok(b('storage', '--remote')).localStorage, {});
-  failed(b('chain', JSON.stringify([['cdp', 'Runtime.evaluate', '{"expression":"1"}']])), /not allowed inside chain/);
+  assert.match(failed(b('chain', JSON.stringify([['cdp', 'Runtime.evaluate', '{"expression":"1"}']])), /not allowed inside chain/).err, STATES);
   failed(b('chain', JSON.stringify([['storage']])), /--remote/);
   assert.equal(ok(b('cdp', 'Runtime.evaluate', '{"expression":"6*7","returnByValue":true}')).result.value, 42);
 });
@@ -217,7 +219,7 @@ test('a blob: page and an about:blank popup made by a real site count as that si
   const site = base.replace('127.0.0.1', 'shop.test');
   ok(b('goto', `${site}/blob.html`));
   until(() => String(ok(b('url'))).startsWith('blob:'), 'the blob page');
-  failed(b('js', 'self.origin + " " + localStorage.secret'), /non-local page \(http:\/\/shop\.test:\d+\)[\s\S]*--remote/);
+  assert.match(failed(b('js', 'self.origin + " " + localStorage.secret'), /non-local page \(http:\/\/shop\.test:\d+\)[\s\S]*--remote/).err, STATES);
   failed(b('storage'), /--remote/);
   assert.equal(ok(b('js', 'localStorage.secret', '--remote')).trim(), 'S3CR3T');
   ok(b('goto', `${site}/pop.html`));
@@ -267,7 +269,7 @@ test('a file attached without --remote never leaves the machine, whatever page h
   // the original repro: a local file page whose form posts to a real site
   writeFileSync(join(dir, 'localform.html'), `<form method="post" action="${site}/up" enctype="multipart/form-data"><input type="file" id="f" name="f"><button id="send">Send</button></form>`);
   ok(b('goto', 'localform.html'));
-  failed(b('upload', '#f', f), /upload[\s\S]*http:\/\/shop\.test:\d+[\s\S]*--remote/);
+  assert.match(failed(b('upload', '#f', f), /upload[\s\S]*http:\/\/shop\.test:\d+[\s\S]*--remote/).err, STATES);
   assert.equal(ok(b('js', 'document.querySelector("#f").files.length')).trim(), '0', 'nothing was attached');
   ok(b('goto', `${base}/remoteform.html`));
   failed(b('upload', '#f', f), /http:\/\/shop\.test:\d+\/up[\s\S]*--remote/);
@@ -291,7 +293,7 @@ test('a file attached without --remote never leaves the machine, whatever page h
   assert.ok(hits().some((h) => h.host.startsWith('127.0.0.1') && h.url === '/up' && h.bytes > 0));
   // a page that holds a file stays held while it is open; the error points to a normal browser and --remote for a deliberate send
   ok(b('goto', `${base}/jsupload.html`));
-  failed(b('upload', '#f', f), /mis browse stop[\s\S]*upload \.\.\. --remote/);
+  assert.match(failed(b('upload', '#f', f), /mis browse stop[\s\S]*upload \.\.\. --remote/).err, STATES);
   const holder = ok(b('tabs')).find((t) => t.active).id;
   ok(b('newtab', `${base}/jsupload.html`));
   assert.equal(ok(b('js', '1 + 1')).trim(), '2', 'a tab opened while a hold is armed starts normally');

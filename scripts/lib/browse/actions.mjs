@@ -91,6 +91,8 @@ const INTERACTIVE = new Set(['button', 'link', 'textbox', 'checkbox', 'radio', '
   'menuitemradio', 'option', 'searchbox', 'slider', 'spinbutton', 'switch', 'tab', 'treeitem']);
 const HIDDEN_ROLES = new Set(['generic', 'none', 'presentation', 'InlineTextBox', 'LineBreak', 'RootWebArea']);
 const USAGE_ERR = (u) => new Error(`usage: mis browse ${u}`);
+// G15: true in both guard states; the daemon cannot tell which one is set (guardOn() would read the daemon's environment)
+const GUARD_STATES = '(with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation)';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = (ctx, p, fallback) => { const f = resolve(ctx.cwd, p ?? fallback); mkdirSync(dirname(f), { recursive: true }); return f; };
 const tmpName = (name) => resolve(tmpdir(), `mis-browse-${Date.now()}-${name}`);
@@ -653,7 +655,7 @@ const HANDLERS = {
     for (const f of abs) if (!existsSync(f)) throw new Error(`no such file: ${f}`);
     // M8 R3-1: a page script can send an attached file anywhere (workers, other documents, unload beacons, WebRTC), so
     // without --remote (which the guard asks about) a file is attached only where the network reaches nothing but loopback
-    if (!ctx.remote && !b.localOnly) throw new Error('upload without --remote runs only in the local-only browser: in a normal browser a page script can send the file anywhere. Run `mis browse start --local-only` (only this machine is reachable), or rerun with --remote (the guard asks the user first)');
+    if (!ctx.remote && !b.localOnly) throw new Error(`upload without --remote runs only in the local-only browser: in a normal browser a page script can send the file anywhere. Run \`mis browse start --local-only\` (only this machine is reachable), or rerun with --remote ${GUARD_STATES}`);
     const objectId = await b.element(tab, sel);
     if (!ctx.remote) {
       // M8 R2-1: judge where the file goes, not only the page: the form's action and any submit button's formaction
@@ -662,7 +664,7 @@ const HANDLERS = {
         return f ? [f.action, ...[...f.elements].filter((e) => e.hasAttribute?.('formaction')).map((e) => e.formAction)] : [];
       });
       const away = dests.filter((d) => !isLocalOrigin(d));
-      if (away.length) throw new Error(`upload: the form sends the file to ${away.join(', ')}, which is not local: data would leave this machine; rerun with --remote (the guard asks the user first)`);
+      if (away.length) throw new Error(`upload: the form sends the file to ${away.join(', ')}, which is not local: data would leave this machine; rerun with --remote ${GUARD_STATES}`);
       await b.holdLocalOnly(tab); // script-driven uploads: the browser refuses non-local requests while this page holds the file
     }
     await b.send(tab, 'DOM.setFileInputFiles', { files: abs, objectId });
@@ -1200,9 +1202,9 @@ export async function runCommand(b, cmd, args, ctx) {
   if (cmd === 'chain') return chain(b, args[0], ctx);
   const h = HANDLERS[cmd];
   if (!h) throw new Error(`unknown browse command "${cmd}". Commands: ${Object.keys(HANDLERS).join(', ')}, chain, status, stop, restart`);
-  if (cmd === 'cdp' && ctx.inChain) throw new Error('cdp is not allowed inside chain; run `mis browse cdp ...` on its own so the guard can ask');
+  if (cmd === 'cdp' && ctx.inChain) throw new Error(`cdp is not allowed inside chain; run \`mis browse cdp ...\` on its own ${GUARD_STATES}`);
   // M9-E: the guard asks for these every time, and it cannot see inside chain files, tab-each or browser skills
-  if (BROWSE_ALWAYS_ASK.has(cmd) && ctx.inChain) throw new Error(`${cmd} is not allowed inside chain, tab-each or a browser skill; run \`mis browse ${cmd} ...\` on its own so the guard can ask`);
+  if (BROWSE_ALWAYS_ASK.has(cmd) && ctx.inChain) throw new Error(`${cmd} is not allowed inside chain, tab-each or a browser skill; run \`mis browse ${cmd} ...\` on its own ${GUARD_STATES}`);
   const seen = b.blocked.length;
   const result = failIfBlocked(b, seen, cmd, await gated(b, h, cmd, args, ctx));
   record(b, cmd, args); // only commands that succeeded
@@ -1215,7 +1217,7 @@ export function failIfBlocked(b, seen, cmd, result) {
   if (!blocked.length) return result;
   throw new Error(`${cmd} ran, but a page that holds a file attached without --remote made requests to non-local hosts, and the browser blocked them: ${blocked.join('; ')}. `
     + 'Such a file may only go to local hosts; non-local requests of every tab stay blocked while the page is open. '
-    + 'To send a file to a site on purpose: `mis browse stop`, then `upload ... --remote` in a normal browser (the guard asks the user first)');
+    + `To send a file to a site on purpose: \`mis browse stop\`, then \`upload ... --remote\` in a normal browser ${GUARD_STATES}`);
 }
 
 /** Where a navigation command is about to go (M9 fix1: checked against imported credentials before it runs). */
@@ -1238,7 +1240,7 @@ async function gated(b, h, cmd, args, ctx) {
     for (const u of await navTargets(b, tab, cmd, args, ctx)) {
       let host; try { host = new URL(u).hostname.toLowerCase(); } catch { continue; }
       if (isLocalOrigin(u) || ![...b.credentialDomains].some((d) => host === d || host.endsWith(`.${d}`))) continue;
-      throw new Error(`${cmd} to ${new URL(u).origin} would browse a non-local site with imported credentials (logged-in cookies from cookie-import or state load); rerun with --remote (the guard asks the user first)`);
+      throw new Error(`${cmd} to ${new URL(u).origin} would browse a non-local site with imported credentials (logged-in cookies from cookie-import or state load); rerun with --remote ${GUARD_STATES}`);
     }
   }
   if (!GATED.has(cmd) || ctx.remote) return h(b, tab, args.map(String), ctx);
@@ -1249,7 +1251,7 @@ async function gated(b, h, cmd, args, ctx) {
     const real = /^[a-z][\w+.-]*:\/\/[^/]/i.test(c.origin);
     const what = !real ? 'cannot be shown to be local (about:, data: and sandboxed documents have no origin of their own)'
       : cmd === 'upload' ? 'sends a local file to it' : 'can read or change its cookies and storage';
-    throw new Error(`${cmd} on a non-local page (${real ? c.origin : 'opaque origin'}) ${what}; rerun with --remote (the guard asks the user first)`);
+    throw new Error(`${cmd} on a non-local page (${real ? c.origin : 'opaque origin'}) ${what}; rerun with --remote ${GUARD_STATES}`);
   }
   tab.pinned = c.uniqueId;
   try { return await h(b, tab, args.map(String), ctx); } finally { tab.pinned = null; }

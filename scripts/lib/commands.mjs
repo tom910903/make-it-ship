@@ -16,6 +16,7 @@ import { changedManifests } from './deps.mjs';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync, rmSync, readdirSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { renderStatus, renderReport } from './render.mjs';
 import { runTree } from './proc.mjs';
 import { browseDir, stopCheck } from './browse/client.mjs';
@@ -148,6 +149,11 @@ function executionGates(s, cwd) {
   }
   const open = openAmbiguities(s, cwd);
   if (open.length) fail(`unresolved ambiguity: ${open.map((q) => `${q.id} (${q.impact}) ${q.question}`).join('; ')}`);
+}
+
+/** G17: executionGates for the Stop hook's loop, which must not throw: null when they pass, else the first refusal. */
+export function gateRefusal(s, cwd) {
+  try { executionGates(s, cwd); return null; } catch (e) { return e.message; }
 }
 
 /** Move into EXECUTING: quick low-risk runs may skip approval; an unattended run (G10, pre-approved by the user at
@@ -509,7 +515,8 @@ async function check([name], cwd) {
     else { rec.exitCode = r.status; rec.status = r.status === 0 ? 'PASS' : 'FAIL'; }
   }
   rec.endedAt = new Date().toISOString();
-  const masked = maskSecrets(`$ ${(def?.argv ?? [name]).join(' ')}\n${output}${rec.reason ? `\n[make-it-ship] BLOCKED: ${rec.reason}\n` : ''}`);
+  // ANSI codes go first, as for the failing tests' names (G14): one inside a secret hides it from the masking (G18)
+  const masked = maskSecrets(stripVTControlCharacters(`$ ${(def?.argv ?? [name]).join(' ')}\n${output}${rec.reason ? `\n[make-it-ship] BLOCKED: ${rec.reason}\n` : ''}`));
   // G14: a FAIL names the failing tests, from the masked output (a secret in a test name is not stored)
   if (rec.status === 'FAIL') { const t = failingTests(masked); if (t.total) rec.failingTests = t; }
   writeFileSync(join(dir, rec.log), masked);
@@ -702,7 +709,8 @@ function resume([runId], cwd) {
     const next = [];
     for (const c of interruptedChecks) next.push(`check ${c.check} (${c.id}) was killed before finishing; its result was not recorded — re-run it`);
     if (r.reclaimedLock) next.push(`a previous mis process (pid ${r.reclaimedLock.pid}) died mid-command; its result was not recorded — re-run it`);
-    if (s.state === 'BLOCKED') next.push(`blocked: ${s.blockedReason}${s.blockKind === 'limit' ? ' (user can lift with mis approve continue)' : ''}`);
+    // G15: like deadlineBlock, a runtime limit (no blockedTask) is lifted with no guard question when the guard is off; a retry limit stays the user's
+    if (s.state === 'BLOCKED') next.push(`blocked: ${s.blockedReason}${s.blockKind !== 'limit' ? '' : s.blockedTask || guardOn() ? ' (user can lift with mis approve continue)' : ' (the guard is off: lift it with mis approve continue, which runs with no guard question)'}`);
     if (s.state === 'AWAITING_APPROVAL' && !s.unattended) next.push('plan approval: mis approve plan');
     if (s.state === 'AWAITING_APPROVAL' && s.unattended) { // G10: mis approve plan would ask a user who is away
       const ready = s.plan.tasks.find((t) => t.status === 'TODO' && (t.dependsOn ?? []).every((d) => s.plan.tasks.find((x) => x.id === d)?.status === 'DONE'));

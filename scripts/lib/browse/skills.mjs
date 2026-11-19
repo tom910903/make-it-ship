@@ -110,7 +110,7 @@ Run it: \`mis browse skill run ${name}${params.map((p) => ` --arg ${p}=<value>`)
 ${steps.map((s, i) => `${i + 1}. \`${s.join(' ')}\``).join('\n')}
 
 - Check it still works: \`mis browse skill test ${name}\`${expect ? ` (passes when the last step's output contains "${expect}")` : ''}.
-- On a real (non-local) site, \`js\`, \`eval\`, \`storage\` and \`upload\` steps need \`--remote\`, and the guard asks first.
+- On a real (non-local) site, \`js\`, \`eval\`, \`storage\` and \`upload\` steps need \`--remote\`: with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
 - If a step fails because the page changed, redo the flow by hand and save it again.
 `;
   const lint = lintSkill(skillMd, name);

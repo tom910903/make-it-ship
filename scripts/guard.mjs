@@ -2,9 +2,9 @@
 // PreToolUse hook entry. Prints a decision only for ask/deny; errors fail closed (ask). With the guard off (G13) only denies
 // print, except to a team worker (MIS_TEAM_ID), which keeps every ask.
 import { execFileSync } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { classify } from './lib/policy.mjs';
+import { classify, guardErrors, toolPath } from './lib/policy.mjs';
 import { loadRun } from './lib/state.mjs';
 import { guardOn } from './lib/home.mjs';
 
@@ -43,20 +43,21 @@ try {
   for await (const chunk of process.stdin) raw += chunk;
   const input = JSON.parse(raw);
   const cwd = (typeof input.cwd === 'string' && input.cwd) || process.cwd();
-  // A file edit is scoped by the worktree that holds the file, not by the session cwd (main session editing a task worktree)
+  // A file edit is scoped by the worktree that holds the file, not by the session cwd (main session editing a task worktree), read
+  // as classify() reads the path (Q6)
   const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
-  let at = file ? resolve(cwd, String(file)) : cwd;
+  let at = file ? toolPath(String(file), cwd) : cwd;
   while (file && !existsSync(at) && dirname(at) !== at) at = dirname(at);
   if (file && existsSync(at) && !statSync(at).isDirectory()) at = dirname(at);
-  // only another worktree of the same repo; .git/ internals or a nested repo keep the session's context
-  const gitDir = (d) => { try { return execFileSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { cwd: d, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n')[1]; } catch { return null; } };
+  // only another worktree of the same repo; .git/ internals (no top level) or a nested repo keep the session's context. git prints
+  // the common dir relative to the real directory (G16): --path-format=absolute needs git 2.31, and an older git echoes it
+  const gitDir = (d) => { try { return resolve(realpathSync(d), execFileSync('git', ['rev-parse', '--show-toplevel', '--git-common-dir'], { cwd: d, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n')[1]); } catch { return null; } };
   const own = file ? gitDir(at) : null;
   // A freeze belongs to the repository it was set in (or to non-repo paths when set outside one).
   const ctx = context(own && own === gitDir(cwd) ? at : cwd);
   let freezeDir = null, debugScope = null, sessionRoot = cwd; // the session's repository (CLAUDE.md outside it asks)
   try {
     const f = (await import('./lib/home.mjs')).readHome('freeze.json');
-    const { realpathSync } = await import('node:fs');
     // Scope by the session's repository (cwd), not the target file's: a frozen session may not write anywhere else.
     const sessionCtx = context(cwd);
     sessionRoot = sessionCtx.repoRoot;
@@ -76,8 +77,12 @@ try {
   }
   const r = classify(input, { ...ctx, freezeDir, debugScope, pushScan, sessionRoot });
   const shown = r.decision !== 'allow' && (SHOW_ASKS || r.decision === 'deny');
-  // classify()'s decision is traced either way; an ask the guard did not print is marked shown: false (G13)
-  try { (await import('./lib/trace.mjs')).appendTrace({ cwd, hook: 'PreToolUse', tool: input.tool_name, decision: r.decision, reason: r.reason, ...(r.decision !== 'allow' && !shown && { shown: false }) }); } catch { /* tracing is optional */ }
+  // classify()'s decision is traced either way; an ask the guard did not print is marked shown: false (G13). What a rule threw (fail
+  // closed, G18) is the error whatever the decision, as the catch below records one, so `mis doctor session` lists it also when an
+  // earlier ask or a deny decided the command.
+  const errors = guardErrors();
+  try { (await import('./lib/trace.mjs')).appendTrace({ cwd, hook: 'PreToolUse', tool: input.tool_name, decision: r.decision, reason: r.reason,
+    ...(r.decision !== 'allow' && !shown && { shown: false }), ...(errors.length > 0 && { error: [...new Set(errors)].join('; ').slice(0, 300) }) }); } catch { /* tracing is optional */ }
   if (shown) out(r.decision, r.reason);
 } catch (e) {
   if (SHOW_ASKS) out('ask', `make-it-ship guard error (fail-closed): ${e.message}`);

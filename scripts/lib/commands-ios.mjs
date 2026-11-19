@@ -24,7 +24,7 @@ function sync(args, cwd) {
   if (!dest || !existsSync(dest)) fail(`no debug bridge copy found in this project (pass --dest <dir>; the template is ${TEMPLATE})`);
   const changed = files(TEMPLATE).filter((f) => !existsSync(join(dest, f)) || readFileSync(join(dest, f), 'utf8') !== readFileSync(join(TEMPLATE, f), 'utf8'));
   const diff = spawnSync('git', ['diff', '--no-index', '--no-color', '--', dest, TEMPLATE], { encoding: 'utf8' }).stdout;
-  if (!apply) return { dest, template: TEMPLATE, changed, diff, next: changed.length ? 'Show the user the diff; update only with their OK: mis ios sync --apply (the guard asks).' : 'Up to date.' };
+  if (!apply) return { dest, template: TEMPLATE, changed, diff, next: changed.length ? 'Show the user the diff; update only with their OK: mis ios sync --apply (with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation).' : 'Up to date.' };
   for (const f of changed) cpSync(join(TEMPLATE, f), join(dest, f));
   return { dest, applied: changed, next: 'Rebuild the app; run mis ios bridge-scan before shipping.' };
 }

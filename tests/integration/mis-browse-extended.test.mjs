@@ -23,8 +23,10 @@ const ENV = { ...H.env, MIS_BROWSE_IDLE_MS: '300000', MIS_BROWSE_HEADLESS_ONLY: 
 let dir, server, base, site, out;
 const b = (...args) => mis(dir, ['browse', ...args], { env: ENV });
 const ok = (r) => { assert.equal(r.code, 0, `exit ${r.code}\n${r.err}${r.out}`); return r.json !== null && typeof r.json === 'object' ? r.json : r.out; };
-const failed = (r, re) => { assert.notEqual(r.code, 0, r.out); assert.match(r.err, re); };
+const failed = (r, re) => { assert.notEqual(r.code, 0, r.out); assert.match(r.err, re); return r; };
 const blocked = (r) => failed(r, /BLOCKED: no Chrome, Chromium or Edge/);
+// G15: the daemon and the CLI refusals say what each guard state does (the daemon cannot read the guard setting)
+const STATES = /\(with the guard on it asks the user; with it off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation\)$/m;
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const until = (fn, what, ms = 30000) => {
   const end = Date.now() + ms;
@@ -125,11 +127,11 @@ test('tab-each runs a command on every tab; credential commands are refused insi
   assert.deepEqual(r.map((x) => x.result.trim()), ['Fixture Home', 'Next']);
   assert.equal(ok(b('tabs')).find((t) => t.active).title, 'Next', 'active tab unchanged');
   for (const cmd of ['cookies', 'state', 'download']) assert.match(ok(b('tab-each', cmd, 'x'))[0].error, /not allowed inside chain, tab-each/);
-  failed(b('chain', JSON.stringify([['goto', base], ['cookies']])), /cookies is not allowed inside chain/);
+  assert.match(failed(b('chain', JSON.stringify([['goto', base], ['cookies']])), /cookies is not allowed inside chain/).err, STATES);
   const f = join(out, 'c.json'); writeFileSync(f, JSON.stringify([['header', 'X-Mis-A:1']]));
   failed(b('chain', f), /header is not allowed inside chain/);
   const r2 = mis(dir, ['browse', 'cookies'], { env: { ...ENV, MIS_CLI: '/x/mis.mjs' } });
-  failed(r2, /cannot run inside a check script/);
+  assert.match(failed(r2, /cannot run inside a check script/).err, STATES);
   ok(b('closetab'));
 });
 
@@ -160,7 +162,7 @@ test('cookie-import loads a JSON cookie file; the next goto sends them', () => {
   assert.equal(r.imported, 2);
   assert.doesNotMatch(JSON.stringify(r), /j1/, 'values are not printed');
   // browsing a non-local site that the imported cookies log into needs --remote (the guard asks every time)
-  failed(b('goto', `${site}/echo`), /imported credentials[\s\S]*--remote/);
+  assert.match(failed(b('goto', `${site}/echo`), /imported credentials[\s\S]*--remote/).err, STATES);
   failed(b('chain', JSON.stringify([['goto', `${site}/echo`]])), /imported credentials/);
   ok(b('goto', `${base}/next`)); // local pages need no --remote
   ok(b('goto', `${site}/echo`, '--remote'));

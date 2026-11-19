@@ -158,7 +158,8 @@ test('a check script (MIS_CLI) cannot run mis subcommands the guard would ask ab
   for (const name of ['ask', 'ar', 'deploy', 'approve']) {
     const r = ok(mis(dir, ['check', name], { env: h.env }));
     assert.equal(r.status, 'FAIL', name);
-    assert.match(r.tail, /cannot run inside a check script[\s\S]*run it yourself/, name);
+    // G15: the refusal is true in both guard states (the guard is off in this home) and says what each one does
+    assert.match(r.tail, /cannot run inside a check script \(MIS_CLI is set\), because the guard cannot see what a check script runs \([\s\S]*\); run it yourself \(with the guard on it asks the user; with it off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation\)/, name);
   }
   assert.equal(existsSync(codexLog), false, 'codex was never called');
   assert.equal(ok(mis(dir, ['check', 'readonly'], { env: h.env })).status, 'PASS');
@@ -236,4 +237,18 @@ test('a failing test name holding a secret split by an ANSI code is stored maske
   const s = state(dir);
   assert.deepEqual(s.evidence[0].failingTests, { total: 1, names: ['leaks ***'] });
   assert.ok(!JSON.stringify(s).includes(FAKE.gh.slice(4)), 'the joined token is not in the state');
+});
+
+// G18: the log and the printed tail strip ANSI codes before masking too, as the record does (the token is in a file: the log's
+// first line is the command)
+test('a secret split by an ANSI code is masked in the check log and the printed tail', () => {
+  const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { leak: { argv: ['node', 'leak.mjs'] } } },
+    'leak.mjs': `console.log(${JSON.stringify(`key ${FAKE.gh.slice(0, 4)}\x1b[31m${FAKE.gh.slice(4)}\x1b[0m`)});\n` });
+  ok(mis(dir, ['start', '--input', 'x']));
+  const r = ok(mis(dir, ['check', 'leak']));
+  const log = readFileSync(join(stateRoot(dir), 'runs', state(dir).runId, r.log), 'utf8');
+  for (const [where, text] of [['log', log], ['tail', r.tail]]) {
+    assert.match(text, /^key \*\*\*$/m, where);
+    assert.ok(!text.includes(FAKE.gh.slice(4)), where);
+  }
 });

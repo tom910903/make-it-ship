@@ -1,9 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify } from '../../scripts/lib/policy.mjs';
+import { classify as classifyAt } from '../../scripts/lib/policy.mjs';
 
 const REPO = '/work/repo';
 const ctx = { repoRoot: REPO, activeRun: true, currentBranch: 'feature' };
+// G12: the forms below that the parser cannot read: a `"` (27") in a heredoc inside "$( … )" swallows the rest, an appended push too
+const C27 = (pre, body, post) => `${pre}"$(cat <<'EOF'\n${body}\nEOF\n)"${post}`, MAKE = 'Make the 27" monitor layout work', FIX = 'Fix the 27" layout';
+const UNPARSED = [...['--unattended', '--un$(printf attended)', '--un`printf attended`', '$F'].map((t) => C27('mis start --input ', MAKE, ` ${t}`)),
+  C27('node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" start --input ', MAKE, ' --un$(printf attended)'),
+  ...['; mis start --input "$REQ" --unattended', ' && mis start --input "$REQ" --unattended', ' mis start --input x --unattended', '{ mis start --input y --unattended',
+    'x node /abs/scripts/mis.mjs start --input y --unattended', 'x mis start --input "$REQ" --unattended'].map((t) => C27('REQ=', MAKE, t)),
+  ...[' && mis start --input /tmp/req.md --unattended', '; mis approve plan', ' && node /abs/scripts/mis.mjs approve plan', '\nmis approve plan'].map((t) => C27('git commit -m ', FIX, t))];
+// G18 generic check: every form this file sees asked about hides no deny, with and without a run. A Bash form is denied with a force
+// push to main after it (on a new line when the form ends in its heredoc delimiter; not for UNPARSED) and when mis wait auto types it
+// with --text in front of one (the same command); a file tool is denied with a freeze dir elsewhere; MCP forms are skipped.
+const q = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+function classify(input, c) {
+  const r = classifyAt(input, c), cmd = input.tool_input?.command;
+  if (r.decision === 'ask' && input.tool_name === 'Bash') {
+    const tail = `${/<<-?\s*['"]?(\w+)['"]?[^]*\n\1$/.test(cmd) ? '\n' : '; '}git push --force origin main`;
+    for (const f of [...(UNPARSED.includes(cmd) ? [] : [cmd + tail]), `mis wait auto --text ${q(cmd)} -- git push --force origin main`]) {
+      for (const activeRun of [true, false]) assert.equal(classifyAt({ ...input, tool_input: { command: f } }, { ...c, activeRun }).decision, 'deny', `an ask hides the deny of ${f}`);
+    }
+  }
+  if (r.decision === 'ask' && ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(input.tool_name)) {
+    for (const activeRun of [true, false]) assert.equal(classifyAt(input, { ...c, activeRun, freezeDir: '/frozen-elsewhere' }).decision, 'deny', JSON.stringify(input));
+  }
+  return r;
+}
 const bash = (command) => ({ tool_name: 'Bash', tool_input: { command }, cwd: REPO });
 const d = (input, c = ctx) => classify(input, c).decision;
 
@@ -523,8 +547,27 @@ test('commands that mis runs later (wait/detach after --, tournament --bench, au
   }
 });
 
+// G18: every rule that applies to a command runs, so the ask of one (a browser launch override, a typed --text, a tmux option word)
+// hides no other rule's deny
+test('G18: an ask in the same command hides no deny: launch overrides, wait auto --text and tty keys options, with and without a run', () => {
+  const P = 'git push --force origin main';
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of [`MIS_BROWSER=x mis detach -- ${P}`, `export MIS_BROWSER=x; mis detach -- ${P}`, `mis wait auto --text 'npm install x' -- ${P}`,
+      `mis tty keys sh -l '${P}' Enter`]) {
+      const r = classify(bash(cmd), c);
+      assert.equal(r.decision, 'deny', cmd);
+      assert.match(r.reason, /force push to the default branch/, cmd);
+    }
+  }
+});
+
+test('G18: the forms the generic check skips are a fixed list of 15 that the parser cannot read (G12)', () => {
+  assert.equal(UNPARSED.length, 15);
+  for (const f of UNPARSED) for (const c of [ctx, { ...ctx, activeRun: false }]) assert.match(classifyAt(bash(`${f}; git push --force origin main`), c).reason, /could not parse/, f);
+});
+
 // ---- stored commands, stored-command files, ask texts with destination and contents
-const { mkdtempSync: mkd, mkdirSync: mkdir, writeFileSync: wf, realpathSync: rp, rmSync: rmf } = await import('node:fs');
+const { mkdtempSync: mkd, mkdirSync: mkdir, writeFileSync: wf, realpathSync: rp, rmSync: rmf, symlinkSync: sl } = await import('node:fs');
 const { tmpdir: tmp } = await import('node:os');
 const { spawnSync: spawnSyncP } = await import('node:child_process');
 const { join: pj } = await import('node:path');
@@ -862,4 +905,90 @@ test('round 9: assignments with a blank value and continuations into commands th
     for (const cmd of askBoth) assert.equal(d(bash(cmd), c), 'ask', cmd);
   }
   for (const cmd of askRun) assert.equal(d(bash(cmd)), 'ask', cmd);
+});
+
+// G18: bash and zsh drop an empty unquoted expansion, so the words after an empty program word run as a command: its deny wins;
+// without one the d033848 ask stays
+test('G18: an empty program word hides no deny in the words after it; without one the d033848 ask stays', () => {
+  const EMPTY = 'make-it-ship: a command whose name the guard reads as empty (an array assignment it cannot follow, such as M=(…); $M …): it could run anything, mis approvals included — needs your approval';
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of ['M=(); $M git push --force origin main', 'E=; $E git push --force origin main']) assert.equal(d(bash(cmd), c), 'deny', cmd);
+    for (const cmd of ['M=(); $M ls', 'M=(node /p/scripts/mis.mjs); $M approve plan']) assert.deepEqual(classify(bash(cmd), c), { decision: 'ask', reason: EMPTY }, cmd);
+  }
+});
+
+// a pane runs a line at a carriage return as at Enter; -H makes tmux type each key as the character of its hex code
+test('tty send, tty keys and wait auto --text read a carriage return as Enter and -H keys as the characters tmux types, with and without a run', () => {
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of ["mis tty send x $'git push --force origin main\\r'", "mis tty keys x 'git push --force origin main\r'",
+      "mis wait auto --text $'git push --force origin main\\r'", "mis wait auto --text $'ls\\rgit push --force origin main'",
+      'mis tty keys x -H 67 69 74 20 70 75 73 68 20 2d 2d 66 6f 72 63 65 20 6f 72 69 67 69 6e 20 6d 61 69 6e 0d']) assert.equal(d(bash(cmd), c), 'deny', JSON.stringify(cmd));
+  }
+  // the carriage-return reading counts only when it denies: what it would only ask about keeps its d033848 decision
+  for (const c of [ctx, { ...ctx, activeRun: false }]) assert.equal(d(bash("mis tty send x $'ls\\rnpm install x'"), c), 'allow');
+});
+
+// the run state on a case-insensitive volume (the APFS default), and through a link to .git, is the same run state
+test('run-state denies hold for other letter cases and for a path through a link to .git, with and without a run', () => {
+  const write = (file_path, cwd = REPO) => ({ tool_name: 'Write', tool_input: { file_path }, cwd });
+  const mcp = (path, cwd = REPO) => ({ tool_name: 'mcp__filesystem__write_file', tool_input: { path, content: '{}' }, cwd });
+  for (const c of [ctx, { ...ctx, activeRun: false }, { ...ctx, plannedFiles: ['src/**'] }]) {
+    for (const p of ['.git/Make-It-Ship/current', '.GIT/make-it-ship/runs/x']) for (const input of [write(p), mcp(p)]) assert.equal(d(input, c), 'deny', JSON.stringify(input));
+    assert.equal(d(bash('printf x > .git/make-it-ship/Current'), c), 'deny');
+  }
+  const r = storedRepo({});
+  sl('.git', pj(r, 'g')); // ln -s .git g
+  for (const c of [{ ...ctx, repoRoot: r }, { ...ctx, repoRoot: r, activeRun: false }, { ...ctx, repoRoot: r, plannedFiles: ['src/**'] }]) {
+    for (const input of [write('g/make-it-ship/current', r), mcp('g/make-it-ship/runs/x/state.json', r)]) assert.equal(d(input, c), 'deny', JSON.stringify(input));
+  }
+  rmf(r, { recursive: true, force: true });
+});
+
+// G18: run state reached by a path. The directory is followed through cd and pushd, and each cd/pushd target, redirect target and
+// rm/mv/cp/rsync/ln path is checked resolved (./ and // gone, through a link) against the state patterns anchored on .git/
+test('run-state paths are resolved (./, //, cd and pushd chains, cd options, letter case, a link to .git, an MCP move source); other paths keep their d033848 decision', () => {
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of ['printf x > .git/make-it-ship/./current', 'printf x > .git/make-it-ship//runs/r1/state.json', 'pushd .git/make-it-ship && printf x > current',
+      'cd .git; cd make-it-ship; printf x > current', 'cd -- .git/make-it-ship && printf x > current', 'cd -P .git/make-it-ship && printf x > current',
+      'printf x > .GIT/make-it-ship/current', 'printf x > .git/Make-It-Ship/runs/r1/state.json', 'cd .GIT/make-it-ship', 'cd .git/Make-It-Ship/runs', 'cd .git/make-it-ship/runs',
+      // a target with an expansion is still checked as written, before the directory becomes unknown (d033848 denied these)
+      'cd "$PWD/.git/make-it-ship" && cd runs/r1 && cp /tmp/forged.json state.json', 'cd .git/make-it-ship$E && printf x > current',
+      // every target of a cd is checked: bash's cd uses the first (d033848 checked it), zsh substitutes
+      'cd .git/make-it-ship x && printf x > current', 'cd x .git/make-it-ship && printf x > current', 'cd .git/make-it-ship - && printf x > current',
+      // a bare repository's state dir (<name>.git/make-it-ship), which d033848's name check caught
+      'cd ../proj.git/make-it-ship && ls',
+      // a line continuation before the command (the parser keeps it as a first word)
+      'rm -rf node_modules && \\\n  rm -rf .git/make-it-ship', 'true && \\\n  cd .git && rm -rf make-it-ship']) {
+      assert.equal(d(bash(cmd), c), 'deny', cmd);
+    }
+    assert.equal(d({ tool_name: 'mcp__filesystem__move_file', tool_input: { source: `${REPO}/.git/make-it-ship`, destination: '/tmp/gone' }, cwd: REPO }, c), 'deny');
+    // a source is read, not written: only the run-state deny looks at it, so a copy of a protected file keeps its d033848 decision
+    assert.equal(d({ tool_name: 'mcp__filesystem__copy_file', tool_input: { source: '~/.claude/settings.json', destination: '/tmp/x' }, cwd: REPO }, c), 'allow');
+    for (const [cmd, cwd] of [['cd .git/hooks && ls', '/Users/x/projects/Make-It-Ship-Demo'], ['cd .git/hooks && ls', '/Users/x/projects/make-it-ship-demo'],
+      ['cd .git', '/Users/x/Make-It-Ship/app'], ['cat ~/Make-It-Ship/current-notes.md', REPO], ['cd ~/Make-It-Ship.git/hooks && ls', REPO]]) {
+      assert.equal(d({ ...bash(cmd), cwd }, { ...c, repoRoot: cwd }), 'allow', `${cmd} @ ${cwd}`);
+    }
+  }
+  const r = storedRepo({});
+  sl('.git', pj(r, 'g')); // ln -s .git g
+  for (const c of [{ ...ctx, repoRoot: r }, { ...ctx, repoRoot: r, activeRun: false }]) assert.equal(d({ ...bash('rm -rf g/make-it-ship'), cwd: r }, c), 'deny');
+  rmf(r, { recursive: true, force: true });
+});
+
+// G18: bash drops an empty unquoted expansion anywhere in a command ('' here, or $X that this command sets empty)
+test('G18: an empty expansion inside a command hides no force push; other empty-word forms keep their d033848 decision and reason', () => {
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of ['E=; git $E push --force origin main', 'M=(); git $M push --force origin main', 'E= git $E push --force origin main']) assert.equal(d(bash(cmd), c), 'deny', cmd);
+    const r = classify(bash('S=(approve); mis $S plan'), c);
+    assert.equal(r.decision, 'ask');
+    assert.match(r.reason, /^make-it-ship: the mis subcommand \(an empty word, from an array assignment the guard cannot follow\) cannot be resolved here; it could be an approval or an unattended start — needs your approval \[if it is an unattended start: mis start --unattended/);
+  }
+});
+
+// tmux -H reads each key as strtol(key, 16): leading zeros, 0x and a sign pass, the value is 0..255, and a key it cannot read types nothing
+test('tty keys -H reads keys as tmux does: leading zeros, 0x, and an unreadable key skipped', () => {
+  const hex = (f = (h) => h) => [...'git push --force origin main\r'].map((ch) => f(ch.charCodeAt(0).toString(16).padStart(2, '0')));
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const ks of [hex((h) => `0${h}`), [hex()[0], 'zz', ...hex().slice(1)], hex((h) => `0x${h}`)]) assert.equal(d(bash(`mis tty keys x -H ${ks.join(' ')}`), c), 'deny', ks.join(' '));
+  }
 });

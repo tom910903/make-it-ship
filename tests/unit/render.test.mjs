@@ -74,3 +74,8 @@ test('status shows Guard: on, or Guard: off saying approvals are recorded with n
   assert.deepEqual(guard(s, ctx), ['Guard: on; approvals recorded with it off: 2']);
   assert.deepEqual(guard(s, { ...ctx, guardOn: false }), [`${OFF}; approvals recorded with it off: 2`]);
 });
+
+// G17: with the guard off mis approve plan runs with no guard question; the line stays under "Needs your decision" (guard on: the snapshot).
+test('status at plan approval with the guard off: "Needs your decision" says mis approve plan runs with no guard question', () => {
+  assert.match(renderStatus(state, { ...ctx, guardOn: false }), /\nNeeds your decision:\n  - approve the plan \(mis approve plan; the guard is off, so it runs with no guard question\)\n  - answer Q1: Which IdP\?\n/);
+});

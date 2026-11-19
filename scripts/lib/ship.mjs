@@ -47,7 +47,7 @@ export function renderShip({ root, state: s, verdict: v, ctx, changes, debt }) {
     box(branch && !['main', 'master'].includes(branch), `기본 브랜치가 아님 (${branch || 'detached'})`),
     box(changelogTouched, 'CHANGELOG.md 갱신 — ship part A(verify 전)에서 반영. 보고 후라면 follow-up run으로'),
     box(false, '사용자 대상 문서(README 등)가 바뀐 동작과 일치 — 수동 확인'),
-    box(false, '원격 push·PR 생성 — 사용자 승인 필요 (guard가 확인 창을 띄움): `git push -u origin <branch>`, `gh pr create`'),
+    box(false, '원격 push·PR 생성 — 사용자 승인 필요 (guard가 켜져 있으면 사용자에게 묻고, 꺼져 있으면(기본값) 아무것도 먼저 묻지 않으므로 사용자가 이 대화에서 요청했을 때만 실행): `git push -u origin <branch>`, `gh pr create`'),
     '');
   return { ready, markdown: L.join('\n') };
 }

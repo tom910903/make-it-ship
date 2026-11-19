@@ -1,12 +1,13 @@
 // Run state: JSON state + JSONL events under <git-common-dir>/make-it-ship/.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync, readFileSync, renameSync, appendFileSync, existsSync, openSync, closeSync, unlinkSync , statSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, renameSync, appendFileSync, existsSync, openSync, closeSync, unlinkSync , statSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
+// git prints the common dir relative to the real directory (G16): --path-format=absolute needs git 2.31, and an older git echoes it
 export function stateRoot(cwd) {
   const common = execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  return join(resolve(cwd, common), 'make-it-ship');
+  return join(resolve(realpathSync(cwd), common), 'make-it-ship');
 }
 
 const pad = (n) => String(n).padStart(2, '0');

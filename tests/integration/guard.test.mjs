@@ -125,6 +125,13 @@ test('guard: a file inside a task worktree is scoped by that worktree, whatever 
   assert.equal(w(wt, `${wt}/src/a.js`), 'allow');
   assert.equal(w(wt, `${dir}/other.js`), 'ask', 'worktree cwd, main-repo file outside the plan');
   assert.equal(w(dir, `${dir}/src/b.js`), 'allow', 'main repo keeps the whole plan scope');
+  // Q6: the path picks the worktree as classify() reads it (trimmed, then a leading ~ expanded); G16: git's common dir, relative
+  // to the real directory, is resolved against it, so a session cwd through a link still finds the worktree
+  assert.equal(w(dir, ` ${wt}/src/a.js\t`), 'allow', 'a padded path in the T1 worktree');
+  assert.equal(run({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: ' ~/src/a.js' }, cwd: dir }, { HOME: wt }).out, null, 'a ~ path in the T1 worktree');
+  const alias = join(mkdtempSync(join(tmpdir(), 'mis-alias-')), 'repo');
+  symlinkSync(dir, alias);
+  assert.equal(w(alias, `${wt}/src/a.js`), 'allow', 'session cwd through a link to the main checkout');
 });
 
 test('G11: guard: plans and specs under docs/make-it-ship are not asked about as outside the plan\'s files, in the main checkout and in a task worktree; what mis writes there, other files and links that lead out still ask', () => {
@@ -136,19 +143,19 @@ test('G11: guard: plans and specs under docs/make-it-ship are not asked about as
   const wt = `${dir}/.worktrees/T1`;
   assert.equal(spawnSync('git', ['worktree', 'add', '-q', '-b', `mis/${runId}/T1`, wt], { cwd: dir }).status, 0);
   const w = (cwd, tool, p) => run({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: tool === 'NotebookEdit' ? { notebook_path: p } : { file_path: p }, cwd }).out?.permissionDecision ?? 'allow';
-  // shortcut: the directory links lead out of the repository, since one inside it at another depth hides the run from the
-  // guard (stateRoot, state.mjs:8, resolves git's relative common dir against the link); add that case once it is fixed
+  // out leads out of the repository; deep leads to src inside it, a directory of another depth (G16: the run is still found)
   const outside = mkdtempSync(join(tmpdir(), 'mis-out-'));
   for (const root of [dir, wt]) {
     const plans = join(root, 'docs', 'make-it-ship', 'plans');
     write(root, { 'docs/make-it-ship/plans/x.md': '# plan\n' });
     symlinkSync(join(root, 'src', 'x.js'), join(plans, 'link.md'));
     symlinkSync(outside, join(plans, 'out'));
+    symlinkSync(join('..', '..', '..', 'src'), join(plans, 'deep'));
     for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
       for (const f of ['plans/x.md', 'specs/x.md']) assert.equal(w(root, tool, `${root}/docs/make-it-ship/${f}`), 'allow', `${tool} ${root}/docs/make-it-ship/${f}`);
     }
     for (const f of [`docs/make-it-ship/${runId}/report.md`, 'docs/make-it-ship/decisions.jsonl', 'docs/make-it-ship/health.jsonl', 'src/x.js',
-      'docs/make-it-ship/plans/../../src/x.js', 'docs/make-it-ship/plans/link.md', 'docs/make-it-ship/plans/out/y.js']) assert.equal(w(root, 'Write', `${root}/${f}`), 'ask', `${root}/${f}`);
+      'docs/make-it-ship/plans/../../src/x.js', 'docs/make-it-ship/plans/link.md', 'docs/make-it-ship/plans/out/y.js', 'docs/make-it-ship/plans/deep/y.js']) assert.equal(w(root, 'Write', `${root}/${f}`), 'ask', `${root}/${f}`);
   }
   assert.equal(w(dir, 'Edit', `${wt}/docs/make-it-ship/plans/x.md`), 'allow', 'main-session cwd, a plan in the T1 worktree');
   symlinkSync(outside, join(dir, 'docs', 'make-it-ship', 'specs'));
@@ -298,6 +305,35 @@ test('G13: with the guard off a guard error prints nothing and is traced as not 
   assert.equal(run(bash(dir, 'npm install lodash'), worker).out?.permissionDecision, 'ask');
 });
 
+// G18: a rule that throws is a fail-closed ask now, not an exception; with the guard off it is still traced as an error
+test('G18: with the guard off a rule\'s guard error prints nothing and mis doctor session lists it; with the guard on the ask is printed', () => {
+  const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['npm', 'test'] } }, required: { quick: 'unit' } } }), h = newHome();
+  const input = bash(dir, 'mis session create feat x'); // required.quick is no list: reading the stored checks throws
+  assert.equal(run(input, { MIS_STATE_HOME: h }).out, null);
+  const [e] = traced(h);
+  assert.deepEqual([e.decision, e.shown], ['ask', false]);
+  assert.equal(e.error, 'names.filter is not a function', 'the bare message, as the catch records one');
+  assert.ok(mis(dir, ['doctor', 'session'], { env: { MIS_STATE_HOME: h } }).json.hookErrors.some((x) => x.error === e.error));
+  const on = run(input).out;
+  assert.equal(on?.permissionDecision, 'ask');
+  assert.match(on.permissionDecisionReason, /guard error \(fail-closed\): names\.filter is not a function/);
+});
+
+test('G18: with the guard off a rule\'s throw hidden by an earlier ask or by a deny is still traced (each message once) and listed by mis doctor session; decision and printing are unchanged', () => {
+  const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['npm', 'test'] } }, required: { quick: 'unit' } } });
+  for (const [command, decision, reason, printed] of [['git push --force origin feature; mis session create feat y', 'ask', /force push rewrites remote history/, null],
+    ['mis session create feat x; git push --force origin main', 'deny', /force push to the default branch/, 'deny'],
+    ['mis session create feat x; mis session create feat y', 'ask', /guard error \(fail-closed\): names\.filter is not a function/, null]]) {
+    const h = newHome(), off = { MIS_STATE_HOME: h };
+    assert.equal(run(bash(dir, command), off).out?.permissionDecision ?? null, printed, command);
+    const [e] = traced(h);
+    assert.equal(e.decision, decision, command);
+    assert.match(e.reason, reason, command);
+    assert.equal(e.error, 'names.filter is not a function', command);
+    assert.ok(mis(dir, ['doctor', 'session'], { env: off }).json.hookErrors.some((x) => x.error === e.error), command);
+  }
+});
+
 test('G13: with the guard off the pre-push secret scan does not run; with it on, or for a team worker, the push ask names the secret', () => {
   const dir = makeRepo(), h = newHome();
   write(dir, { 'k.txt': `${FAKE.gh}\n` });
@@ -321,5 +357,13 @@ test('G13: with guard "on" and in each on-by-error case the hook asks as in c485
     if (mode !== undefined) chmodSync(join(h, 'config.json'), mode);
     assert.equal(run(bash(dir, 'git push origin feature'), { MIS_STATE_HOME: h }).out?.permissionDecision, 'ask', why);
     assert.equal(traced(h)[0].shown, undefined, why);
+  }
+});
+
+// G18: with the guard off (the default) an ask is not shown, so an ask that hid a deny in the same command let the denied action run
+test('G18: through the hook an ask hides no deny in the same command, with the guard on and off', () => {
+  const dir = makeRepo();
+  for (const env of [{}, { MIS_STATE_HOME: newHome() }]) {
+    assert.equal(run(bash(dir, 'MIS_BROWSER=x mis detach -- git push --force origin main'), env).out?.permissionDecision, 'deny', JSON.stringify(env));
   }
 });

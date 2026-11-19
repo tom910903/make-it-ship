@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { classify } from '../../scripts/lib/policy.mjs';
+import { classify, guardErrors } from '../../scripts/lib/policy.mjs';
 import { maskSecrets } from '../../scripts/lib/mask.mjs';
 
 const M = 'node /p/scripts/mis.mjs';
@@ -104,4 +104,58 @@ test('mis options that write to a chosen path, letter-case variants and symlinke
   }
   assert.equal(v(r, `${M} detach --log build.log -- npm test`).decision, 'allow', 'ordinary log paths stay allowed');
   rmSync(r, { recursive: true, force: true });
+});
+
+// G18: every rule that applies to a command runs and a deny from any of them wins; a rule or stored step that throws asks (fail closed)
+const PUSH = 'git push --force origin main';
+const both = (r, command) => [true, false].map((activeRun) => v(r, command, r, { activeRun, currentBranch: 'feature' }));
+
+test('G18: a browser launch override\'s ask hides no stored step\'s deny, with and without a run', () => {
+  const r = repo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: PUSH.split(' ') } } }, '.make-it-ship/deploy.json': { mergeCmd: 'gh pr merge 1', deployCmd: PUSH } });
+  for (const cmd of ['MIS_BROWSER=/x mis check unit', 'MIS_BROWSER=x mis deploy run']) {
+    for (const x of both(r, cmd)) { assert.equal(x.decision, 'deny', cmd); assert.match(x.reason, /force push to the default branch/, cmd); }
+  }
+  rmSync(r, { recursive: true, force: true });
+});
+
+test('G18: a malformed required.quick makes the baseline check list throw: that asks (guard error) and hides no deny, also as a stored step', () => {
+  const r = repo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['npm', 'test'] } }, required: { quick: 'unit' } },
+    '.make-it-ship/deploy.json': { mergeCmd: 'mis session create feat x', deployCmd: PUSH } });
+  for (const x of both(r, 'mis session create feat x')) { assert.equal(x.decision, 'ask'); assert.match(x.reason, /guard error \(fail-closed\)/); }
+  for (const cmd of [`mis session create feat x; ${PUSH}`, 'mis deploy run']) for (const x of both(r, cmd)) assert.equal(x.decision, 'deny', cmd);
+  rmSync(r, { recursive: true, force: true });
+});
+
+test('G18: guardErrors() lists what the last classify() caught, also behind an earlier ask or a deny, and the next call resets it', () => {
+  const r = repo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['npm', 'test'] } }, required: { quick: 'unit' } } });
+  for (const cmd of ['mis session create feat x', 'git push --force origin feature; mis session create feat y', `mis session create feat x; ${PUSH}`]) {
+    v(r, cmd);
+    assert.deepEqual(guardErrors(), ['names.filter is not a function'], cmd);
+    v(r, 'ls');
+    assert.deepEqual(guardErrors(), [], 'reset by the next call');
+  }
+  rmSync(r, { recursive: true, force: true });
+});
+
+// shell.mjs normalize throws on a program word naming an inherited property followed by an option (`toString -x`: `name in WRAPPERS`),
+// outside every rule of the step: only the step's own try keeps the next step's deny
+test('G18: a stored step the parser throws on asks (fail closed) and hides no later step\'s deny, with and without a run', () => {
+  const r = repo({ '.make-it-ship/deploy.json': { mergeCmd: 'toString -x', deployCmd: PUSH } });
+  for (const x of both(r, 'mis deploy run')) { assert.equal(x.decision, 'deny'); assert.match(x.reason, /stored deploy deploy command[^\n]*force push to the default branch/); }
+  rmSync(r, { recursive: true, force: true });
+});
+
+test('G18: past the nesting depth storedMis reads no more, yet a depth-4 force push or run-state write is denied; a self-referential evaluator ends in the depth ask', () => {
+  const ev = (command) => ({ command, timeoutSec: 5, output: 'json' }), next = (name) => ev(`${M} autoresearch eval ${name}`);
+  const at = (name) => `.make-it-ship/autoresearch/${name}/evaluator.json`;
+  // a → b → c → d: the top command is depth 0, d's stored command depth 4
+  const chain = (d) => repo({ [at('a')]: next('b'), [at('b')]: next('c'), [at('c')]: next('d'), [at('d')]: d, [at('e')]: ev(PUSH), [at('loop')]: next('loop') });
+  const rs = [chain(ev(PUSH)), chain(ev('echo x > .git/make-it-ship/current')), chain(next('e'))];
+  for (const r of rs.slice(0, 2)) for (const x of both(r, `${M} autoresearch eval a`)) assert.equal(x.decision, 'deny', r);
+  for (const x of both(rs[2], `${M} autoresearch eval a`)) { assert.equal(x.decision, 'ask', 'depth 4 reads no stored command (e would deny)'); assert.match(x.reason, /nest too deeply/); }
+  const step = `mis autoresearch runs the stored autoresearch evaluator command \`${M} autoresearch eval loop\` — `;
+  for (const x of both(rs[2], `${M} autoresearch eval loop`)) {
+    assert.deepEqual(x, { decision: 'ask', reason: `make-it-ship: ${step.repeat(4)}stored commands nest too deeply to check (${M} autoresearch eval loop) — needs your approval` });
+  }
+  for (const r of rs) rmSync(r, { recursive: true, force: true });
 });

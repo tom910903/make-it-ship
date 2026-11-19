@@ -4,7 +4,7 @@ import { join as _join } from 'node:path';
 import { reclaimLock } from '../../scripts/lib/state.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, existsSync, readdirSync, utimesSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, utimesSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, git } from '../helpers.mjs';
 import { stateRoot, createRun, loadRun, saveState, withLock, canTransition, transition, newRunId, readEvents } from '../../scripts/lib/state.mjs';
@@ -15,6 +15,17 @@ test('state root lives in the git common dir, shared by worktrees', () => {
   const wt = dir + '-wt';
   git(dir, 'worktree', 'add', '-q', wt);
   assert.equal(stateRoot(wt), join(dir, '.git', 'make-it-ship'));
+});
+
+test('G16: stateRoot and loadRun find the run from a cwd through an in-repo directory link of another depth than its target', () => {
+  const dir = makeRepo();
+  const run = createRun(dir, { input: { kind: 'text', text: 'x' } });
+  mkdirSync(join(dir, 'a', 'b', 'c'), { recursive: true });
+  mkdirSync(join(dir, 'x'));
+  symlinkSync(join('..', 'a', 'b', 'c'), join(dir, 'x', 'link')); // git prints ../../../.git there, relative to the real a/b/c
+  const via = join(dir, 'x', 'link');
+  assert.equal(stateRoot(via), join(dir, '.git', 'make-it-ship'));
+  assert.equal(loadRun(via)?.state.runId, run.state.runId);
 });
 
 test('run id format', () => {

@@ -15,7 +15,7 @@ export const PROVIDERS = {
   gemini: { argv: (p) => ['gemini', '-p', p], keys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], authFile: () => join(homedir(), '.gemini', 'oauth_creds.json') },
   claude: { argv: (p) => ['claude', '-p', p], keys: ['ANTHROPIC_API_KEY'], authFile: () => join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), '.credentials.json') },
 };
-const POLICY = 'Company policy may forbid sending repository content to this service; the guard asked before this ran.';
+const POLICY = 'Company policy may forbid sending repository content to this service; with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.';
 
 function providerOf(name) {
   if (!PROVIDERS[name]) fail(`unknown provider "${name}" (known: ${Object.keys(PROVIDERS).join(', ')})`);

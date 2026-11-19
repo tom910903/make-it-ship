@@ -45,7 +45,8 @@ export function renderStatus(s, ctx) {
     for (const q of open) L.push(`  ${q.id} (${q.impact}) ${q.question}`);
   }
   const decide = [];
-  if (s.state === 'AWAITING_APPROVAL' && !s.unattended) decide.push('approve the plan (mis approve plan)');
+  // G17: with the guard off mis approve plan runs with no guard question (the loop has the agent run it once the gates pass)
+  if (s.state === 'AWAITING_APPROVAL' && !s.unattended) decide.push(`approve the plan (mis approve plan${ctx.guardOn ? '' : '; the guard is off, so it runs with no guard question'})`);
   for (const q of open) if (q.impact === 'HIGH') decide.push(`answer ${q.id}: ${q.question}`);
   if (s.state === 'BLOCKED') decide.push(`resolve blocker: ${s.blockedReason}`);
   if (decide.length) {

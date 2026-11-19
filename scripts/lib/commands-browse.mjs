@@ -38,12 +38,15 @@ const USAGE = `usage: mis browse <command> [args] [--remote]
   tabs        tabs | tab <id> | newtab [url] | closetab [id] | tab-each <command> [args] | frame <sel|@ref|--name n|--url part|main>
   meta        chain '<json>'|<file>|- | handoff [reason] | resume | watch [--interval s] | watch stop | history [--clear]
   headed      connect [--profile-dir d] [--no-extension] | disconnect | focus [sel] | inbox [--clear] | extension | memory
-  ask always  cookies | cookie <name>=<value> | cookie-import <file.json> | cookie-import-browser [chrome|chromium|edge|brave|arc]
+  credentials cookies | cookie <name>=<value> | cookie-import <file.json> | cookie-import-browser [chrome|chromium|edge|brave|arc]
               [--domain host]... [--profile Default|--profile-dir d] | header <name>:<value>|--clear | useragent <ua>
               state save|load <name> | download <url|sel> [path] | scrape <images|videos|media> [--dir d] [--limit N] | archive [path]
+              (with the guard on each of these asks the user every time; with it off (the default) nothing asks first,
+              so do it only when the user asked for it in this conversation)
   skills      skill list|show|run|test|rm <name> [--arg inputN=v] | skillify <name> [--steps N] [--expect text] [--global]
               domain-skill save|list|show|edit|promote-to-global|rollback|rm [host]
-  --remote    allow storage/js/eval/upload on a non-local page (the guard asks the user)`;
+  --remote    allow storage/js/eval/upload on a non-local page (with the guard on it asks the user; with it off (the default)
+              nothing asks first, so do it only when the user asked for it in this conversation)`;
 
 function take1(args, name) { const i = args.indexOf(name); if (i < 0) return undefined; if (args[i + 1] === undefined) throw new Error(`${name} needs a value`); return args.splice(i, 2)[1]; }
 
@@ -80,7 +83,7 @@ async function browse(args, cwd) {
   const [sub, ...a] = args.filter((x) => x !== '--remote');
   if (!sub || sub === 'help' || sub === '--help') return USAGE;
   // the guard cannot see what a `mis check` QA script runs, so the always-ask commands only run where it can ask
-  if (process.env.MIS_CLI && alwaysAskIn([sub, ...a]).length) throw new Error(`mis browse ${alwaysAskIn([sub, ...a])[0]} cannot run inside a check script (MIS_CLI is set); run it yourself so the guard can ask`);
+  if (process.env.MIS_CLI && alwaysAskIn([sub, ...a]).length) throw new Error(`mis browse ${alwaysAskIn([sub, ...a])[0]} cannot run inside a check script (MIS_CLI is set); run it yourself (with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation)`);
   const dir = browseDir(cwd);
   const to = (body) => send(dir, { cwd, remote, ...body });
   if (sub === 'extension') return EXTENSION_HELP();

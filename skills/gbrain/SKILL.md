@@ -1,13 +1,13 @@
 ---
 name: gbrain
-description: Make It Ship gbrain integration, core flow (absorbs gstack setup-gbrain, sync-gbrain and the gstack-brain/gbrain helpers). Detect gbrain, initialize a local brain, set per-remote trust, queue and sync artifacts to a private git repo, ingest wiki pages and reports, query, restore and uninstall. Needs the user's gbrain CLI; writes and pushes always ask.
+description: Make It Ship gbrain integration, core flow (absorbs gstack setup-gbrain, sync-gbrain and the gstack-brain/gbrain helpers). Detect gbrain, initialize a local brain, set per-remote trust, queue and sync artifacts to a private git repo, ingest wiki pages and reports, query, restore and uninstall. Needs the user's gbrain CLI; with the guard on, writes and pushes ask the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
 ---
 
 # Make It Ship — gbrain
 
 `mis <args>` means `node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" <args>`.
 
-**Policy.** gbrain can run on a remote engine (Postgres/Supabase), and the artifacts repo has a git remote: repository content may leave this machine. `init`, `import`, `query`, `sync`, `ingest`, `artifacts-init` and `restore` ask the user every time. **Company policy may forbid uploading company code or documents**: if in doubt, keep the brain local (PGLite) with no artifacts remote, or do not use it.
+**Policy.** gbrain can run on a remote engine (Postgres/Supabase), and the artifacts repo has a git remote: repository content may leave this machine. With the guard on, `init`, `import`, `query`, `sync`, `ingest`, `artifacts-init` and `restore` ask the user every time; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation. **Company policy may forbid uploading company code or documents**: if in doubt, keep the brain local (PGLite) with no artifacts remote, or do not use it.
 
 1. `mis gbrain detect` — is gbrain installed, its version, config, brain repo, queue, this repo's trust. Read-only: it does not run `gbrain doctor` (that may contact a remote engine); the user runs it. Without the CLI every other command is **BLOCKED** with the install steps; give them to the user (never install it yourself).
 2. `mis gbrain init` — local PGLite brain.

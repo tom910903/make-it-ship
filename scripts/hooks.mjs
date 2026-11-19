@@ -148,17 +148,18 @@ const handlers = {
     const { loopForSession, writeLoop, endLoop, loopDecision, freshEvidence } = await import('./lib/loop.mjs');
     const loop = loopForSession(cwd, input.session_id);
     if (loop.active) {
-      let run = null, v = null;
+      let run = null, v = null, refusal;
       try {
         const { loadRun } = await import('./lib/state.mjs');
         run = loadRun(cwd);
         if (run) {
-          const { verdictContext } = await import('./lib/commands.mjs');
+          const { verdictContext, gateRefusal } = await import('./lib/commands.mjs');
           const { verdict } = await import('./lib/verdict.mjs');
           v = verdict(run.state, verdictContext(run, cwd));
+          if (run.state.state === 'AWAITING_APPROVAL') refusal = gateRefusal(run.state, cwd);
         }
       } catch { /* not a repo or no run */ }
-      const d = loopDecision(loop, run, v, input.stop_hook_active === true, run ? freshEvidence(run, loop.startedAt) : false);
+      const d = loopDecision(loop, run, v, input.stop_hook_active === true, run ? freshEvidence(run, loop.startedAt) : false, refusal);
       if (d.end) endLoop(cwd, d.end);
       else if (d.save || d.iterate) writeLoop(cwd, { ...loop, ...d.save, ...(d.iterate ? { iteration: d.iterate } : {}) });
       if (d.iterate) return { decision: 'block', reason: d.block };

@@ -1,6 +1,6 @@
 // Guard policy: pure classification of a PreToolUse call.
 // Threat model: careless/habitual mistakes, not an adversarial model (obfuscation is out of scope).
-import { resolve, sep, dirname, basename, join } from 'node:path';
+import { resolve, sep, dirname, basename, join, isAbsolute } from 'node:path';
 import { existsSync, lstatSync, readlinkSync, realpathSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -10,11 +10,14 @@ const allow = { decision: 'allow' };
 const ask = (reason) => ({ decision: 'ask', reason: `${R}: ${reason}` });
 const deny = (reason) => ({ decision: 'deny', reason: `${R}: ${reason}` });
 
-const STATE_PATH = /\.git\/(?:.*\/)?make-it-ship\/(?:runs\/|current$)/;
+// The run-state patterns anchored on .git/ ignore case, as STORED_FILE does: on APFS/NTFS .git/Make-It-Ship/current is the same file.
+const STATE_PATH = /\.git\/(?:.*\/)?make-it-ship\/(?:runs\/|current$)/i;
 // The state directory itself or anything in it: what rm/mv/cp/rsync/ln of it and MCP file writers (G13) may not touch
-const STATE_DIR = /(^|\/)\.git\/(?:[^/]+\/)*make-it-ship\/?$|(^|\/)\.git\/(?:[^/]+\/)*make-it-ship\//;
+const STATE_DIR = /(^|\/)\.git\/(?:[^/]+\/)*make-it-ship\/?$|(^|\/)\.git\/(?:[^/]+\/)*make-it-ship\//i;
 // Any mention of the state dir in a shell command is denied: mis.mjs never takes state paths as arguments.
 const BASH_STATE = /make-it-ship\/(?:runs|current)\b/; // §7: state paths; `cd` into the state dir is checked separately
+const BASH_STATE_GIT = /\.git\/(?:\S*\/)?make-it-ship\/(?:runs|current)\b/i; // in any letter case only under .git/ (~/Make-It-Ship/x is no state)
+const bashState = (s) => BASH_STATE.test(s) || BASH_STATE_GIT.test(s);
 const MCP_WRITE = /create|update|delete|send|push|merge|upload|transition|edit|write/i;
 const CONFIG = '.make-it-ship.json';
 // The plugin's own MCP server (M7): its memory/state/wiki writes are local, not external; file rewriters are checked.
@@ -34,6 +37,9 @@ export function realish(abs, depth = 0) {
 const outsideFreeze = (abs, dir) => !(realish(abs) + sep).startsWith(dir + sep);
 // M9-F8 debug scope: entries are real paths of files or directories.
 const outsideScope = (abs, paths) => { const r = realish(abs); return !paths.some((p) => r === p || (r + sep).startsWith(p + sep)); };
+/** The file a Claude Code file tool writes for path p: trimmed, then only a leading ~ is the home directory, against cwd (its
+ *  expandPath, 2.1.292). guard.mjs picks the worktree context with it too. */
+export const toolPath = (p, cwd) => resolve(cwd, p.trim().replace(/^~(?=\/|$)/, homedir()));
 
 import { commandsOf, normalize, parseShell } from './shell.mjs';
 import { describeFindings } from './redact.mjs';
@@ -135,21 +141,43 @@ function misSub(ws, functions) {
   return null;
 }
 
+// G18: every rule that applies runs, so an ask cannot hide another rule's deny: a deny wins, else the first ask (in rule order),
+// else allow. A rule that throws asks (fail closed) and hides no other rule's deny; its message is kept for the guard's trace,
+// since an earlier ask or a deny can decide the command instead.
+let caught = [];
+/** The masked messages of what the last classify() call caught (attempt). */
+export const guardErrors = () => caught;
+const attempt = (rule) => { try { return rule(); } catch (e) { const m = show(e?.message ?? e, 160); caught.push(m); return ask(`guard error (fail-closed): ${m} — needs your approval`); } };
+const pick = (rules) => { const rs = rules.map(attempt); return rs.find((r) => r.decision === 'deny') ?? rs.find((r) => r.decision === 'ask') ?? allow; };
+
 function classifyBash(cmd, ctx, cwd) {
-  // stored commands can name each other (an evaluator that runs mis autoresearch eval): fail closed past a few levels
-  if ((ctx.depth ?? 0) > 3) return ask(`stored commands nest too deeply to check (${show(cmd, 120)}) — needs your approval`);
   const { commands, text, functions } = commandsOf(cmd);
   // Heredoc bodies are data (plans, reviews) and are excluded from `text`.
-  if (BASH_STATE.test(text)) return deny('run state is written only by mis.mjs; use `mis status` to read it');
-  for (const c of commands) if (c.redirects.some((t) => BASH_STATE.test(t))) return deny('run state is written only by mis.mjs');
+  if (bashState(text)) return deny('run state is written only by mis.mjs; use `mis status` to read it');
+  for (const c of commands) if (c.redirects.some(bashState)) return deny('run state is written only by mis.mjs');
   let dir = cwd;
-  for (const c of commands) {
-    if (['rm', 'mv', 'cp', 'rsync', 'ln'].includes(c.argv[0]) && c.argv.slice(1).some((a) => STATE_DIR.test(a))) {
+  // Run state reached by a path (G18): the shell's directory is followed through cd and pushd with a literal target (null once it
+  // cannot be: $X, a backtick, cd -, popd), and each cd/pushd target, redirect target and rm/mv/cp/rsync/ln path is checked as
+  // written, resolved against it (./ and // gone) and through links. A redirect writes one file, so only the run state itself
+  // (runs/, current) counts for it, as for Write and Edit
+  let at = cwd;
+  const resolved = (p) => { const h = expandHome(p); return at !== null || isAbsolute(h) ? resolve(at ?? sep, h) : null; };
+  const forms = (p) => { const a = resolved(p); return [p, ...(a ? [a, realish(a)] : [])]; };
+  const inState = (p) => forms(p).some((x) => STATE_PATH.test(x) || STATE_DIR.test(x));
+  for (const { argv: raw, redirects } of commands) {
+    const [n, ...args] = joined(raw).argv; // a line continuation before the command is a word of its own (shell.mjs)
+    if (['rm', 'mv', 'cp', 'rsync', 'ln'].includes(n) && args.some((a) => STATE_DIR.test(a) || (!a.startsWith('-') && inState(a)))) {
       return deny('run state is managed only by mis.mjs (deleting or moving it destroys the run history)');
     }
-    if (c.argv[0] === 'cd' && c.argv[1] && /\.git(\/|$)/.test(c.argv[1]) && /make-it-ship/.test(resolve(dir, c.argv[1]))) {
-      return deny('run state is written only by mis.mjs');
-    }
+    if (redirects.some((t) => forms(t).some((x) => STATE_PATH.test(x)))) return deny('run state is written only by mis.mjs');
+    if (!['cd', 'pushd', 'popd'].includes(n)) continue;
+    const ts = n === 'popd' ? [] : args.filter((w) => w === '-' || !w.startsWith('-'));
+    // every target is checked (bash's cd takes the first, zsh's two-word cd substitutes) before the directory becomes unknown, also
+    // by name below a .git/ as d033848 did (an expansion glued to it, a bare repository's <name>.git/make-it-ship)
+    if (ts.some((t) => inState(t) || /\.git\/(?:[^/]*\/)*make-it-ship/i.test(t))) return deny('run state is written only by mis.mjs');
+    const t = n === 'popd' || ts.length > 1 ? '-' : ts[0] ?? (n === 'cd' ? '~' : '-');
+    if (t === '-' || /[$`]/.test(t)) { at = null; continue; }
+    at = resolved(t);
   }
   // Careful rules (M6-07, absorbs gstack careful) apply with or without a run; the rest only while a run is active.
   // Final review 1A: an ask, not a return, so a deny later in the command (a force push to main) still wins.
@@ -177,6 +205,10 @@ function classifyBash(cmd, ctx, cwd) {
     // G10 round 6, until the parser follows `X=(…)` (G12): `M=(node …/mis.mjs); $M approve plan` reaches it as an empty program
     // (an unclosed quote at the end of a heredoc commit also leaves an empty word: only an empty-valued X= marks the array case)
     if (ws[0] === '') {
+      // bash and zsh drop an empty unquoted expansion, so the words after it run as a command: only its deny counts here (G18)
+      const k = ws.findIndex((w) => w !== '');
+      const rest = k < 0 ? allow : attempt(() => classifyBash(ws.slice(k).map((w) => `'${w.replace(/'/g, `'\\''`)}'`).join(' '), ctx, dir));
+      if (rest.decision === 'deny') return rest;
       if (verdict.decision === 'allow' && commands.some(({ env: e = [] }) => e.some((x) => /^[A-Za-z_]\w*=$/.test(x)))) verdict = ask('a command whose name the guard reads as empty (an array assignment it cannot follow, such as M=(…); $M …): it could run anything, mis approvals included — needs your approval');
       continue;
     }
@@ -185,17 +217,14 @@ function classifyBash(cmd, ctx, cwd) {
     const misPaths = (m ?? []).flatMap((w) => (!w.startsWith('-') ? [w] : /^--[\w-]+=./.test(w) ? [w.slice(w.indexOf('=') + 1)] : []));
     const written = [...(redirects ?? []), ...(FILE_WRITER.test(ws[0] ?? '') ? ws.slice(1).filter((w) => !w.startsWith('-')) : []), ...misPaths];
     const stored = written.map((t) => resolve(dir, t.replace(/^~/, homedir()))).find(isStored);
-    let r = careful(ws, ctx, dir, functions);
-    if (r.decision === 'allow') r = otherModelTeam(m, text);
-    if (r.decision === 'allow') r = browserLaunchOverride(m, commands);
-    if (r.decision === 'allow') r = misInner(m, text, ctx, dir);
-    if (r.decision === 'allow') r = storedMis(m, ctx, dir, text, env, lost || chdir || (dir !== cwd && !existsSync(dir)));
-    if (r.decision === 'allow') r = externalMis(m, dir, text, env);
-    if (r.decision === 'allow') r = unresolvedSub(m, positional);
-    if (r.decision === 'allow') r = hiddenUnattended(m, fromVar, cmd);
-    if (r.decision === 'allow') r = outsideRepoMis(misSub(ws, functions));
-    if (r.decision === 'allow') r = lastingChange(ws, misSub(ws, functions), text, redirects, dir, ctx);
-    if (r.decision === 'allow' && ctx.activeRun) r = runOnly(ws, ctx, functions);
+    let r = pick([() => careful(ws, ctx, dir, functions), () => otherModelTeam(m, text), () => browserLaunchOverride(m, commands), () => misInner(m, text, ctx, dir),
+      () => storedMis(m, ctx, dir, text, env, lost || chdir || (dir !== cwd && !existsSync(dir))), () => externalMis(m, dir, text, env), () => unresolvedSub(m, positional),
+      () => hiddenUnattended(m, fromVar, cmd), () => outsideRepoMis(misSub(ws, functions)), () => lastingChange(ws, misSub(ws, functions), text, redirects, dir, ctx),
+      () => (ctx.activeRun ? runOnly(ws, ctx, functions) : allow)]);
+    // bash and zsh drop an empty unquoted expansion ('' here, or $X that this command sets empty): a careful rule's deny on the words
+    // without it wins (G18); the other rules keep the empty words (mis $S plan with S=(approve) still asks as before)
+    const blank = (w) => { const x = /^\$\{?(\w+)\}?$/.exec(w)?.[1]; return w === '' || (x !== undefined && (env.includes(`${x}=`) || fromVar(w) === '')); };
+    if (r.decision !== 'deny' && ws.some(blank)) { const x = attempt(() => careful(ws.filter((w) => !blank(w)), ctx, dir, functions)); if (x.decision === 'deny') r = x; }
     // G10 rounds 8-9, until G12: a program the guard cannot follow that may still run mis. After a dropped line continuation,
     // normalize never saw the real program (`\⏎ sudo mis approve plan`), so it runs again on the joined words. An unresolved
     // program word can be mis when a mis word follows it ($UNSET mis …, ${X:-node scripts/mis.mjs} …) or this command gives its
@@ -209,7 +238,9 @@ function classifyBash(cmd, ctx, cwd) {
     if (r.decision === 'deny') return r;
     if (r.decision === 'ask' && verdict.decision === 'allow') verdict = r;
   }
-  return verdict;
+  // stored commands can name each other (an evaluator that runs mis autoresearch eval): past a few levels storedMis reads no more
+  // and the command asks (fail closed), unless one of its rules denies (G18)
+  return (ctx.depth ?? 0) > 3 ? ask(`stored commands nest too deeply to check (${show(cmd, 120)}) — needs your approval`) : verdict;
 }
 
 /** shell.mjs keeps a line continuation (`\` + newline) as a word "\n" or glues it to the next word ("\ndone"); bash drops it. Until
@@ -526,15 +557,16 @@ function storedCommands(mis, dir) {
 const READS_STORED = (m) => (m[0] === 'autoresearch' && m[1] === 'eval') || ['check', 'bench', 'health'].includes(m[0]) || (m[0] === 'session' && m[1] === 'create' && !m.includes('--no-baseline'))
   || (m[0] === 'deploy' && m[1] === 'run' && !m.includes('--dry-run')) || (m[0] === 'approve' && m[1] === 'proposal');
 function storedMis(mis, ctx, dir, text, env = [], lost = false) {
-  if (!mis) return allow;
+  if (!mis || (ctx.depth ?? 0) > 3) return allow; // past the nesting depth: no reading, no recursion (classifyBash asks)
   // M9 r2 N1: fail closed when the guard cannot read the files mis will read
   if (READS_STORED(mis) && (lost || env.some((e) => /^GIT_(DIR|WORK_TREE)=/.test(e)))) {
     const why = `mis ${mis.slice(0, 2).join(' ')} runs commands or changes stored in the repository, but the guard cannot tell which repository it will run in (cd to a variable or a missing dir, pushd, env -C, GIT_DIR); run it from that directory so the guard can show them`;
     const own = EXTERNAL_MIS.find(hit(mis)) ?? APPROVAL_MIS.find(hit(mis)); // its reason, without details read from the wrong dir
     return ask(`${own ? `${own[1]} [${why}]` : why}${env.length ? ` [env: ${list(env)}]` : ''} — needs your approval`);
   }
-  // every step is checked, so a step that asks cannot hide a later one that denies (scan c); else the first that asks
-  const steps = storedCommands(mis, dir).map(([what, cmd]) => ({ what, cmd, r: classifyBash(cmd, { ...ctx, depth: (ctx.depth ?? 0) + 1 }, repoOf(dir) ?? dir) })); // mis runs them at the root
+  // every step is checked, so a step that asks cannot hide a later one that denies (scan c); else the first that asks. A step
+  // that throws, also outside its rules (in the shell parser), asks (fail closed) and hides no other step's deny (G18)
+  const steps = storedCommands(mis, dir).map(([what, cmd]) => ({ what, cmd, r: attempt(() => classifyBash(cmd, { ...ctx, depth: (ctx.depth ?? 0) + 1 }, repoOf(dir) ?? dir)) })); // mis runs them at the root
   const s = steps.find((x) => x.r.decision === 'deny') ?? steps.find((x) => x.r.decision === 'ask');
   if (!s) return allow;
   const why = `mis ${mis[0]} runs the stored ${s.what} command \`${show(s.cmd)}\` — ${s.r.reason.replace(`${R}: `, '')}`;
@@ -543,20 +575,32 @@ function storedMis(mis, ctx, dir, text, env = [], lost = false) {
   return own.decision === 'ask' ? ask(`${own.reason.replace(`${R}: `, '')} [${why}]`) : { decision: s.r.decision, reason: `${R}: ${why}` };
 }
 
+/** Text typed into a pane, classified as one line as before; a pane also ends a line at a carriage return as at Enter, and that
+ *  reading counts only when it denies (G18) */
+function typedLine(text, ctx, dir) {
+  const r = classifyBash(text, ctx, dir);
+  if (r.decision === 'deny' || !text.includes('\r')) return r;
+  const cr = attempt(() => classifyBash(text.replace(/\r/g, '\n'), ctx, dir));
+  return cr.decision === 'deny' ? cr : r;
+}
+
 /** M9-C: `mis tty start -- <cmd>` runs and `mis tty send <text>` types a command line: classify it as that Bash command. */
 function misInner(mis, text, ctx, dir) {
   if (mis?.[0] === 'skill' && mis[1] === 'test' && /\bMIS_SKILL_TEST_CMD=/.test(text)) return ask('a custom skill-test agent command (MIS_SKILL_TEST_CMD) may send the skill and scenarios to another service — needs your approval');
   const q = (w) => `'${String(w).replace(/'/g, `'\\''`)}'`;
   // M9-D: commands that mis runs for you later are classified like the same Bash command now.
   const inline = (f) => { const i = (mis ?? []).findIndex((w) => w === f || w.startsWith(`${f}=`)); return i < 0 ? null : mis[i].startsWith(`${f}=`) ? mis[i].slice(f.length + 1) : mis[i + 1] ?? null; };
-  // mis wait auto types --text into the limit-stopped panes: in a shell pane that text runs as a command.
-  if (mis?.[0] === 'wait' && mis[1] === 'auto' && inline('--text')) { const r = classifyBash(inline('--text'), ctx, dir); if (r.decision !== 'allow') return r; }
-  if (['wait', 'detach'].includes(mis?.[0]) && mis.includes('--')) return classifyBash(mis.slice(mis.indexOf('--') + 1).map(q).join(' '), ctx, dir);
+  // mis wait auto types --text into the limit-stopped panes: in a shell pane that text runs as a command (a carriage return ends a
+  // line like Enter, as for tty send). Both it and the command after -- are checked (G18).
+  if (['wait', 'detach'].includes(mis?.[0])) {
+    return pick([() => (mis[0] === 'wait' && mis[1] === 'auto' && inline('--text') ? typedLine(inline('--text'), ctx, dir) : allow),
+      () => (mis.includes('--') ? classifyBash(mis.slice(mis.indexOf('--') + 1).map(q).join(' '), ctx, dir) : allow)]);
+  }
   const later = mis?.[0] === 'self-improve' && mis[1] === 'tournament' ? inline('--bench') : mis?.[0] === 'autoresearch' && mis[1] === 'init' ? inline('--eval') : null;
   if (later) return classifyBash(later, ctx, dir);
   if (mis?.[0] !== 'tty') return allow;
   if (mis[1] === 'start' && mis.includes('--')) return classifyBash(mis.slice(mis.indexOf('--') + 1).map(q).join(' '), ctx, dir);
-  if (mis[1] === 'send') return classifyBash(mis.slice(3).filter((w) => w !== '--no-enter').join(' '), ctx, dir);
+  if (mis[1] === 'send') return typedLine(mis.slice(3).filter((w) => w !== '--no-enter').join(' '), ctx, dir);
   if (mis[1] === 'keys') return ttyKeys(mis.slice(3), ctx, dir);
   return allow;
 }
@@ -568,16 +612,19 @@ const NEWLINE_KEY = /^(?:Enter|KPEnter|C-[mj]|\^[MJ])$/;
 // word before the first `--` asks. A leading `--` is always consumed; a later one is consumed by a permuting getopt but
 // typed by tmux's own parser, so the text is classified both ways and the stricter decision wins.
 const TMUX_OPTION = /^-[FHKlMRX]*(?:[FHKlMRX]|[cNt].*)$/;
-const RANK = { allow: 0, ask: 1, deny: 2 };
+// -H: tmux reads each key as strtol(key, 16) (blanks, a sign, 0x and leading zeros pass); a key it cannot read whole as 0..255 types nothing
+const hexKey = (k) => { const m = /^\s*([+-]?)(?:0x)?([0-9a-f]+)$/i.exec(k), n = m ? parseInt(m[1] + m[2], 16) : NaN; return n >= 0 && n <= 255 ? String.fromCharCode(n) : ''; };
 function ttyKeys(words, ctx, dir) {
-  const dd = words.indexOf('--');
-  if (words.slice(0, dd < 0 ? words.length : dd).some((k) => TMUX_OPTION.test(k))) return ask('mis tty keys passes words starting with "-" to tmux as options (hex input, another pane) — needs your approval');
+  const dd = words.indexOf('--'), end = dd < 0 ? words.length : dd;
+  const option = words.slice(0, end).some((k) => TMUX_OPTION.test(k)) ? ask('mis tty keys passes words starting with "-" to tmux as options (hex input, another pane) — needs your approval') : allow;
   // Other key names (C-c, Up, ...) type nothing; text on both sides of them is joined, which can only make this stricter.
-  const typed = (ks) => classifyBash(ks.map((k) => (k === 'Space' ? ' ' : NEWLINE_KEY.test(k) ? '\n' : TMUX_KEY.test(k) ? '' : k)).join(''), ctx, dir);
+  const typed = (ks) => () => typedLine(ks.map((k) => (k === 'Space' ? ' ' : NEWLINE_KEY.test(k) ? '\n' : TMUX_KEY.test(k) ? '' : k)).join(''), ctx, dir);
   const without = dd < 0 ? words : [...words.slice(0, dd), ...words.slice(dd + 1)];
-  if (dd <= 0) return typed(without);
-  const [a, b] = [typed(words), typed(without)];
-  return RANK[b.decision] > RANK[a.decision] ? b : a;
+  // G18: the option ask hides no deny in the typed text, also as tmux types it when it takes the option words (and the value
+  // after -c, -N or -t) as options, and with -H, which types each key as the character of its hex code
+  const keys = without.filter((k, i) => i >= end || !(TMUX_OPTION.test(k) || /^-[FHKlMRX]*[cNt]$/.test(without[i - 1] ?? '')));
+  const hex = words.slice(0, end).some((k) => TMUX_OPTION.test(k) && /^-[FHKlMRX]*H/.test(k)) ? [typed(keys.map(hexKey))] : [];
+  return pick([() => option, ...(dd > 0 ? [typed(words)] : []), typed(without), ...(option === allow ? [] : [typed(keys)]), ...hex]);
 }
 
 // M9-A: mis subcommands that change files outside this repository (~/.claude settings and CLAUDE.md, MCP config,
@@ -643,7 +690,7 @@ function protectedFile(abs, repoRoot) {
 const MCP_WRITER = (name) => /write|edit|create|update|patch|insert|move|copy|rename|replace|delete|remove|append|save|upload/i.test(name)
   || /(?:^|[_\-.])(?:set|put)(?=$|[_\-.]|[A-Z0-9])|(?:^|[_\-.])(?:Set|Put)/.test(name);
 /** Path-like strings anywhere in an MCP tool input (nested objects/arrays, bounded); `file:` URLs become paths. */
-function mcpPathsDeep(input) {
+function mcpPathsDeep(input, keys = /path|file|dest|target|uri|url/i) {
   const out = [];
   let budget = 500;
   const walk = (v, keyed, depth) => {
@@ -652,7 +699,7 @@ function mcpPathsDeep(input) {
       if (!keyed) return;
       if (/^file:/i.test(v)) { try { out.push(fileURLToPath(v)); } catch { /* not a local file URL */ } } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) out.push(v);
     } else if (Array.isArray(v)) for (const x of v) walk(x, keyed, depth + 1);
-    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, /path|file|dest|target|uri|url/i.test(k), depth + 1);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, keys.test(k), depth + 1);
   };
   walk(input, false, 0);
   return out;
@@ -759,6 +806,7 @@ export function globToRegExp(glob) {
  */
 export function classify(input, ctx) {
   roots = new Map();
+  caught = [];
   const tool = input.tool_name ?? '';
   const ti = input.tool_input ?? {};
   const cwd = input.cwd ?? ctx.repoRoot;
@@ -766,9 +814,9 @@ export function classify(input, ctx) {
   if (['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
     const p = ti.file_path ?? ti.notebook_path;
     if (!p) return allow;
-    // only a leading ~, as Claude Code's file tools expand it: $HOME/x is a literal path under cwd (G13: ~/.make-it-ship/config.json is the protected file)
-    const abs = resolve(cwd, p.replace(/^~(?=\/|$)/, homedir()));
-    if (STATE_PATH.test(abs)) return deny('run state is written only by mis.mjs');
+    // as Claude Code's file tools read it (toolPath): $HOME/x is a literal path under cwd (G13: ~/.make-it-ship/config.json is the protected file)
+    const abs = toolPath(p, cwd);
+    if (STATE_PATH.test(abs) || STATE_PATH.test(realish(abs))) return deny('run state is written only by mis.mjs'); // also through a link to .git
     if (ctx.freezeDir && outsideFreeze(abs, ctx.freezeDir)) return deny(`edits are frozen to ${ctx.freezeDir} (run mis unfreeze to lift)`);
     if (isStored(abs)) return storedWrite(abs, ti.content ?? ti.new_string ?? ti.edits?.map((e) => e.new_string).join(' | ') ?? ti.new_source);
     if (ctx.debugScope?.length && outsideScope(abs, ctx.debugScope)) return ask(`${abs} is outside the debug scope (${ctx.debugScope.join(', ')}); a fix outside the hypothesis widens the change (mis debug scope --clear to lift)`);
@@ -792,13 +840,17 @@ export function classify(input, ctx) {
   const writer = tool.startsWith('mcp__') && MCP_WRITER(tool.split('__').slice(2).join('__'));
   const deep = writer || ownWrites ? mcpPathsDeep(ti) : [];
   // G13 (plan-critic M1): writes into run state are denied like Write and Edit, with or without a run and before any ask (with
-  // the guard off an ask passes unseen); an own tool only when it writes, so a rewriter's dry run passes
-  if ((own === null ? writer : ownWrites) && deep.some((p) => STATE_DIR.test(resolve(cwd, p)))) return deny('run state is written only by mis.mjs');
+  // the guard off an ask passes unseen); an own tool only when it writes, so a rewriter's dry run passes. A move's or copy's source
+  // counts here (moving the run state away destroys it), not for the protected-file asks below (a source is only read there)
+  const moved = writer || ownWrites ? mcpPathsDeep(ti, /path|file|dest|target|uri|url|source|src|from/i) : [];
+  if ((own === null ? writer : ownWrites) && moved.some((p) => STATE_DIR.test(resolve(cwd, p)) || STATE_DIR.test(realish(resolve(cwd, p))))) return deny('run state is written only by mis.mjs');
   // freeze (a deny) before the protected-file and stored-file asks, as for Write and Edit (final review 1B, scan a): the own
   // rewriters ast_grep_replace and lsp_rename are MCP writers too
   if (ownWrites && ctx.freezeDir) {
     const paths = own === 'ast_grep_replace' ? [].concat(ti.paths ?? []) : [];
-    if (!paths.length || paths.some((p) => outsideFreeze(resolve(cwd, p), ctx.freezeDir))) return deny(`edits are frozen to ${ctx.freezeDir} (run mis unfreeze to lift)`);
+    // a leading ~ or $HOME both ways (fail closed): ast-grep takes it literally (under cwd), the protected-file check as the home directory
+    const outside = (p) => outsideFreeze(resolve(cwd, p), ctx.freezeDir);
+    if (!paths.length || paths.some((p) => outside(p) || outside(expandHome(p)))) return deny(`edits are frozen to ${ctx.freezeDir} (run mis unfreeze to lift)`);
   }
   if (writer) {
     for (const p of deep) { const pf = protectedFile(resolve(cwd, expandHome(p)), ctx.sessionRoot ?? ctx.repoRoot); if (pf) return ask(`${pf} — a lasting configuration change (${tool}); needs your approval`); }

@@ -148,7 +148,7 @@ function deploy([sub, ...argv], cwd) {
     const config = { platform: detected.platform, ...readJson(deployFile(cwd), {}) };
     for (const [f, k] of Object.entries(FIELDS)) { const v = flag(args, f); if (v !== undefined) config[k] = v; }
     if (config.healthUrl && !/^https?:\/\//.test(config.healthUrl)) fail('--health must be an http(s) URL');
-    if (!write) return { config, detected, write: false, next: 'Confirm each field with the user, then rerun with --write (the guard asks).' };
+    if (!write) return { config, detected, write: false, next: 'Confirm each field with the user, then rerun with --write (with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation).' };
     if (!config.deployCmd && !config.mergeCmd) fail('set at least --deploy-cmd or --merge-cmd before --write');
     writeJson(deployFile(cwd), { ...config, configuredAt: new Date().toISOString() });
     return { written: deployFile(cwd), config };

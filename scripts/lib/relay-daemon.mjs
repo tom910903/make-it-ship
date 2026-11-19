@@ -70,7 +70,7 @@ export function relayFamily(family) {
     child.unref();
     for (let i = 0; i < 200; i++) {
       const s = readJson(stateFile());
-      if (s?.pid === child.pid) return { running: true, ...s, ...(cfg.tailnetAddr ? { note: `Remote agents need a token: mis ${family} mint <name> (the guard asks).` } : {}) };
+      if (s?.pid === child.pid) return { running: true, ...s, ...(cfg.tailnetAddr ? { note: `Remote agents need a token: mis ${family} mint <name> (with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation).` } : {}) };
       if (!alive(child.pid)) break;
       await sleep(50);
     }
