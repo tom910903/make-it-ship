@@ -90,6 +90,6 @@ export function doctor(cwd) {
   if (existsSync(join(claudeDir(), 'skills', 'gstack'))) found.add('gstack (~/.claude/skills/gstack)');
   checks.push({ name: 'plugins', status: found.size ? 'warn' : 'ok',
     detail: found.size ? `overlapping plugins enabled in settings (may not be loaded in this session): ${[...found].join(', ')}. Make It Ship works without them; their hooks may add duplicate prompts or reviews.` : 'no overlapping plugins' });
-  checks.push({ name: 'token-budget', status: 'warn', detail: 'token/cost budgets are not supported: a plugin cannot read or cap token usage. Runtime and retry limits are enforced instead (an unattended run, mis start --unattended, has no time cap: it extends its runtime limit itself, while the retry limit and mis loop start --max remain); the HUD shows session cost when Claude Code provides it.' });
+  checks.push({ name: 'token-budget', status: 'warn', detail: 'token/cost budgets are not supported: a plugin cannot read or cap token usage. A retry limit is enforced instead: a task at it fails and the run goes on (mis approve continue <id> grants one more attempt before the report); a run past its runtime limit extends it itself, and mis loop start --max still caps a persistent loop; the HUD shows session cost when Claude Code provides it.' });
   return { ok: !checks.some((c) => c.status === 'error'), checks };
 }

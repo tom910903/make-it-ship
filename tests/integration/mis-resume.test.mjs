@@ -86,33 +86,27 @@ test('resume of an unattended run awaiting approval names mis task <id> start fo
   assert.ok(a.next.includes('plan approval: mis approve plan'), a.next.join('\n'));
 });
 
-// G15: the limit suffix follows the guard like the block reason does (commands.mjs deadlineBlock): with it off a runtime limit is
-// lifted with mis approve continue and no guard question; a retry limit stays the user's, and with the guard on both are as before.
-test('resume of a limit block: with the guard off a runtime limit says mis approve continue runs with no guard question; a retry limit, and the guard on, keep "user can lift"', () => {
-  const blockedLine = (kind, off) => {
+// G27: mis no longer blocks on a limit, so a limit block is one written before; it gets one suffix whatever the guard state (G15's
+// guard-off branch is gone). A mis block reason gets none.
+test('resume of a limit block left from before: one suffix in every guard state, for a runtime and a retry limit; a mis block gets none', () => {
+  const blockedLine = (blockedTask, off) => {
     const opts = off ? { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } } : {}; // an empty home: the guard is off
-    const dir = makeRepo({ '.make-it-ship.json': { ...CFG, limits: { maxAttemptsPerTask: 1 } } });
+    const dir = makeRepo({ '.make-it-ship.json': CFG });
     const { runId } = ok(mis(dir, ['start', '--input', 'x']));
     ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }) }));
     ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'small']));
     ok(mis(dir, ['task', 'T1', 'start']));
-    if (kind === 'retry') {
-      ok(mis(dir, ['task', 'T1', 'fail']));
-      ok(mis(dir, ['task', 'T1', 'retry'], opts));
-    } else {
+    if (blockedTask === 'block') ok(mis(dir, ['block', 'needs', 'a', 'device']));
+    else {
       const f = join(stateRoot(dir), 'runs', runId, 'state.json');
-      writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt: new Date(Date.now() - 1000).toISOString() }));
-      ok(mis(dir, ['check', 'unit'], opts));
+      writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), state: 'BLOCKED', blockedFrom: 'EXECUTING', blockKind: 'limit', blockedTask, blockedReason: 'an old limit' }));
     }
     const r = ok(mis(dir, ['resume'], opts));
-    assert.equal(r.state, 'BLOCKED', kind);
+    assert.equal(r.state, 'BLOCKED');
     return r.next.find((n) => n.startsWith('blocked: '));
   };
-  const off = blockedLine('runtime', true);
-  assert.ok(off.endsWith(' (the guard is off: lift it with mis approve continue, which runs with no guard question)'), off);
-  assert.ok(!off.includes('user can lift'), off);
-  for (const [kind, guardOff] of [['runtime', false], ['retry', true], ['retry', false]]) {
-    const line = blockedLine(kind, guardOff);
-    assert.ok(line.endsWith(' (user can lift with mis approve continue)'), `${kind} limit, guard ${guardOff ? 'off' : 'on'}: ${line}`);
+  for (const [blockedTask, off] of [[null, true], [null, false], ['T1', true], ['T1', false]]) {
+    assert.equal(blockedLine(blockedTask, off), 'blocked: an old limit (a limit block left from before: mis approve continue lifts it)', `blockedTask ${blockedTask}, guard ${off ? 'off' : 'on'}`);
   }
+  for (const off of [true, false]) assert.equal(blockedLine('block', off), 'blocked: needs a device');
 });

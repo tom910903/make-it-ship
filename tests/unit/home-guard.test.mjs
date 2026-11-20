@@ -6,7 +6,7 @@ import { chmodSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeF
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mis } from '../helpers.mjs';
-import { guardOn, writeHome } from '../../scripts/lib/home.mjs';
+import { guardOn, planApprovalOn, writeHome } from '../../scripts/lib/home.mjs';
 
 // A fresh MIS_STATE_HOME for this process, its config.json holding `config` (no file when undefined).
 const home = (config) => {
@@ -36,6 +36,29 @@ test('the guard is on for a config.json that is a broken symlink', () => {
   const h = home();
   symlinkSync(join(h, 'missing.json'), join(h, 'config.json'));
   assert.equal(guardOn(), true);
+});
+
+// G21: plan approval (planApproval in the same config.json) is on by default and read fail-closed like the guard: off only for "off"
+for (const [why, config, on] of [
+  ['without config.json (the default)', undefined, true],
+  ['for a JSON object without planApproval', '{"guard":"off","style":{"default":"lite"}}', true],
+  ['for planApproval "on"', '{"planApproval":"on"}', true],
+  ['for planApproval "off"', '{"planApproval":"off"}', false],
+  ['for planApproval false (only the word off turns it off)', '{"planApproval":false}', true],
+  ['for planApproval "OFF"', '{"planApproval":"OFF"}', true],
+  ['for JSON that is not an object', '["off"]', true],
+  ['for invalid JSON', '{"planApproval":"off"', true],
+]) test(`plan approval is ${on ? 'on' : 'off'} ${why}`, () => { home(config); assert.equal(planApprovalOn(), on); });
+
+test('plan approval is on for an unreadable config.json', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, () => {
+  chmodSync(join(home('{"planApproval":"off"}'), 'config.json'), 0o000);
+  assert.equal(planApprovalOn(), true);
+});
+
+test('plan approval is on for a config.json that is a broken symlink', () => {
+  const h = home();
+  symlinkSync(join(h, 'missing.json'), join(h, 'config.json'));
+  assert.equal(planApprovalOn(), true);
 });
 
 test('writeHome refuses to write config.json over a file that is not a JSON object: mis hud add cost fails, the file stays byte-identical, and the guard counts as on', () => {

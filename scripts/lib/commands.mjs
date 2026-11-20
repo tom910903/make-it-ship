@@ -34,7 +34,7 @@ import { alwaysCommands } from './commands-always.mjs';
 import { setupCommands, cancelAll } from './commands-setup.mjs';
 import { isOurStatusLine } from './install.mjs';
 import { readJson } from './cli-util.mjs';
-import { claudeDir, guardOn } from './home.mjs';
+import { claudeDir, guardOn, planApprovalOn } from './home.mjs';
 import { browseCommands } from './commands-browse.mjs';
 import { teamCommands, excludeWorktrees } from './commands-team.mjs';
 import { skillCommands } from './commands-skill.mjs';
@@ -78,7 +78,7 @@ function mutate(cwd, fn) {
     Object.assign(run, fresh, { reclaimedLock: run.reclaimedLock });
     const { event, result } = fn(run);
     run.state.lastTree = treeHash(cwd); // for `mis resume`: what changed since the last recorded event
-    saveState(run, { ...event, ...run.auto }); // G10: what an unattended run recorded by itself (autoApproval, extendedTo)
+    saveState(run, { ...event, ...run.auto }); // what a run recorded by itself: an unattended run's autoApproval (G10), any run's extendedTo (G27)
     return result;
   });
 }
@@ -304,20 +304,10 @@ function interview([sub, ...rest], cwd) {
   return fail('usage: mis interview <add <json>|resolve <id> <answer>>');
 }
 
-/** Block the run because a limit was hit; `mis approve continue` can lift it. */
-function limitBlock(s, reason, taskId = null) {
-  s.blockedFrom = s.state;
-  transition(s, 'BLOCKED');
-  Object.assign(s, { blockedReason: reason, blockKind: 'limit', blockedTask: taskId });
-  return { event: { type: 'block', reason, limit: true }, result: { state: 'BLOCKED', reason } };
-}
-
 const pastDeadline = (s) => s.deadlineAt && Date.now() > Date.parse(s.deadlineAt);
-// G13: with the guard off the run lifts a runtime limit itself and asks no question; a retry limit still asks the user
-const deadlineBlock = (s) => limitBlock(s, `runtime limit exceeded (deadline ${s.deadlineAt}); ${guardOn() ? 'ask the user: mis approve continue' : 'the guard is off, so lift it with mis approve continue (recorded with no guard question)'}`);
 const limits = (cwd) => loadConfig(repoRoot(cwd)).config?.limits ?? { maxAttemptsPerTask: 2, maxRuntimeMinutes: 120 };
-/** G10: past the deadline an unattended run extends it itself (no time cap, pre-approved at `mis start --unattended`), recorded
- *  as an automatic continue; the command's event carries the new deadline as extendedTo. The retry limit still blocks. */
+/** G10, G27: past the deadline every run extends it itself (no time cap, no question), recorded as an automatic continue; the
+ *  command's event carries the new deadline as extendedTo. */
 function extendDeadline(run, lim) {
   const s = run.state;
   s.deadlineAt = new Date(Date.now() + lim.maxRuntimeMinutes * 60000).toISOString();
@@ -327,14 +317,15 @@ function extendDeadline(run, lim) {
 
 function approve([what, id, ...rest], cwd) {
   if (what === 'proposal') return approveProposal(id, cwd, rest); // self-improve: no run needed; the guard asks when it is on
-  if (what === 'continue') return approveContinue(cwd);
+  if (what === 'continue') return approveContinue(id, cwd);
   if (what === 'config') return approveConfig(cwd);
-  if (what !== 'plan') fail('usage: mis approve <plan|continue|config|proposal <id>>');
+  if (what !== 'plan') fail('usage: mis approve <plan|continue <task>|config|proposal <id>>');
   return mutate(cwd, (run) => {
     const s = run.state;
     needState(run, ['PLANNING', 'AWAITING_APPROVAL'], 'approve plan');
     executionGates(s, cwd);
-    const h = hashes(cwd), g = guardMark();
+    // G21: with plan approval on the guard shows this question even when it is off, so guardOff only when both are off
+    const h = hashes(cwd), g = planApprovalOn() ? {} : guardMark();
     s.approvals.push({ action: 'plan', ...h, planHash: s.planHash, at: new Date().toISOString(), ...g });
     transition(s, 'EXECUTING');
     return { event: { type: 'approve', action: 'plan', ...h, ...g }, result: { state: s.state } };
@@ -352,22 +343,35 @@ function approveConfig(cwd) {
   });
 }
 
-/** Lift a limit block (runtime or retries) after the user confirms: extends the deadline, grants one more attempt. */
-function approveContinue(cwd) {
+/** G27: one more attempt for a task that failed at its retry limit, before the report (the run went on without it). A limit block
+ *  written before G27 is lifted as before, whatever task is named: deadline extended, its blocked task granted one more attempt. */
+function approveContinue(id, cwd) {
   const lim = limits(cwd);
   return mutate(cwd, (run) => {
-    const s = run.state;
-    if (s.state !== 'BLOCKED' || s.blockKind !== 'limit') fail('approve continue only lifts a runtime/retry limit block');
-    if (s.blockedTask) {
-      const t = s.plan.tasks.find((x) => x.id === s.blockedTask);
-      t.extraAttempts = (t.extraAttempts ?? 0) + 1;
+    const s = run.state, g = guardMark();
+    if (s.state === 'BLOCKED') {
+      if (s.blockKind !== 'limit') fail('approve continue only lifts a runtime/retry limit block');
+      if (s.blockedTask) {
+        const t = s.plan.tasks.find((x) => x.id === s.blockedTask);
+        t.extraAttempts = (t.extraAttempts ?? 0) + 1;
+      }
+      s.state = s.blockedFrom;
+      s.deadlineAt = new Date(Date.now() + lim.maxRuntimeMinutes * 60000).toISOString();
+      Object.assign(s, { blockedReason: null, blockKind: null, blockedTask: null, blockedFrom: null });
+      s.approvals.push({ action: 'continue', at: new Date().toISOString(), ...g });
+      return { event: { type: 'approve', action: 'continue', ...g }, result: { state: s.state, deadlineAt: s.deadlineAt } };
     }
-    s.state = s.blockedFrom;
-    s.deadlineAt = new Date(Date.now() + lim.maxRuntimeMinutes * 60000).toISOString();
-    Object.assign(s, { blockedReason: null, blockKind: null, blockedTask: null, blockedFrom: null });
-    const g = guardMark();
-    s.approvals.push({ action: 'continue', at: new Date().toISOString(), ...g });
-    return { event: { type: 'approve', action: 'continue', ...g }, result: { state: s.state, deadlineAt: s.deadlineAt } };
+    if (TERMINAL.includes(s.state)) fail(`run is ${s.state}: a finished run gets no more attempts — start a follow-up run (mis start)`);
+    if (!id) fail('usage: mis approve continue <task> (one more attempt for a FAILED task at its retry limit)');
+    const t = s.plan?.tasks.find((x) => x.id === id);
+    if (!t) fail(`no task ${id} in plan`);
+    const max = lim.maxAttemptsPerTask + (t.extraAttempts ?? 0);
+    if (t.status !== 'FAILED') fail(`task ${id} is ${t.status}: mis approve continue grants an attempt only to a FAILED task at its retry limit`);
+    if (t.attempts < max) fail(`task ${id} is below its retry limit (${t.attempts} of ${max} attempts): retry it with mis task ${id} retry`);
+    t.extraAttempts = t.attempts - lim.maxAttemptsPerTask + 1; // exactly one attempt past those made, also after the limit was lowered
+    s.approvals.push({ action: 'continue', task: id, at: new Date().toISOString(), ...g });
+    return { event: { type: 'approve', action: 'continue', task: id, ...g },
+      result: { id, state: s.state, attempts: t.attempts, maxAttempts: t.attempts + 1, next: `mis task ${id} retry (after a root-cause note since its last failure)` } };
   });
 }
 
@@ -439,16 +443,18 @@ function task([id, action], cwd) {
     const t = s.plan?.tasks.find((x) => x.id === id);
     if (!t) fail(`no task ${id} in plan`);
     const late = (action === 'start' || action === 'retry') && !TERMINAL.includes(s.state) && pastDeadline(s);
-    if (late && !s.unattended) return deadlineBlock(s);
     if (action === 'retry') {
       if (t.status !== 'FAILED') fail(`task ${id} is ${t.status}; only a FAILED task can be retried`);
-      if (t.attempts >= lim.maxAttemptsPerTask + (t.extraAttempts ?? 0)) {
-        return limitBlock(s, `task ${id} hit the retry limit (${t.attempts} attempts, max ${lim.maxAttemptsPerTask}); ask the user: mis approve continue`, id);
+      needState(run, ['EXECUTING', 'VERIFYING'], 'task retry'); // a finished run gets no limit event either
+      const max = lim.maxAttemptsPerTask + (t.extraAttempts ?? 0);
+      // G27: nothing waits for the user: the task stays FAILED, the run stays as it is (the verdict names the task)
+      if (t.attempts >= max) {
+        return { event: { type: 'limit', task: id, attempts: t.attempts, max }, result: { id, status: t.status, attempts: t.attempts, state: s.state,
+          next: `task ${id} hit the retry limit (${t.attempts} attempts, max ${max}): it stays FAILED and the run goes on with the other tasks (the report lists it); mis approve continue ${id} grants one more attempt before the report (the user's call)` } };
       }
       const rc = s.notes.filter((n) => n.kind === 'rootcause' && n.task === id && n.seq > (t.failedSeq ?? 0));
       if (!rc.length) fail(`no root-cause note since task ${id} failed: investigate, then mis note rootcause ${id} - (REPRODUCTION/HYPOTHESIS/EVIDENCE)`);
       if (s.state === 'VERIFYING') transition(s, 'EXECUTING');
-      needState(run, ['EXECUTING'], 'task retry');
       t.status = 'IN_PROGRESS';
       t.attempts += 1;
     } else if (action === 'start') {
@@ -464,7 +470,7 @@ function task([id, action], cwd) {
       t.status = action === 'done' ? 'DONE' : 'FAILED';
       if (action === 'fail') t.failedSeq = s.seq = (s.seq ?? 0) + 1;
     }
-    if (late) extendDeadline(run, lim); // unattended only (attended returned above); after the retry limit, which still blocks
+    if (late) extendDeadline(run, lim); // after the retry limit: a retry it refuses starts no work and extends nothing
     return { event: { type: 'task', id, action, attempts: t.attempts }, result: { id, status: t.status, attempts: t.attempts, state: s.state } };
   });
 }
@@ -479,15 +485,11 @@ async function check([name], cwd) {
   const pre = mutate(cwd, (run) => {
     const s = run.state;
     if (TERMINAL.includes(s.state)) fail(`run is ${s.state}`);
-    if (pastDeadline(s)) {
-      if (!s.unattended) return deadlineBlock(s);
-      extendDeadline(run, limits(cwd));
-    }
+    if (pastDeadline(s)) extendDeadline(run, limits(cwd));
     s.evidenceSeq = (s.evidenceSeq ?? s.evidence.length) + 1;
     const id = `E${s.evidenceSeq}`;
     return { event: { type: 'check-start', id, check: name }, result: { id, dir: run.dir } };
   });
-  if (pre.state === 'BLOCKED') return pre;
   const { id, dir } = pre;
   const marker = join(dir, 'running', `${process.pid}.json`);
   mkdirSync(join(dir, 'running'), { recursive: true });
@@ -573,7 +575,7 @@ function verdictCmd(args, cwd) {
 function status(args, cwd) {
   const run = requireRun(cwd);
   if (args.includes('--json')) return { state: run.state };
-  return renderStatus(run.state, { ...verdictContext(run, cwd), guardOn: guardOn() });
+  return renderStatus(run.state, { ...verdictContext(run, cwd), guardOn: guardOn(), planApprovalOn: planApprovalOn() });
 }
 
 function changedFiles(root, base, tree) {
@@ -633,7 +635,7 @@ function report(args, cwd) {
     const changes = changedFiles(root, s.baseCommit, ctx.treeHash);
     const gate = s.unattended ? gateDecisions(root, s.startedAt) : { decisions: [], unreadable: [] };
     writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root),
-      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, guardOn: guardOn(), generatedAt: new Date().toISOString() }));
+      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, guardOn: guardOn(), planApprovalOn: planApprovalOn(), generatedAt: new Date().toISOString() }));
     s.lastReport = { path: rel, verdict: v.verdict, treeHash: ctx.treeHash };
     return { event: { type: 'report', verdict: v.verdict, path: rel }, result: { path: rel, verdict: v.verdict, reasons: v.reasons, state: s.state } };
   });
@@ -709,8 +711,8 @@ function resume([runId], cwd) {
     const next = [];
     for (const c of interruptedChecks) next.push(`check ${c.check} (${c.id}) was killed before finishing; its result was not recorded — re-run it`);
     if (r.reclaimedLock) next.push(`a previous mis process (pid ${r.reclaimedLock.pid}) died mid-command; its result was not recorded — re-run it`);
-    // G15: like deadlineBlock, a runtime limit (no blockedTask) is lifted with no guard question when the guard is off; a retry limit stays the user's
-    if (s.state === 'BLOCKED') next.push(`blocked: ${s.blockedReason}${s.blockKind !== 'limit' ? '' : s.blockedTask || guardOn() ? ' (user can lift with mis approve continue)' : ' (the guard is off: lift it with mis approve continue, which runs with no guard question)'}`);
+    // G27: mis writes no limit block any more; one written before is lifted by mis approve continue in every guard state
+    if (s.state === 'BLOCKED') next.push(`blocked: ${s.blockedReason}${s.blockKind === 'limit' ? ' (a limit block left from before: mis approve continue lifts it)' : ''}`);
     if (s.state === 'AWAITING_APPROVAL' && !s.unattended) next.push('plan approval: mis approve plan');
     if (s.state === 'AWAITING_APPROVAL' && s.unattended) { // G10: mis approve plan would ask a user who is away
       const ready = s.plan.tasks.find((t) => t.status === 'TODO' && (t.dependsOn ?? []).every((d) => s.plan.tasks.find((x) => x.id === d)?.status === 'DONE'));

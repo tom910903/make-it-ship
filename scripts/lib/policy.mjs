@@ -148,7 +148,15 @@ let caught = [];
 /** The masked messages of what the last classify() call caught (attempt). */
 export const guardErrors = () => caught;
 const attempt = (rule) => { try { return rule(); } catch (e) { const m = show(e?.message ?? e, 160); caught.push(m); return ask(`guard error (fail-closed): ${m} — needs your approval`); } };
-const pick = (rules) => { const rs = rules.map(attempt); return rs.find((r) => r.decision === 'deny') ?? rs.find((r) => r.decision === 'ask') ?? allow; };
+// G21: plan approval is found by a marker on classify() results (planApproval: true), never by reason text, and set only while a
+// run is active. An ask whose own reason is the approval (or says the command could be one) gets it from its rule (marked); an ask
+// the marker joins whose reason is about something else ends, once, with ALSO (also). A deny is never marked.
+const ALSO = ' [this command may also record the plan approval: mis approve plan]';
+const marked = (r, on) => (on ? { ...r, planApproval: true } : r);
+const also = (r) => (r.decision !== 'ask' || r.planApproval ? r : { ...r, reason: `${r.reason}${ALSO}`, planApproval: true });
+/** G21 (a): mis approve with a next word that is not literally continue, config or proposal (mis approve "$X" may be plan). */
+const approvesPlan = (m) => m?.[0] === 'approve' && !['continue', 'config', 'proposal'].includes(m[1]);
+const pick = (rules) => { const rs = rules.map(attempt), r = rs.find((x) => x.decision === 'deny') ?? rs.find((x) => x.decision === 'ask') ?? allow; return rs.some((x) => x.planApproval) ? also(r) : r; };
 
 function classifyBash(cmd, ctx, cwd) {
   const { commands, text, functions } = commandsOf(cmd);
@@ -193,6 +201,7 @@ function classifyBash(cmd, ctx, cwd) {
   const broken = !/\bmis\b|mis\.mjs/.test(cmd) ? undefined : commands.map((c) => programWord(c.argv)).find(edge) ??
     parseShell(cmd).commands.map((c) => programWord(c.argv)).find((w) => edge(w) || (/\s/.test(w) && w.split(/\s+/).some((t) => /^(?:mis|\S*mis\.mjs)$/.test(t))));
   let verdict = configAsk ?? (broken !== undefined ? ask(`the guard could not parse this command (a quote swallowed the rest: ${show(broken, 80)}) [if it holds an unattended start: ${UNATTENDED}] — needs your approval`) : allow);
+  if (ctx.activeRun && broken !== undefined) verdict = also(verdict); // G21 (b): the swallowed rest may be mis approve plan
   let lost = false; // lost: the shell's directory can no longer be followed (cd $X, cd -, pushd)
   const positional = commands.some(setsPositional); // "$@" here may be the shell's own parameters, not a wrapper's
   const fromVar = sameCommandVars(commands); // B4: variables set earlier in this command, for the --input/--plan value check
@@ -209,7 +218,10 @@ function classifyBash(cmd, ctx, cwd) {
       const k = ws.findIndex((w) => w !== '');
       const rest = k < 0 ? allow : attempt(() => classifyBash(ws.slice(k).map((w) => `'${w.replace(/'/g, `'\\''`)}'`).join(' '), ctx, dir));
       if (rest.decision === 'deny') return rest;
-      if (verdict.decision === 'allow' && commands.some(({ env: e = [] }) => e.some((x) => /^[A-Za-z_]\w*=$/.test(x)))) verdict = ask('a command whose name the guard reads as empty (an array assignment it cannot follow, such as M=(…); $M …): it could run anything, mis approvals included — needs your approval');
+      // G21 (b): in a run the form may be mis approve plan: its own ask is marked, or the marker joins an earlier command's ask
+      const hidden = commands.some(({ env: e = [] }) => e.some((x) => /^[A-Za-z_]\w*=$/.test(x)));
+      if (verdict.decision === 'allow' && hidden) verdict = marked(ask('a command whose name the guard reads as empty (an array assignment it cannot follow, such as M=(…); $M …): it could run anything, mis approvals included — needs your approval'), ctx.activeRun);
+      else if (ctx.activeRun && hidden) verdict = also(verdict);
       continue;
     }
     const m = misSub(ws, functions);
@@ -217,8 +229,9 @@ function classifyBash(cmd, ctx, cwd) {
     const misPaths = (m ?? []).flatMap((w) => (!w.startsWith('-') ? [w] : /^--[\w-]+=./.test(w) ? [w.slice(w.indexOf('=') + 1)] : []));
     const written = [...(redirects ?? []), ...(FILE_WRITER.test(ws[0] ?? '') ? ws.slice(1).filter((w) => !w.startsWith('-')) : []), ...misPaths];
     const stored = written.map((t) => resolve(dir, t.replace(/^~/, homedir()))).find(isStored);
+    const errs = caught.length; // G21 (c): whether a rule of this command threw
     let r = pick([() => careful(ws, ctx, dir, functions), () => otherModelTeam(m, text), () => browserLaunchOverride(m, commands), () => misInner(m, text, ctx, dir),
-      () => storedMis(m, ctx, dir, text, env, lost || chdir || (dir !== cwd && !existsSync(dir))), () => externalMis(m, dir, text, env), () => unresolvedSub(m, positional),
+      () => storedMis(m, ctx, dir, text, env, lost || chdir || (dir !== cwd && !existsSync(dir))), () => externalMis(m, dir, text, env), () => unresolvedSub(m, positional, ctx.activeRun),
       () => hiddenUnattended(m, fromVar, cmd), () => outsideRepoMis(misSub(ws, functions)), () => lastingChange(ws, misSub(ws, functions), text, redirects, dir, ctx),
       () => (ctx.activeRun ? runOnly(ws, ctx, functions) : allow)]);
     // bash and zsh drop an empty unquoted expansion ('' here, or $X that this command sets empty): a careful rule's deny on the words
@@ -229,18 +242,39 @@ function classifyBash(cmd, ctx, cwd) {
     // normalize never saw the real program (`\⏎ sudo mis approve plan`), so it runs again on the joined words. An unresolved
     // program word can be mis when a mis word follows it ($UNSET mis …, ${X:-node scripts/mis.mjs} …) or this command gives its
     // variable a value naming mis.mjs (M=(…), typeset -a M=(…), M+=(…)); other program words ($!, "$@", a template) pass.
-    if (r.decision === 'allow' && !m && dropped && misSub(normalize(ws, new Map()).argv, functions)) r = ask(`a line continuation hides which program runs here (${show(ws.join(' '), 80)}) and it runs mis — needs your approval`);
+    // G21 (b) reads this condition for the marker of an ask in a run too, where normalize's throw on an inherited name (toString -x,
+    // G19) counts as may-run-mis: b83cc57 never read it there, and a throw would drop a later command's deny
+    const joinedMis = () => misSub(normalize(ws, new Map()).argv, functions);
+    const continued = !m && dropped && (r.decision === 'allow' ? joinedMis() : ctx.activeRun && r.decision === 'ask' && (() => { try { return joinedMis(); } catch { return []; } })());
+    if (r.decision === 'allow' && continued) r = ask(`a line continuation hides which program runs here (${show(ws.join(' '), 80)}) and it runs mis — needs your approval`);
     const v = /^\$\{?(\w+)/.exec(ws[0] ?? '')?.[1];
-    if (r.decision === 'allow' && !m && /[$`]/.test(ws[0] ?? '') && (ws.slice(1, 3).some((w) => /^mis$|mis\.mjs/.test(w)) ||
-        (v && new RegExp(`(?:^|[\\s;&|(])${v}\\+?=[^;&|\\n]*mis\\.mjs`).test(text)))) r = ask(`${UNATTENDED} [the program word ${show(ws[0], 60)} is an expansion the guard cannot resolve and may be mis: it could be an approval or an unattended start] — needs your approval`);
-    // writing a stored file asks like running it, after this command's checks so that their deny (a force push) still wins (scan b)
-    if (stored && r.decision !== 'deny') r = storedWrite(stored);
+    const expanded = !m && /[$`]/.test(ws[0] ?? '') && (ws.slice(1, 3).some((w) => /^mis$|mis\.mjs/.test(w)) ||
+        (v && new RegExp(`(?:^|[\\s;&|(])${v}\\+?=[^;&|\\n]*mis\\.mjs`).test(text)));
+    if (r.decision === 'allow' && expanded) r = marked(ask(`${UNATTENDED} [the program word ${show(ws[0], 60)} is an expansion the guard cannot resolve and may be mis: it could be an approval or an unattended start] — needs your approval`), ctx.activeRun);
+    // writing a stored file asks like running it, after this command's checks so that their deny (a force push) still wins (scan b);
+    // the replacement keeps the plan-approval marker of the ask it replaces (G21)
+    if (stored && r.decision !== 'deny') r = r.planApproval ? also(storedWrite(stored)) : storedWrite(stored);
+    // G21: in a run one condition per command marks its result, whatever its own decision: (a) a plan approval and (b) an unresolvable
+    // subcommand mark their rules' asks (runOnly, unresolvedSub), kept by pick() and above; (b) the other forms the guard cannot resolve
+    // that may run mis: an unresolved program word, or a line continuation into a mis command that is marked as the joined command
+    // would be without it (its resolved mis words, wrappers and functions already undone, classified again as `mis …`, re-quoted as
+    // misInner does, for the marker only, never the decision: nested approvals, stored steps; `\⏎ timeout 300 node …/mis.mjs check
+    // unit` is not) or that has no subcommand (or words normalize cannot read) or one unresolvable here ("$@" after set --, which the
+    // re-quoted command no longer sees); (c) a command that may be an approval (its words hold approve, or it runs mis with no
+    // subcommand) and that got an ask from a rule that threw or the xargs ask
+    const joinedMarked = () => !continued.length || unresolvable(continued, positional)
+      || attempt(() => classifyBash(['mis', ...continued].map((w) => `'${w.replace(/'/g, `'\\''`)}'`).join(' '), ctx, dir)).planApproval === true;
+    if (ctx.activeRun && ((continued && joinedMarked()) || expanded
+        || ((caught.length > errs || (m && /\bxargs\b/.test(text))) && (/\bapprove\b/.test(ws.join(' ')) || m?.length === 0)))) r = also(r);
     if (r.decision === 'deny') return r;
     if (r.decision === 'ask' && verdict.decision === 'allow') verdict = r;
+    else if (r.planApproval) verdict = also(verdict);
   }
   // stored commands can name each other (an evaluator that runs mis autoresearch eval): past a few levels storedMis reads no more
-  // and the command asks (fail closed), unless one of its rules denies (G18)
-  return (ctx.depth ?? 0) > 3 ? ask(`stored commands nest too deeply to check (${show(cmd, 120)}) — needs your approval`) : verdict;
+  // and the command asks (fail closed), unless one of its rules denies (G18); the depth ask copies the verdict's marker (G21)
+  if ((ctx.depth ?? 0) <= 3) return verdict;
+  const deep = ask(`stored commands nest too deeply to check (${show(cmd, 120)}) — needs your approval`);
+  return verdict.planApproval ? also(deep) : deep;
 }
 
 /** shell.mjs keeps a line continuation (`\` + newline) as a word "\n" or glues it to the next word ("\ndone"); bash drops it. Until
@@ -328,7 +362,7 @@ function careful(ws, ctx, dir, functions) {
 function runOnly(ws, ctx, functions) {
   const g = gitSub(ws);
   const mis = misSub(ws, functions);
-  if (mis?.[0] === 'approve') return ask('approval is recorded only when you confirm this command');
+  if (mis?.[0] === 'approve') return marked(ask('approval is recorded only when you confirm this command'), approvesPlan(mis)); // G21 (a)
   if ((mis?.[0] === 'init' || (mis?.[0] === 'setup' && mis[1] === 'team')) && mis.includes('--write')) return ask('writing .make-it-ship.json changes verification rules');
   if (g?.sub === 'push') return classifyPush(g.rest, ctx);
   const gh = ghSub(ws);
@@ -377,9 +411,9 @@ export const EXTERNAL_MIS = [
   [['android', 'daemon', 'start'], 'mis android daemon start --tailnet exposes the Android QA relay (screen and input) on your tailnet', { when: '--tailnet' }],
   [['android', 'mint'], 'mis android mint grants a remote agent a token for the Android QA relay on your tailnet'],
 ];
-// G10 (option B): the one question that lets a run record its own plan approval and runtime extensions. mis takes only this
+// G10 (option B): the one question that lets a run record its own plan approval. mis takes only this
 // exact word, and nothing else sets it (a plan JSON cannot carry it; under MIS_CLI this question refuses it, mis.mjs).
-const UNATTENDED = "mis start --unattended starts an unattended run: it pre-approves this run's plan approval once the plan gates pass (plans with risk flags included) and its runtime-limit extensions, so the run has no time cap; the approval gate's taste decisions are made by the agent and recorded (mis decision add, listed in the report). Still asked, or stopping the run: changes to the scope or your stated constraints, the retry limit, the loop's --max and its stall pause, push, package installs, sending content to other services, and every other guard question";
+const UNATTENDED = "mis start --unattended starts an unattended run: it pre-approves this run's plan approval once the plan gates pass (plans with risk flags included); the approval gate's taste decisions are made by the agent and recorded (mis decision add, listed in the report). Still asked: changes to the scope or your stated constraints, push, package installs, sending content to other services, and every other guard question; the loop's --max and its stall pause still end or pause the loop";
 // M9-D: local actions that change the project or touch a deployment only after the user confirms (never silently).
 export const APPROVAL_MIS = [
   [['start'], UNATTENDED, { when: '--unattended' }],
@@ -425,13 +459,15 @@ const holdsFlag = (w) => w.split(/\s+/).includes('--unattended'); // as one of t
 /** G10 fix B1, round 3 (fail closed): a subcommand word that still holds any expansion after the shell parser resolved what
  *  it can ($VAR, $(…), a backtick, braces, a glob, or whitespace that bash splits) hides which mis command runs and with what
  *  (an approval, an unattended start), so any mis command with one asks. Only the wrapper forms above pass. Round 6: so does
- *  an empty subcommand, which the parser makes of an array it cannot follow (`S=(approve); mis $S plan`; G12 fixes the parser). */
-function unresolvedSub(mis, positional) {
-  const w = mis?.[0] ?? '', empty = mis?.length > 0 && w === '';
-  if (!empty && !/[$`{*?[\s]/.test(positional ? w : w.replace(PARAM, ''))) return allow;
+ *  an empty subcommand, which the parser makes of an array it cannot follow (`S=(approve); mis $S plan`; G12 fixes the parser).
+ *  In a run its ask carries the plan-approval marker (G21 (b), which reads the same condition). */
+const unresolvable = (mis, positional) => { const w = mis?.[0] ?? ''; return (mis?.length > 0 && w === '') || /[$`{*?[\s]/.test(positional ? w : w.replace(PARAM, '')); };
+function unresolvedSub(mis, positional, run) {
+  if (!unresolvable(mis, positional)) return allow;
+  const w = mis[0], empty = w === '';
   // N2: when the words may hold --unattended, the question also says what an unattended start would pre-approve
   const maybe = mis.some((x) => x === '' || holdsFlag(x) || /[$`{*?[]/.test(x));
-  return ask(`the mis subcommand ${empty ? '(an empty word, from an array assignment the guard cannot follow)' : show(w, 80)} cannot be resolved here; it could be an approval or an unattended start — needs your approval${maybe ? ` [if it is an unattended start: ${UNATTENDED}]` : ''}`);
+  return marked(ask(`the mis subcommand ${empty ? '(an empty word, from an array assignment the guard cannot follow)' : show(w, 80)} cannot be resolved here; it could be an approval or an unattended start — needs your approval${maybe ? ` [if it is an unattended start: ${UNATTENDED}]` : ''}`), run);
 }
 
 /** G10 B4: what a first --input/--plan value stands for when a variable set earlier in the same command gives it: `$X` set by
@@ -569,10 +605,11 @@ function storedMis(mis, ctx, dir, text, env = [], lost = false) {
   const steps = storedCommands(mis, dir).map(([what, cmd]) => ({ what, cmd, r: attempt(() => classifyBash(cmd, { ...ctx, depth: (ctx.depth ?? 0) + 1 }, repoOf(dir) ?? dir)) })); // mis runs them at the root
   const s = steps.find((x) => x.r.decision === 'deny') ?? steps.find((x) => x.r.decision === 'ask');
   if (!s) return allow;
-  const why = `mis ${mis[0]} runs the stored ${s.what} command \`${show(s.cmd)}\` — ${s.r.reason.replace(`${R}: `, '')}`;
+  const why = `mis ${mis[0]} runs the stored ${s.what} command \`${show(s.cmd)}\` — ${s.r.reason.replace(`${R}: `, '').replace(ALSO, '')}`;
   // a command that asks anyway (deploy run) keeps its own question, which lists every stored command
   const own = s.r.decision === 'ask' ? externalMis(mis, dir, text, env) : allow;
-  return own.decision === 'ask' ? ask(`${own.reason.replace(`${R}: `, '')} [${why}]`) : { decision: s.r.decision, reason: `${R}: ${why}` };
+  const r = own.decision === 'ask' ? ask(`${own.reason.replace(`${R}: `, '')} [${why}]`) : { decision: s.r.decision, reason: `${R}: ${why}` };
+  return steps.some((x) => x.r.planApproval) ? also(r) : r; // G21: a step's marker, its note once at the end (never on a deny)
 }
 
 /** Text typed into a pane, classified as one line as before; a pane also ends a line at a carriage return as at Enter, and that
@@ -632,7 +669,7 @@ function ttyKeys(words, ctx, dir) {
 function outsideRepoMis(m) {
   if (!m) return allow;
   const [sub, a] = m, has = (f) => m.includes(f);
-  const why = (sub === 'setup' && a !== 'team' && a !== 'guard' && (has('--write') || has('--apply'))) ? 'mis setup --write edits ~/.claude/settings.json and ~/.claude/CLAUDE.md (review the diff from `mis setup` first)'
+  const why = (sub === 'setup' && a !== 'team' && a !== 'guard' && a !== 'plan-approval' && (has('--write') || has('--apply'))) ? 'mis setup --write edits ~/.claude/settings.json and ~/.claude/CLAUDE.md (review the diff from `mis setup` first)'
     : (sub === 'doctor' && has('--fix')) ? 'mis doctor --fix repairs ~/.claude/settings.json and Make It Ship state'
     : (sub === 'mcp-setup' && a === 'add' && has('--write')) ? 'mis mcp-setup add --write registers an MCP server in your Claude Code config'
     : (sub === 'upgrade' && has('--yes')) ? 'mis upgrade --yes updates the installed plugin'
@@ -645,7 +682,8 @@ function outsideRepoMis(m) {
 // Keys of `mis config` that neither run a command nor contact a URL (commands-setup.mjs CONFIG_KEYS without `sensitive`;
 // a test keeps the two equal). Any other key, including an unknown or variable one, asks.
 export const NON_SENSITIVE_CONFIG = ['style.default', 'keywords.disabled', 'subagentMatcher', 'statusLine.preset', 'statusLine.add', 'statusLine.remove', 'statusLine.items', 'update.check', 'maintenance.retainDays',
-  'telemetry.enabled', 'simplifier.enabled', 'simplifier.maxFiles', 'proactive', 'memory.observe', 'memory.importClaudeMem', 'memory.context', 'memory.contextObservations', 'memory.contextMaxChars'];
+  'telemetry.enabled', 'simplifier.enabled', 'simplifier.maxFiles', 'proactive', 'memory.observe', 'memory.importClaudeMem', 'memory.context', 'memory.contextObservations', 'memory.contextMaxChars',
+  'planApproval']; // G21: switching it off asks through its own rule in lastingChange
 const CLAUDE_CHANGES = { mcp: ['add', 'add-json', 'add-from-claude-desktop', 'remove', 'reset-project-choices'], plugin: ['install', 'i', 'uninstall', 'remove', 'update', 'enable', 'disable'],
   'plugin marketplace': ['add', 'remove', 'rm', 'update'], config: ['set', 'add', 'remove'] };
 // --settings (a file or JSON) can set permissions.defaultMode: any --settings on launch asks (M9 r2 D3)
@@ -730,6 +768,11 @@ function shellTargets(ws, redirects, dir) {
 }
 
 function lastingChange(ws, m, text, redirects, dir, ctx) {
+  // G21 (interview Q3), like the guard rule below: any planApproval value but the exact word on asks (mis setup plan-approval alone
+  // only prints it), in a run with the plan-approval marker, so that with the guard off the one default question is not switched off unseen
+  if (m && ((m[0] === 'config' && m[1] === 'set' && m[2] === 'planApproval' && m[3] !== 'on') || (m[0] === 'setup' && m[1] === 'plan-approval' && m[2] !== undefined && m[2] !== 'on'))) {
+    return marked(ask('this turns plan approval off: mis approve plan would then run with no question — needs your approval'), ctx.activeRun);
+  }
   const why = (() => {
     if (m) {
       const [sub, a] = m, has = (f) => m.includes(f);
@@ -752,7 +795,9 @@ function lastingChange(ws, m, text, redirects, dir, ctx) {
     for (const p of shellTargets(ws, redirects ?? [], dir)) { const w = protectedFile(resolve(dir, expandHome(p)), ctx.sessionRoot ?? ctx.repoRoot); if (w) return w; }
     return null;
   })();
-  return why ? ask(`${why} — a lasting change outside this repository; needs your approval`) : allow;
+  const r = why ? ask(`${why} — a lasting change outside this repository; needs your approval`) : allow;
+  // G21: a key the guard cannot read ($K) may be planApproval: in a run its ask (a key the guard cannot check) carries the marker
+  return marked(r, ctx.activeRun && r.decision === 'ask' && m?.[0] === 'config' && m[1] === 'set' && /[$`{*?[\s]/.test(m[2] ?? ''));
 }
 
 function otherModelTeam(mis, text) {

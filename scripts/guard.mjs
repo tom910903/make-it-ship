@@ -1,18 +1,22 @@
 #!/usr/bin/env node
 // PreToolUse hook entry. Prints a decision only for ask/deny; errors fail closed (ask). With the guard off (G13) only denies
-// print, except to a team worker (MIS_TEAM_ID), which keeps every ask.
+// print, and the asks classify() marks planApproval while plan approval is on (G21), except to a team worker (MIS_TEAM_ID), which
+// keeps every ask.
 import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { classify, guardErrors, toolPath } from './lib/policy.mjs';
 import { loadRun } from './lib/state.mjs';
-import { guardOn } from './lib/home.mjs';
+import { guardOn, planApprovalOn } from './lib/home.mjs';
 
 const TEAM_WORKER = Boolean(process.env.MIS_TEAM_ID);
 // G13: an ask reaches a person only with the guard on (off by default; Claude Code's own permission settings still apply,
 // nothing is ever allowed explicitly). A team worker keeps every ask: in print mode nobody sees it, so it blocks as before.
 // An exception reading the setting counts as on: thrown up here it would end the hook, denies included.
 const SHOW_ASKS = TEAM_WORKER || (() => { try { return guardOn(); } catch { return true; } })();
+// G21: plan approval (on by default) prints the asks classify() marks planApproval: true (only in a run) even with the guard off,
+// read the same way: an exception counts as on
+const PLAN_APPROVAL = (() => { try { return planApprovalOn(); } catch { return true; } })();
 const out = (permissionDecision, permissionDecisionReason) =>
   console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } }));
 
@@ -38,8 +42,8 @@ function context(cwd) {
   }
 }
 
+let raw = ''; // outside the try: the catch reads the command text (G21)
 try {
-  let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   const input = JSON.parse(raw);
   const cwd = (typeof input.cwd === 'string' && input.cwd) || process.cwd();
@@ -67,16 +71,17 @@ try {
     if (s?.paths?.length && (s.root ?? null) === root) debugScope = s.paths;
   } catch { /* no home */ }
   // M9-B: scan the commits a push would send for secrets; the result goes into the push ask (never blocks silently).
-  // Skipped when no ask would be printed (G13): its result only feeds an ask.
+  // Skipped when no ask would be printed (G13): its result only feeds an ask. With plan approval on, a command naming approve may
+  // print a push ask that the plan-approval marker joined (G21), so it runs then too, only in a run (nothing is marked without one).
   let pushScan = null;
   // Parsed commands, not raw text: a heredoc body (a review that mentions git push) must not trigger a git log -p.
   const isPush = (c) => c.argv[0]?.endsWith('git') && c.argv.includes('push');
-  if (SHOW_ASKS && input.tool_name === 'Bash' && ctx.inRepo && /\bpush\b/.test(String(input.tool_input?.command ?? ''))
+  if ((SHOW_ASKS || (PLAN_APPROVAL && ctx.activeRun && /\bapprove\b/.test(String(input.tool_input?.command ?? '')))) && input.tool_name === 'Bash' && ctx.inRepo && /\bpush\b/.test(String(input.tool_input?.command ?? ''))
       && (await import('./lib/shell.mjs')).commandsOf(String(input.tool_input.command)).commands.some(isPush)) {
     try { pushScan = (await import('./lib/redact.mjs')).prePushScan(ctx.repoRoot); } catch (e) { pushScan = { error: e.message.split('\n')[0].slice(0, 120) }; }
   }
   const r = classify(input, { ...ctx, freezeDir, debugScope, pushScan, sessionRoot });
-  const shown = r.decision !== 'allow' && (SHOW_ASKS || r.decision === 'deny');
+  const shown = r.decision !== 'allow' && (SHOW_ASKS || r.decision === 'deny' || (PLAN_APPROVAL && r.planApproval === true));
   // classify()'s decision is traced either way; an ask the guard did not print is marked shown: false (G13). What a rule threw (fail
   // closed, G18) is the error whatever the decision, as the catch below records one, so `mis doctor session` lists it also when an
   // earlier ask or a deny decided the command.
@@ -85,7 +90,11 @@ try {
     ...(r.decision !== 'allow' && !shown && { shown: false }), ...(errors.length > 0 && { error: [...new Set(errors)].join('; ').slice(0, 300) }) }); } catch { /* tracing is optional */ }
   if (shown) out(r.decision, r.reason);
 } catch (e) {
-  if (SHOW_ASKS) out('ask', `make-it-ship guard error (fail-closed): ${e.message}`);
+  // G21, the one exception to G19's path, with or without a run (apart from "without a run nothing is marked"): with plan approval
+  // on, a command whose text holds the word approve may be a plan approval, so its fail-closed ask is printed even with the guard
+  // off and an approval recorded as asked had its question shown. Input that is not valid JSON has no text: nothing is printed.
+  const approval = PLAN_APPROVAL && (() => { try { return /\bapprove\b/.test(String(JSON.parse(raw).tool_input?.command ?? '')); } catch { return false; } })();
+  if (SHOW_ASKS || approval) out('ask', `make-it-ship guard error (fail-closed): ${e.message}`);
   // G13: an error the guard did not print is still recorded, so `mis doctor session` lists it (hookErrors)
   else try { (await import('./lib/trace.mjs')).appendTrace({ hook: 'PreToolUse', error: String(e?.message ?? e).slice(0, 300), shown: false }); } catch { /* tracing is optional */ }
 }

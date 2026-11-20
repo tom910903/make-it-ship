@@ -5,8 +5,8 @@ import { renderDebt } from './debt.mjs';
 import { REPORT_DIR } from './tree-hash.mjs';
 
 const latestEvidence = (state) => new Map((state.evidence ?? []).map((e) => [e.check, e]));
-// G10: approvals an unattended run recorded by itself ('plan' once the gates passed, 'continue' per runtime extension)
-const autoCount = (s, action) => (s.approvals ?? []).filter((a) => a.auto && a.action === action).length;
+// approvals mis recorded by itself: an unattended run's 'plan' once the gates passed (G10), every run's 'continue' per runtime extension (G27)
+const autoApprovals = (s, action) => (s.approvals ?? []).filter((a) => a.auto && a.action === action);
 // G13: approvals mis approve recorded with the guard off (no guard question was shown), counted whatever the state is now
 const guardOffCount = (s) => (s.approvals ?? []).filter((a) => a.guardOff).length;
 
@@ -15,9 +15,14 @@ export function renderStatus(s, ctx) {
   L.push(`MIS run ${s.runId} · ${s.state} · mode ${s.mode ?? 'unset'}${s.modeReasons?.length ? ` (${s.modeReasons.join('; ')})` : ''}`);
   if (s.plan) L.push(`Goal: ${s.plan.goal}`);
   if (s.riskFlags?.length) L.push(`Risk flags: ${s.riskFlags.join(', ')}`);
-  if (s.unattended) L.push(`Unattended: the plan approval and runtime-limit extensions are recorded automatically (the approval by the first mis task <id> start or mis worktree add <id>, once the gates pass); runtime extensions so far: ${autoCount(s, 'continue')}`);
-  const off = guardOffCount(s); // ctx.guardOn: the setting as mis status read it
-  L.push(`Guard: ${ctx.guardOn ? 'on' : 'off (approvals are recorded with no guard question; mis setup guard on turns it on)'}${off ? `; approvals recorded with it off: ${off}` : ''}`);
+  if (s.unattended) L.push('Unattended: the plan approval is recorded automatically (by the first mis task <id> start or mis worktree add <id>, once the gates pass)');
+  L.push(`Runtime extensions: ${autoApprovals(s, 'continue').length} (a run past its deadline extends it itself)`);
+  const off = guardOffCount(s); // ctx.guardOn, ctx.planApprovalOn: the settings as mis status read them
+  // G21: with either on mis approve plan asks, so only with both off is it recorded with no guard question (approve continue and
+  // approve config keep the guard-only mark)
+  const plan = ctx.planApprovalOn ? `on${ctx.guardOn ? '' : ' (mis approve plan asks even with the guard off)'}`
+    : `off (${ctx.guardOn ? 'mis approve plan still asks while the guard is on' : 'mis setup plan-approval on turns it on'})`;
+  L.push(`Guard: ${ctx.guardOn ? 'on' : `off (${ctx.planApprovalOn ? '' : 'approvals are recorded with no guard question; '}mis setup guard on turns it on)`}${off ? `; approvals recorded with it off: ${off}` : ''}; plan approval: ${plan}`);
   if (s.blockedReason) L.push(`Blocked: ${s.blockedReason}`);
   const tasks = s.plan?.tasks ?? [];
   if (tasks.length) {
@@ -45,8 +50,9 @@ export function renderStatus(s, ctx) {
     for (const q of open) L.push(`  ${q.id} (${q.impact}) ${q.question}`);
   }
   const decide = [];
-  // G17: with the guard off mis approve plan runs with no guard question (the loop has the agent run it once the gates pass)
-  if (s.state === 'AWAITING_APPROVAL' && !s.unattended) decide.push(`approve the plan (mis approve plan${ctx.guardOn ? '' : '; the guard is off, so it runs with no guard question'})`);
+  // G21: mis approve plan asks with the guard or plan approval on, and runs with no guard question only with both off (either way the
+  // loop has the agent run it once the gates pass)
+  if (s.state === 'AWAITING_APPROVAL' && !s.unattended) decide.push(`approve the plan (mis approve plan${ctx.guardOn || ctx.planApprovalOn ? '' : '; the guard and plan approval are off, so it runs with no guard question'})`);
   for (const q of open) if (q.impact === 'HIGH') decide.push(`answer ${q.id}: ${q.question}`);
   if (s.state === 'BLOCKED') decide.push(`resolve blocker: ${s.blockedReason}`);
   if (decide.length) {
@@ -66,9 +72,10 @@ const failingCell = (t) => (t ? ` — 실패한 테스트: ${t.names.map((n) => 
 /**
  * @param data {state, ctx, verdict, changes: {status,path}[], warnings: string[] (listed in §6, not in the verdict),
  *   gateDecisions: decisions an unattended run took in place of the approval gate's questions (§8),
- *   gateUnreadable: numbers of decisions.jsonl lines that could not be read for them (§8), guardOn: the guard state at report time (§8), generatedAt}
+ *   gateUnreadable: numbers of decisions.jsonl lines that could not be read for them (§8), guardOn: the guard state at report time (§8),
+ *   planApprovalOn: the plan-approval setting at report time (§8), generatedAt}
  */
-export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], gateDecisions = [], gateUnreadable = [], guardOn, generatedAt }) {
+export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], gateDecisions = [], gateUnreadable = [], guardOn, planApprovalOn, generatedAt }) {
   const latest = latestEvidence(s);
   const tasks = s.plan?.tasks ?? [];
   const evRows = (s.evidence ?? []).map((e) => `| ${e.id} | ${e.check} | \`${(e.argv ?? []).join(' ')}\` | ${e.exitCode ?? '—'} | ${e.status}${e.reason ? ` (${e.reason})` : ''}${failingCell(e.failingTests)} | ${evidenceStatus(e, ctx)} | ${e.endedAt ?? ''} |`);
@@ -107,11 +114,15 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
     if (b.status === 'REGRESSION' || b.status === 'WARN') decisions.push(`성능 ${b.status === 'REGRESSION' ? '회귀' : '저하 경고'}: ${b.check} 중앙값 ${b.baselineMs}ms → ${b.medianMs}ms (${b.deltaPct > 0 ? '+' : ''}${b.deltaPct}%)`);
   }
   if (ctx.changedManifests?.length) decisions.push(`의존성 매니페스트 변경: ${ctx.changedManifests.join(', ')}`);
-  if (s.unattended) decisions.push(`무인 실행 (mis start --unattended): mis가 묻지 않고 계획 승인 ${autoCount(s, 'plan')}건과 실행 시간 연장 ${autoCount(s, 'continue')}건을 기록했다.`);
+  if (s.unattended) decisions.push(`무인 실행 (mis start --unattended): mis가 묻지 않고 계획 승인 ${autoApprovals(s, 'plan').length}건을 기록했다.`);
+  const ext = autoApprovals(s, 'continue');
+  if (ext.length) decisions.push(`실행 시간 상한을 넘겨 mis가 묻지 않고 기한을 ${ext.length}번 연장했다(새 기한: ${ext.at(-1).deadlineAt}).`);
   for (const d of gateDecisions) decisions.push(`승인 단계 질문 대신 에이전트가 정한 결정: ${d.decision} — ${d.rationale} (${d.id}${d.active ? '' : `, ${d.supersededBy}로 대체됨`})`);
   if (gateUnreadable.length) decisions.push(`${REPORT_DIR}/decisions.jsonl의 ${gateUnreadable.slice(0, 10).join(', ')}번째 줄${gateUnreadable.length > 10 ? ` 등 (총 ${gateUnreadable.length}줄)` : ''}은 JSON 객체로 읽을 수 없어 위 결정 목록에 넣지 못했다 — 그 줄을 직접 확인해야 한다.`);
   const off = guardOffCount(s);
   if (off) decisions.push(`가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 ${off}건 있다.`);
+  decisions.push(planApprovalOn || guardOn ? `계획 승인 확인이 ${planApprovalOn ? '켜져' : '꺼져 있지만 가드가 켜져'} 있어 \`mis approve plan\`은 확인 창으로 묻는다.`
+    : '계획 승인 확인과 가드가 모두 꺼져 있어 `mis approve plan`은 묻지 않고 실행되며 확인 창 없이 기록된다(`mis setup plan-approval on`으로 켜면 묻는다).');
   decisions.push(guardOn ? '원격 push·PR·배포는 사용자 승인 후에만 수행한다.' : '가드가 꺼져 있어 원격 push·PR·배포 전에 아무것도 묻지 않는다(`mis setup guard on`으로 켜면 사용자 승인 후에만 수행된다).');
   const howto = [...(s.plan?.howToRun ?? []).map((c) => `\`${c}\``),
     ...ctx.required.map((n) => latest.get(n)?.argv).filter(Boolean).map((a) => `\`${a.join(' ')}\` (필수 check 재실행)`)];

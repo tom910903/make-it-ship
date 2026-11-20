@@ -34,22 +34,24 @@ test('both READMEs give every PARTIAL reason, say rejecting approval stops the r
   const row = (t) => t.split('\n').find((l) => l.startsWith('| `PARTIAL`'));
   assert.match(row(en), /unmerged task worktrees/); assert.match(row(en), /no required checks defined/);
   assert.match(row(ko), /병합하지 않은 task worktree/); assert.match(row(ko), /필수 check가 정의되지 않음/);
-  // G13: with the guard on, its question is the approval; with it off the plan is approved with no question (user decision)
-  assert.match(en, /With the guard on, \*\*you approve\*\* the goal, tasks, acceptance criteria and required checks in its question; nothing is built before that, and declining stops the run\. With it off the agent shows the plan and goes on with no question; the approval is recorded with no guard question, which `mis status` and the report show, and you can stop or change the run at any time by saying so\./);
-  assert.match(ko, /guard가 켜져 있으면 목표, 작업, 완료 기준, 필수 check를 보고 guard의 질문에서 \*\*사용자가 승인\*\*해야 구현을 시작합니다\. 거절하면 그 자리에서 멈춥니다\. 꺼져 있으면 에이전트가 계획을 보여 준 뒤 묻지 않고 진행하며, 이 승인은 guard 질문 없이 기록되어 `mis status`와 보고서에 나옵니다\. 대화에서 말하면 언제든 run을 멈추거나 바꿀 수 있습니다\./);
-  assert.match(en, /Going over `limits` makes the run `BLOCKED`/); assert.match(ko, /`limits`를 넘으면/);
+  // G21 (user decision 2026-11-20): plan approval asks by default, so you approve in the guard's question whether the guard is on or
+  // off; only with plan approval and the guard both off is the plan approved with no question
+  assert.match(en, /The agent shows you the plan, and \*\*you approve\*\* the goal, tasks, acceptance criteria and required checks in the guard's question, which plan approval \(on by default\) asks even with the guard off; nothing is built before that, and declining stops the run\. With plan approval and the guard both off the agent goes on with no question; the approval is recorded with no guard question, which `mis status` and the report show\. Either way you can stop or change the run at any time by saying so\./);
+  assert.match(ko, /에이전트가 계획을 보여 주면 목표, 작업, 완료 기준, 필수 check를 보고 guard의 질문에서 \*\*사용자가 승인\*\*해야 구현을 시작합니다\. 계획 승인 확인\(기본값은 켜짐\)은 guard가 꺼져 있어도 이 질문을 띄웁니다\. 거절하면 그 자리에서 멈춥니다\. 계획 승인 확인과 guard가 모두 꺼져 있으면 에이전트가 묻지 않고 진행하며, 이 승인은 guard 질문 없이 기록되어 `mis status`와 보고서에 나옵니다\. 어느 쪽이든 대화에서 말하면 언제든 run을 멈추거나 바꿀 수 있습니다\./);
+  assert.match(en, /`limits` never stop the run/); assert.match(ko, /`limits`는 run을 멈추지 않습니다/);
   assert.match(en, /written in Korean/); assert.match(ko, /한국어로 작성/);
   for (const t of [en, ko]) assert.match(t, /mis init --layout --write/);
 });
 
-test('both READMEs: screen tasks go to the designer in Standard and Full (Quick builds them in the session); an unattended run has no time cap', () => {
+test('both READMEs: screen tasks go to the designer in Standard and Full (Quick builds them in the session); limits never stop a run', () => {
   const en = readFileSync(join(ROOT, 'README.md'), 'utf8'), ko = readFileSync(join(ROOT, 'README.ko.md'), 'utf8');
   assert.match(en, /In Standard and Full a task that builds or changes screens goes to the `designer` agent whatever the number of tasks; in Quick the session builds screens itself\./);
   assert.match(ko, /Standard와 Full에서 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡고, Quick에서는 세션이 직접 만듭니다\./);
-  assert.match(en, /Going over `limits` makes the run `BLOCKED`; continuing needs `mis approve continue`, which asks you when the guard is on; with it off the agent runs it with no question past the runtime limit \(recorded with no guard question\) and leaves the retry limit to you\. A run started with `mis start --unattended` \(with the guard on it asks you once; with it off nothing asks\) has no time cap: [^\n]*the retry limit and a persistent loop's `--max` remain\./);
-  assert.match(ko, /`limits`를 넘으면 run이 `BLOCKED`가 되고, 계속하려면 `mis approve continue`가 필요합니다\. guard가 켜져 있으면 이 명령이 사용자에게 묻고, 꺼져 있으면 실행 시간 한도에서는 에이전트가 묻지 않고 실행하며\(guard 질문 없이 기록\) 재시도 한도는 사용자에게 맡깁니다\. `mis start --unattended`로 시작한 run\(guard가 켜져 있으면 한 번 묻고, 꺼져 있으면 묻지 않음\)은 시간 상한이 없어서 [^\n]*재시도 상한과 지속 루프의 `--max`는 그대로 남습니다\./);
-  assert.match(en, /^- \*\*Limits:\*\*[^\n]*`mis start --unattended`[^\n]*lifting the retry limit/m);
-  assert.match(ko, /^- \*\*한계:\*\*[^\n]*`mis start --unattended`[^\n]*재시도 상한 해제/m);
+  // G27: a task at its retry limit fails and the run goes on; every run extends its runtime limit itself
+  assert.match(en, /`limits` never stop the run: a task that has failed all its `maxAttemptsPerTask` attempts stays `FAILED` and the run goes on with the other tasks \(the verdict names it, so it is at best `PARTIAL`; `mis approve continue <id>` grants one more attempt before the report\), and past `maxRuntimeMinutes` the run extends its deadline itself, which `mis status` \(`Runtime extensions:`\) and the report count; a persistent loop's `--max` still ends the loop\./);
+  assert.match(ko, /`limits`는 run을 멈추지 않습니다\. `maxAttemptsPerTask`번의 시도에 모두 실패한 작업은 `FAILED`로 남고 run은 나머지 작업으로 계속되며\(판정이 그 작업을 이유로 들므로 잘해야 `PARTIAL`\. 보고 전에 `mis approve continue <id>`로 한 번 더 시도하게 할 수 있음\), `maxRuntimeMinutes`를 넘기면 run이 기한을 스스로 연장하고 `mis status`\(`Runtime extensions:`\)와 보고서가 그 횟수를 보여 줍니다\. 지속 루프의 `--max`는 여전히 루프를 끝냅니다\./);
+  assert.match(en, /^- \*\*Limits:\*\* the guard's denies and questions stop careless mistakes, not deliberate disguises[^\n]*`mis start --unattended`[^\n]*the plan approval is then recorded without asking once the plan's gates pass/m);
+  assert.match(ko, /^- \*\*한계:\*\* guard의 막는 규칙과 질문은 부주의한 실수를 막을 뿐, 일부러 꾸민 명령[^\n]*`mis start --unattended`[^\n]*계획의 게이트를 통과했을 때 계획 승인을 묻지 않고 기록합니다/m);
 });
 
 // Final review (security open question 2): freeze checks Write, Edit, MultiEdit, NotebookEdit and the plugin's own rewriters only
@@ -63,15 +65,17 @@ test('README and docs/reference (en, ko): freeze names the tools it checks', () 
   assert.match(refKo, /^- \*\*동결:\*\* `mis freeze <dir>`은 현재 저장소에서 한 디렉터리 밖을 Write, Edit, MultiEdit, NotebookEdit나 플러그인 자체의 재작성 도구로 고치는 것을 막습니다\(셸 명령과 다른 MCP 도구는 검사하지 않음,/m);
 });
 
-// G13: the guard is off by default; G11 and G14 in the reference. Approvals with it off are "recorded with no guard question", never
-// "without a person" (a person may have approved in the conversation).
-test('README and docs/reference (en, ko): the guard is off by default and what each state does; plans and specs are not asked about; failing test names', () => {
+// G13, G21: the guard is off by default and plan approval on; G11 and G14 in the reference. Approvals with the guard off are
+// "recorded with no guard question", never "without a person" (a person may have approved in the conversation).
+test('README and docs/reference (en, ko): only plan approval asks by default and what each setting does; nothing waits after approval; plans and specs are not asked about; failing test names', () => {
   const [en, ko, ref, refKo] = ['README.md', 'README.ko.md', 'docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
   const guard = (t) => t.split('\n').find((l) => /^\*\*(The guard|guard)\.\*\*/.test(l)) ?? ''; // the README paragraph
-  for (const re of [/It is off by default; `mis setup guard on` \(or `mis config set guard on`\) turns it on/, /\*\*Off:\*\* nothing asks first: push, installs, sending repository content to other services, destructive commands and `mis launch` without permission prompts are not asked about/,
-    /approvals are recorded with no guard question/, /team workers keep every question/, /Turning the guard off while it is on asks; turning it on never does/, /cannot be read counts as on/]) assert.match(guard(en), re);
-  for (const re of [/기본값은 꺼짐입니다\. `mis setup guard on`\(또는 `mis config set guard on`\)으로 켜고/, /\*\*꺼져 있으면:\*\* 아무것도 먼저 묻지 않습니다\. push, 설치, 다른 서비스로 저장소 내용 보내기, 파괴적 명령, 권한 프롬프트 없는 `mis launch`도 묻지 않습니다\./,
-    /승인은 guard 질문 없이 기록되어/, /팀 작업자는 모든 질문을 그대로 받으며/, /켜져 있을 때 끄는 것은 묻고, 켜는 것은 묻지 않습니다/, /읽을 수 없으면 켜진 것으로 봅니다/]) assert.match(guard(ko), re);
+  for (const re of [/It is off by default; `mis setup guard on` \(or `mis config set guard on`\) turns it on/, /\*\*Off:\*\* Make It Ship asks only about plan approval \(below\) and leaves every other confirmation to Claude Code's own permission settings: push, installs, sending repository content to other services, destructive commands and `mis launch` without permission prompts are not asked about/,
+    /approvals are recorded with no guard question \(`mis approve plan` only when plan approval is off too\)/, /\*\*Plan approval\*\* is a setting of its own, on by default: during a run `mis approve plan` asks you even with the guard off\. `mis setup plan-approval off` \(or `mis config set planApproval off`\) turns it off/,
+    /team workers keep every question/, /Turning the guard off while it is on asks; turning it on never does/, /cannot be read counts as on/, /The denies and questions stop careless mistakes, not deliberate disguises/]) assert.match(guard(en), re);
+  for (const re of [/기본값은 꺼짐입니다\. `mis setup guard on`\(또는 `mis config set guard on`\)으로 켜고/, /\*\*꺼져 있으면:\*\* Make It Ship은 계획 승인\(아래\)만 묻고, 그 밖의 확인은 모두 Claude Code 자체 권한 설정에 맡깁니다\. push, 설치, 다른 서비스로 저장소 내용 보내기, 파괴적 명령, 권한 프롬프트 없는 `mis launch`도 묻지 않습니다\./,
+    /승인은 guard 질문 없이 기록되어\(`mis approve plan`은 계획 승인 확인도 꺼져 있을 때만\)/, /\*\*계획 승인 확인\*\*은 따로 있는 설정이며 기본값은 켜짐입니다\. run 중에 `mis approve plan`은 guard가 꺼져 있어도 사용자에게 묻습니다\. `mis setup plan-approval off`\(또는 `mis config set planApproval off`\)로 끄면/,
+    /팀 작업자는 모든 질문을 그대로 받으며/, /켜져 있을 때 끄는 것은 묻고, 켜는 것은 묻지 않습니다/, /읽을 수 없으면 켜진 것으로 봅니다/, /막는 규칙과 질문은 부주의한 실수를 막을 뿐, 일부러 꾸민 명령/]) assert.match(guard(ko), re);
   for (const re of [/^- \*\*Guard \(off by default\):\*\*[^\n]*`mis setup guard on\|off` \(or `mis config set guard on\|off`\)/m, /^- \*\*Guard[^\n]*recorded with no guard question/m, /^- \*\*Guard[^\n]*Team workers \(`MIS_TEAM_ID`\) keep every question/m,
     /^- \*\*Guard[^\n]*While it is on, setting it to anything but `on` asks/m, /^- \*\*Guard[^\n]*anything else \(another value, invalid JSON, an unreadable file, a broken symlink\) means on/m,
     /plans and specs are not asked about as long as their real path/, /`failingTests` \(up to 10 names, each cut at 200 characters, and the total\)/]) assert.match(ref, re);
@@ -79,14 +83,44 @@ test('README and docs/reference (en, ko): the guard is off by default and what e
     /^- \*\*guard[^\n]*켜져 있을 때 `on`이 아닌 값으로 바꾸는 것/m, /^- \*\*guard[^\n]*그 밖의 경우\(다른 값, 잘못된 JSON, 읽을 수 없는 파일, 깨진 심볼릭 링크\)는 켜짐/m,
     /계획과 스펙은 실제 경로\(심볼릭 링크 해석 후\)가/, /`failingTests`\(이름 최대 10개, 각각 200자에서 자름, 그리고 총수\)/]) assert.match(refKo, re);
   for (const t of [en, ref]) assert.doesNotMatch(t, /without a person/i);
-  // User decision (G13): with the guard off, mis approve plan and a runtime-limit mis approve continue run with no question; a
-  // conversation yes before them would bring back the confirmation the user turned off. Only the retry limit waits for the user.
-  assert.match(ref, /with it off the agent shows the plan and runs `mis approve plan` with no question, which records the approval with no guard question/);
-  assert.match(ref, /^- \*\*Guard[^\n]*With it off, the run skill runs `mis approve plan` and a runtime-limit `mis approve continue` with no question, and a retry limit still stops the run for your decision\./m);
-  assert.match(refKo, /꺼져 있으면 에이전트가 계획을 보여 준 뒤 묻지 않고 `mis approve plan`을 실행하며/);
-  assert.match(refKo, /^- \*\*guard[^\n]*꺼져 있으면 run 스킬이 `mis approve plan`과 실행 시간 한도의 `mis approve continue`를 묻지 않고 실행하고, 재시도 한도에서는 여전히 멈춰 사용자의 결정을 기다립니다\./m);
-  assert.match(en, /with it off, the agent lifts a runtime limit itself with no question, recorded as such, and stops at a retry limit for your decision/);
-  assert.match(ko, /꺼져 있으면 실행 시간 한도는 에이전트가 묻지 않고 풀며\(그렇게 기록됨\), 재시도 한도에서는 멈춰 사용자의 결정을 기다립니다/);
+  // G21, G27 (user decision 2026-11-20): plan approval asks by default, also with the guard off; only with both settings off does
+  // mis approve plan run with no question. After approval nothing waits: a task at its retry limit fails and the run goes on, the
+  // runtime limit extends itself, and only mis block stops the run.
+  assert.match(ref, /The agent shows the plan and runs `mis approve plan`, which asks you, and your answer there is the approval: with the guard on it always asks, and plan approval \(on by default, see \*\*Guard\*\*\) makes it ask with the guard off too\. Only with plan approval and the guard both off does the agent run `mis approve plan` with no question, which records the approval with no guard question/);
+  assert.match(ref, /After approval nothing waits for you: a task that hits the retry limit \(`limits\.maxAttemptsPerTask`\) stays FAILED and the run goes on with the other tasks[^\n]*Only `mis block`, for something only you can provide \(a missing tool, credentials\), stops the run/);
+  assert.match(refKo, /에이전트가 계획을 보여 준 뒤 `mis approve plan`을 실행하면 이 명령이 사용자에게 묻고, 거기서 한 답이 승인입니다\. guard가 켜져 있으면 늘 묻고, 계획 승인 확인\(기본값은 켜짐, \*\*guard\*\* 참고\)이 켜져 있으면 guard가 꺼져 있어도 묻습니다\. 계획 승인 확인과 guard가 모두 꺼져 있을 때만 에이전트가 묻지 않고 `mis approve plan`을 실행하며/);
+  assert.match(refKo, /승인한 뒤에는 아무것도 사용자를 기다리지 않습니다\. 재시도 상한\(`limits\.maxAttemptsPerTask`\)에 닿은 작업은 FAILED로 남고 run은 나머지 작업으로 계속되며[^\n]*run을 멈추는 것은 사용자만 줄 수 있는 것\(없는 도구, 자격 증명\)이 필요할 때의 `mis block`뿐이며/);
+  assert.match(ref, /that answer pre-approves this run's plan approval once the gates pass \(plans with risk flags included\); with it off nothing asks, even with plan approval on, and the flag alone does\./);
+  assert.match(refKo, /그 답 하나가 게이트를 통과했을 때의 이 run의 계획 승인\(위험 플래그가 있는 계획 포함\)을 미리 승인합니다\. 꺼져 있으면 계획 승인 확인이 켜져 있어도 묻지 않고 플래그만으로 승인됩니다\./);
+  assert.match(ref, /^- \*\*Guard[^\n]*\*\*Plan approval \(on by default\)\*\* is a second setting, `planApproval` in the same file: `mis setup plan-approval on\|off` \(or `mis config set planApproval on\|off`\)[^\n]*with it and the guard both off, the agent runs `mis approve plan` with no question\./m);
+  assert.match(refKo, /^- \*\*guard[^\n]*\*\*계획 승인 확인\*\*\(기본값은 켜짐\)은 같은 파일의 `planApproval`에 있는 두 번째 설정입니다\. `mis setup plan-approval on\|off`\(또는 `mis config set planApproval on\|off`\)[^\n]*이 설정과 guard가 모두 꺼져 있으면 에이전트가 묻지 않고 `mis approve plan`을 실행합니다\./m);
+  assert.match(ref, /^- \*\*Guard[^\n]*They stop careless mistakes, not deliberate disguises/m);
+  assert.match(refKo, /^- \*\*guard[^\n]*이 규칙들은 부주의한 실수를 막을 뿐, 일부러 꾸민 명령/m);
+  // the accepted limits of the plan-approval question, as in scripts/lib/home.mjs and every report (templates/report.md)
+  assert.match(ref, /^- \*\*Guard[^\n]*a settings change or `MIS_STATE_HOME` or `HOME` prefix in the same command, direct edits of `config\.json` or switching plan approval off outside a run \(both asked only with the guard on\), a wrapper the guard does not follow \(`npx`, `find -exec`, `watch`, `script` and the like, not asked with the guard on either\), a program started by a tool other than Bash \(the plugin's own `python_repl`\), and hosts that run no hooks \(the Codex adapter, `disableAllHooks`\), where the approval is recorded as asked, get past it; every report lists these\./m);
+  assert.match(refKo, /^- \*\*guard[^\n]*같은 명령 안의 설정 변경이나 `MIS_STATE_HOME`·`HOME` 접두사, `config\.json`을 직접 고치거나 run 밖에서 계획 승인 확인을 끄는 것\(둘 다 guard가 켜져 있을 때만 물음\), guard가 따라가지 못하는 래퍼 명령\(`npx`, `find -exec`, `watch`, `script` 등, guard가 켜져 있어도 묻지 않음\), Bash가 아닌 도구가 띄운 프로그램\(플러그인의 `python_repl`\), 훅이 돌지 않는 호스트\(Codex 어댑터, `disableAllHooks`; 승인은 물은 것으로 기록됨\)는 이 질문을 거치지 않으며, 모든 보고서에 이 목록이 나옵니다\./m);
+  // G21 exception to G19: with plan approval on, a guard error on a command naming approve still asks with the guard off
+  assert.match(ref, /with it off an error is recorded for `mis doctor session` instead of asking, except that with plan approval on a command whose text holds the word `approve` \(it may be a plan approval\) still asks/);
+  assert.match(refKo, /꺼져 있으면 묻는 대신 오류를 `mis doctor session`에 기록합니다\. 다만 계획 승인 확인이 켜져 있으면 텍스트에 `approve`라는 단어가 있는 명령은\(계획 승인일 수 있으므로\) 여전히 묻습니다/);
+  // the README: the summary, the BLOCKED row, resuming and headless use
+  assert.match(en, /By default Make It Ship asks you one thing: whether to approve the plan, before anything is built \(`mis setup plan-approval off` turns that off too\)\. Other confirmations \(push, installs, deploys, sending data out, destructive commands\) follow Claude Code's own permission settings, and `mis setup guard on` adds Make It Ship's own questions before them/);
+  assert.match(ko, /Make It Ship이 기본으로 묻는 것은 구현을 시작하기 전의 계획 승인 하나뿐입니다\(`mis setup plan-approval off`로 이것도 끕니다\)\. 그 밖의 확인\(push, 설치, 배포, 외부로 데이터 보내기, 파괴적 명령\)은 Claude Code 자체 권한 설정을 따르고, `mis setup guard on`을 켜면 그 앞에서 Make It Ship도 묻습니다/);
+  assert.match(en, /^\| `BLOCKED` \| could not verify \| the run is blocked \(`mis block`: a missing tool or credentials\)/m);
+  assert.match(ko, /^\| `BLOCKED` \| 검증할 수 없었음 \| run이 막힘\(`mis block`: 도구나 자격 증명 없음\)/m);
+  assert.match(en, /After plan approval nothing waits for you: [^\n]*a task that hits its retry limit stays `FAILED` and the run goes on with the other tasks[^\n]*only `mis block`, for something only you can provide such as credentials, stops the run\./);
+  assert.match(ko, /계획을 승인한 뒤에는 아무것도 사용자를 기다리지 않습니다\. [^\n]*재시도 한도에 닿은 작업은 `FAILED`로 남고 run은 나머지 작업으로 계속됩니다[^\n]*사용자만 줄 수 있는 것\(자격 증명 등\)이 필요할 때 `mis block`만 run을 멈춥니다\./);
+  assert.match(en, /The plan-approval question cannot be shown there, so use `mis start --unattended` \([^)\n]*\) or `mis setup plan-approval off`\./);
+  assert.match(ko, /계획 승인 질문은 그곳에서 띄울 수 없으므로 `mis start --unattended`\([^)\n]*\)를 쓰거나 `mis setup plan-approval off`로 끄세요\./);
+  // reference :20 and :82 (T4 review): the loop's --max and stall pause end or pause the loop, not the run; the Unattended: line
+  // no longer counts extensions; mis setup plan-approval sits next to mis setup guard
+  assert.match(ref, /Still ending or pausing the loop: its `--max` and its stall pause\./); assert.match(refKo, /여전히 루프를 끝내거나 멈추는 것: 루프의 `--max`와 진척이 없을 때의 일시 정지\./);
+  assert.doesNotMatch(ref, /Still stopping the run: the loop|with the runtime extensions so far/); assert.doesNotMatch(refKo, /여전히 run을 멈추는 것: 루프|지금까지의 실행 시간 연장 횟수/);
+  assert.match(ref, /`mis setup guard \[on\|off\]` and `mis setup plan-approval \[on\|off\]` show or set the guard and plan approval at once/);
+  assert.match(refKo, /`mis setup guard \[on\|off\]`와 `mis setup plan-approval \[on\|off\]`는 guard와 계획 승인 확인 상태를 보여 주거나 바로 바꿉니다/);
+  // the old rule, wherever it was: no retry limit stops the run or waits for the user, no runtime limit needs mis approve continue,
+  // and the guard off alone no longer skips the plan-approval question
+  for (const t of [en, ref]) assert.doesNotMatch(t, /retry limit (?:still )?stops the run|Still stopping the run: the retry limit|stops at a retry limit|leaves the retry limit to you|lifting the retry limit|lifts? a runtime limit|runtime-limit `mis approve continue`|continuing needs `mis approve continue`|makes the run `BLOCKED`|[Ww]ith it off the agent shows the plan and (?:goes on|runs `mis approve plan`) with no question/);
+  for (const t of [ko, refKo]) assert.doesNotMatch(t, /재시도 한도에서는 (?:여전히 )?멈춰|여전히 run을 멈추는 것: 재시도 상한|재시도 (?:한도|상한)(?:는| 해제는) 사용자에게 맡|재시도 상한 해제|실행 시간 한도는 (?:에이전트가 묻지 않고 풀|`mis approve continue`로 풀)|실행 시간 한도의 `mis approve continue`|계속하려면 `mis approve continue`가 필요|run이 `BLOCKED`가 되고|꺼져 있으면 에이전트가 계획을 보여 준 뒤 묻지 않고/);
   for (const t of [en, ref]) assert.doesNotMatch(t, /only after (?:their|your|the user's) yes|yes in (?:this|the) conversation|in the conversation when it is off|runs it only after you said so|asks you in the conversation and runs `mis approve/);
   for (const t of [ko, refKo]) assert.doesNotMatch(t, /꺼져 있으면 대화에서 승인|사용자가 승인한 뒤에만 `mis approve plan`|허락한 뒤에만 에이전트가 실행|에이전트가 대화에서 묻고/);
   // Review of T6 (MAJOR 1): "only when you asked for it" is the run skill's rule for outward actions only; destructive commands
@@ -100,9 +134,11 @@ test('README and docs/reference (en, ko): the guard is off by default and what e
   // MAJOR 2: test-names.mjs reads the spec summary first, TAP otherwise; notes: plan approval, and which approvals are counted
   assert.match(ref, /taken from the spec reporter's "failing tests" summary when the output has one \(best effort; `# TODO` tests left out\), otherwise from node:test's TAP output/);
   assert.match(refKo, /출력에 spec 리포터의 "failing tests" 요약이 있으면 거기서 읽고\(최선 노력\. `# TODO` 테스트는 뺌\), 없으면 node:test의 TAP 출력/);
-  // G17: the loop waits for you at plan approval and a runtime limit only with the guard on; a refusing gate and a retry limit in both states
-  assert.match(ref, /^- \*\*Persistent loop:\*\*[^\n]*With the guard on, the run waits for you when it is BLOCKED or awaiting plan approval\. With it off, the loop has the agent show the plan and run `mis approve plan` once the approval gates pass, and lift a runtime limit with `mis approve continue`, both with no question and recorded with no guard question; a retry limit, any other block and a plan approval whose gate refuses \([^)\n]*\) still wait for you, and the loop names the refusing gate\./m);
-  assert.match(refKo, /^- \*\*지속 루프:\*\*[^\n]*guard가 켜져 있으면 run이 BLOCKED이거나 계획 승인을 기다릴 때 사용자를 기다립니다\. 꺼져 있으면 루프가 에이전트를 계속 일하게 하여, 승인 게이트를 통과한 계획은 보여 준 뒤 `mis approve plan`을 실행하고 실행 시간 한도는 `mis approve continue`로 풀게 합니다\. 둘 다 묻지 않고 실행되며 guard 질문 없이 기록됩니다\. 재시도 한도, 그 밖의 차단, 게이트가 거부하는 계획 승인\([^)\n]*\)에서는 여전히 사용자를 기다리며, 루프가 거부한 게이트를 알려 줍니다\./m);
-  assert.match(ref, /Approvals made with it off \(`mis approve plan\|continue\|config`\) are recorded with no guard question[^\n]*`mis approve proposal` marks only its `proposal\.json`/);
-  assert.match(refKo, /꺼진 상태에서 한 승인\(`mis approve plan\|continue\|config`\)은 guard 질문 없이 기록됩니다[^\n]*`mis approve proposal`은 자기 `proposal\.json`에만 표시합니다/);
+  // G21, G27: once the gates pass the loop sends the agent on to mis approve plan in every guard state (the guard's question asks
+  // unless both settings are off); a refusing gate and every BLOCKED run wait for the user; no limit pauses the loop
+  assert.match(ref, /^- \*\*Persistent loop:\*\*[^\n]*At plan approval, once the approval gates pass, the loop has the agent show the plan and run `mis approve plan`, which you confirm in the guard's question; if you declined, the agent does not run it again but asks you what to change, and with plan approval and the guard both off it runs with no question, recorded with no guard question\. The run waits for you when it is BLOCKED \(`mis block`, or a limit block left by an earlier version\) or a plan approval gate refuses \([^)\n]*\), and the loop names the refusing gate\. No limit pauses the loop: a task at its retry limit fails and the run goes on, and the runtime limit extends itself\./m);
+  assert.match(refKo, /^- \*\*지속 루프:\*\*[^\n]*계획 승인 단계에서 승인 게이트를 통과하면 루프가 에이전트에게 계획을 보여 준 뒤 `mis approve plan`을 실행하게 하고, 사용자는 guard의 질문에서 이를 확인합니다\. 사용자가 거절했으면 에이전트는 다시 실행하지 않고 무엇을 바꿀지 묻고, 계획 승인 확인과 guard가 모두 꺼져 있으면 묻지 않고 실행되며 guard 질문 없이 기록됩니다\. run이 BLOCKED이거나\(`mis block`, 또는 이전 버전이 남긴 한도 차단\) 계획 승인 게이트가 거부하면\([^)\n]*\) 사용자를 기다리며, 루프가 거부한 게이트를 알려 줍니다\. 한도 때문에 루프가 멈추지는 않습니다\. 재시도 한도에 닿은 작업은 실패로 남고 run은 계속되며, 실행 시간 한도는 스스로 연장됩니다\./m);
+  // G21: mis approve plan is recorded guardOff only with both settings off; continue and config keep the guard-only mark
+  assert.match(ref, /Approvals made with it off \(`mis approve continue\|config`, and `mis approve plan` when plan approval is off too\) are recorded with no guard question[^\n]*`mis approve proposal` marks only its `proposal\.json`/);
+  assert.match(refKo, /꺼진 상태에서 한 승인\(`mis approve continue\|config`, 그리고 계획 승인 확인도 꺼져 있을 때의 `mis approve plan`\)은 guard 질문 없이 기록됩니다[^\n]*`mis approve proposal`은 자기 `proposal\.json`에만 표시합니다/);
 });

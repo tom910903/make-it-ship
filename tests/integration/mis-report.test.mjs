@@ -51,10 +51,17 @@ test('quick run end-to-end: no review → PARTIAL; with review → VERIFIED; rep
   assert.match(md, /VERIFIED/);
   assert.match(md, /토큰 예산/);
   const guardNote = md.match(/^- \*\*가드 상태\*\*:[^\n]*$/m)?.[0] ?? '';
-  assert.match(guardNote, /mis approve[^\n]*MIS_STATE_HOME[^\n]*`mis setup guard on && mis approve plan`[^\n]*달라질 수 있다\.$/, 'G13 accepted limit (Q11): an environment prefix, or the same command changing the setting first');
-  assert.equal(guardNote.split('다.').length, 2, 'one sentence');
+  assert.match(guardNote, /mis approve[^\n]*MIS_STATE_HOME[^\n]*`mis setup guard on && mis approve plan`[^\n]*달라질 수 있다\. /, 'G13 accepted limit (Q11): an environment prefix, or the same command changing the setting first');
+  // G21: the accepted limits of the plan-approval question, the list in scripts/lib/home.mjs (planApprovalOn)
+  for (const re of [/훅의 시간 제한/, /저장소 밖에서 시작한 세션의 `cd <저장소> && mis approve plan`/, /한 명령으로 쓴 `mis start … && mis approve plan`/,
+    /승인과 같은 명령 안의 설정 변경이나 `MIS_STATE_HOME`·`HOME` 접두사/, /`~\/\.make-it-ship\/config\.json`을 직접 고치는 것과 run 밖에서 계획 승인 확인을 끄는 것\(둘 다 가드가 켜져 있을 때만 묻는다\)/,
+    /계획 승인을 미리 승인하는 `mis start --unattended`/,
+    // the final reviews of run 20261120-0732-208a: wrappers the guard does not follow, tools other than Bash, hosts with no hooks
+    /가드가 따라가지 못하는 래퍼 명령\(`npx`, `find -exec`, `watch`, `script` 등, 가드가 켜져 있어도 묻지 않는다\)/, /Bash가 아닌 도구가 띄운 프로그램\(플러그인의 `python_repl` 등\)/,
+    /훅이 돌지 않는 호스트\(Codex 어댑터, `disableAllHooks`; 이때 `mis approve plan`은 물은 것으로 기록된다\)\./]) assert.match(guardNote, re);
   const s8 = md.split('## 8. ')[1].split('## 9. ')[0];
   assert.match(s8, /^- 원격 push·PR·배포는 사용자 승인 후에만 수행한다\.$/m, 'the guard is on in the test home: the line as before');
+  assert.doesNotMatch(s8, /실행 시간 상한을 넘겨/, 'no runtime extension: no line');
   assert.doesNotMatch(s8, /가드가 꺼진/, 'no approval recorded with the guard off: no count line');
   assert.match(md, /가정: Q1 \(MED\) Overflow behavior\? → use JS number semantics/, 'resolved assumptions are listed for the user');
   // report path is excluded from the tree hash, so reporting does not make evidence stale
@@ -77,8 +84,11 @@ test('human status, block and cancel', () => {
   const out = ok(mis(dir, ['status']));
   assert.match(out, /EXECUTING · mode quick/);
   assert.match(out, /\[IN_PROGRESS\] T1 mul/);
-  assert.match(out, /^Guard: on$/m, 'G13: the guard is on in the test home');
-  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })), /^Guard: off \(approvals are recorded with no guard question; mis setup guard on turns it on\)$/m, 'an empty home: off');
+  assert.match(out, /^Guard: on; plan approval: on$/m, 'G13: the guard is on in the test home (G21: plan approval is on by default)');
+  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })), /^Guard: off \(mis setup guard on turns it on\); plan approval: on \(mis approve plan asks even with the guard off\)$/m, 'an empty home: guard off, plan approval on');
+  const both = mkdtempSync(join(tmpdir(), 'mis-home-'));
+  writeFileSync(join(both, 'config.json'), '{"planApproval":"off"}');
+  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: both } })), /^Guard: off \(approvals are recorded with no guard question; mis setup guard on turns it on\); plan approval: off \(mis setup plan-approval on turns it on\)$/m, 'both off: status reads the setting');
   const b = ok(mis(dir, ['block', 'needs', 'hardware']));
   assert.equal(b.state, 'BLOCKED');
   assert.equal(ok(mis(dir, ['verdict'])).verdict, 'BLOCKED');
@@ -104,6 +114,20 @@ test('report section 8: the push/PR/deploy line follows the guard state at repor
   assert.match(b, /^- 가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 1건 있다\.$/m, 'counted from the records, whatever the state now');
   assert.match(b, /^- 원격 push·PR·배포는 사용자 승인 후에만 수행한다\.$/m);
   assert.doesNotMatch(b, /아무것도 묻지 않는다/);
+});
+
+// G21: section 8 states the plan-approval setting at report time (report() reads planApprovalOn()): with it or the guard on,
+// mis approve plan asks; with both off it runs with no question and is recorded with no guard question.
+test('report section 8: the plan-approval line says mis approve plan asks with plan approval or the guard on, and runs with no question with both off', () => {
+  const dir = quickRun();
+  const home = (config) => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); if (config) writeFileSync(join(h, 'config.json'), config); return { env: { MIS_STATE_HOME: h } }; };
+  const line = (opts) => readFileSync(join(dir, ok(mis(dir, ['report'], opts)).path), 'utf8').split('## 8. ')[1].split('## 9. ')[0].split('\n').filter((l) => l.includes('mis approve plan'));
+  ok(mis(dir, ['task', 'T1', 'done']));
+  const ASKS = '- 계획 승인 확인이 켜져 있어 `mis approve plan`은 확인 창으로 묻는다.';
+  assert.deepEqual(line(home()), [ASKS], 'an empty home: the guard off, plan approval on (the default)');
+  assert.deepEqual(line({}), [ASKS], 'the test home: the guard on, plan approval on');
+  assert.deepEqual(line(home('{"guard":"on","planApproval":"off"}')), ['- 계획 승인 확인이 꺼져 있지만 가드가 켜져 있어 `mis approve plan`은 확인 창으로 묻는다.']);
+  assert.deepEqual(line(home('{"planApproval":"off"}')), ['- 계획 승인 확인과 가드가 모두 꺼져 있어 `mis approve plan`은 묻지 않고 실행되며 확인 창 없이 기록된다(`mis setup plan-approval on`으로 켜면 묻는다).']);
 });
 
 test('plan and review can be piped on stdin (no temp files in the repo)', () => {
@@ -203,7 +227,8 @@ test('a passing code review must say what it checked: header-only, no changed fi
 
 // G10: the report says a run was unattended, what mis recorded without asking, and the decisions taken in place of the
 // approval gate's questions (mis decision add, "source": "approval-gate", recorded at or after the run started).
-test('report of an unattended run: section 8 says so, counts the automatic approvals and extensions, and lists this run\'s approval-gate decisions', () => {
+// G27: every run extends its runtime limit itself; section 8 lists those extensions for attended runs too.
+test('report of an unattended run: section 8 says so, counts the automatic plan approval, lists the extensions and this run\'s approval-gate decisions; an attended run lists its extensions too', () => {
   const dir = makeRepo({ '.make-it-ship.json': CFG, 'lib.mjs': 'export const add = (a, b) => a + b;\n',
     'test.mjs': "import {test} from 'node:test'; import assert from 'node:assert'; import {add} from './lib.mjs'; test('add', () => assert.equal(add(1,2),3));\n" });
   const decide = (d) => ok(mis(dir, ['decision', 'add', JSON.stringify(d)]));
@@ -222,14 +247,24 @@ test('report of an unattended run: section 8 says so, counts the automatic appro
   ok(mis(dir, ['task', 'T1', 'done']));
   const md = readFileSync(join(dir, ok(mis(dir, ['report'])).path), 'utf8');
   const s8 = md.split('## 8. ')[1].split('## 9. ')[0];
-  assert.match(s8, /무인 실행[^\n]*계획 승인 1건[^\n]*실행 시간 연장 1건/);
+  const deadline = JSON.parse(readFileSync(f, 'utf8')).deadlineAt;
+  assert.match(s8, /^- 무인 실행 \(mis start --unattended\): mis가 묻지 않고 계획 승인 1건을 기록했다\.$/m);
+  assert.ok(s8.includes(`\n- 실행 시간 상한을 넘겨 mis가 묻지 않고 기한을 1번 연장했다(새 기한: ${deadline}).\n`), s8);
   assert.match(s8, /Name it mul — taste: the short name the request uses/);
   assert.doesNotMatch(md, /Earlier gate choice/, 'recorded before the run started');
   assert.doesNotMatch(md, /Autoplan choice/, 'another source');
-  assert.match(md, /실행 시간·재시도 상한만 강제한다[^\n]*무인 실행[^\n]*재시도 상한만 남는다/);
-  const attended = quickRun();
+  // G27: the limits as they are now, in the report's honesty notes and in mis doctor's token-budget check
+  assert.match(md, /^- \*\*미지원\*\*: 토큰 예산[^\n]*재시도 상한을 강제한다: 상한에 닿은 작업은 실패\(FAILED\)로 남고 run은 나머지 작업으로 계속되며, 보고 전에 `mis approve continue <id>`로 한 번 더 시도할 수 있다\. 실행 시간 상한은 넘기면 run이 스스로 연장하고 8절에 그 횟수를 적는다\.$/m);
+  const budget = ok(mis(dir, ['doctor'])).checks.find((c) => c.name === 'token-budget').detail;
+  assert.match(budget, /not supported[^\n]*A retry limit is enforced instead: a task at it fails and the run goes on \(mis approve continue <id> grants one more attempt before the report\); a run past its runtime limit extends it itself/);
+  assert.doesNotMatch(budget, /retry limit and|remain/);
+  const attended = quickRun(), root2 = stateRoot(attended), f2 = join(root2, 'runs', readFileSync(join(root2, 'current'), 'utf8').trim(), 'state.json');
+  writeFileSync(f2, JSON.stringify({ ...JSON.parse(readFileSync(f2, 'utf8')), deadlineAt: new Date(Date.now() - 1000).toISOString() }));
+  assert.equal(ok(mis(attended, ['check', 'unit'])).status, 'PASS', 'an attended run past the deadline: extended, not blocked');
   ok(mis(attended, ['task', 'T1', 'done']));
-  assert.doesNotMatch(readFileSync(join(attended, ok(mis(attended, ['report'])).path), 'utf8').split('## 8. ')[1].split('## 9. ')[0], /무인 실행/, 'an attended report has no such line');
+  const a8 = readFileSync(join(attended, ok(mis(attended, ['report'])).path), 'utf8').split('## 8. ')[1].split('## 9. ')[0];
+  assert.doesNotMatch(a8, /무인 실행/, 'an attended report has no such line');
+  assert.ok(a8.includes(`\n- 실행 시간 상한을 넘겨 mis가 묻지 않고 기한을 1번 연장했다(새 기한: ${JSON.parse(readFileSync(f2, 'utf8')).deadlineAt}).\n`), a8);
 });
 
 // G10 fix M1: one unreadable line (a merge conflict, a `null`) must not stop the report or drop decisions silently.

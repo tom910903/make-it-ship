@@ -6,7 +6,7 @@
 
 ![version 1.1.0](https://img.shields.io/badge/version-1.1.0-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
 
-Make It Ship은 git 저장소의 아이디어, 요구사항 `.md`, 이슈를 받아 계획 → 구현 → **실제** 검증 → 리뷰까지 진행하는 Claude Code 플러그인입니다. 결과는 항상 `VERIFIED`, `PARTIAL`, `BLOCKED`, `FAILED` 네 가지 판정 중 하나입니다. 판정은 모델이 정하지 않습니다. `mis check`가 프로젝트의 테스트·빌드 명령을 직접 실행해 그 코드 상태의 종료 코드를 기록하고, `mis verdict`가 그 증거에 고정된 규칙을 적용합니다. PreToolUse 훅(guard)을 `mis setup guard on`으로 켜 두면 위험한 작업 전에 먼저 묻습니다. 기본값은 꺼짐이며, 꺼져 있으면 아무것도 먼저 묻지 않고 막는 규칙만 그대로 적용됩니다.
+Make It Ship은 git 저장소의 아이디어, 요구사항 `.md`, 이슈를 받아 계획 → 구현 → **실제** 검증 → 리뷰까지 진행하는 Claude Code 플러그인입니다. 결과는 항상 `VERIFIED`, `PARTIAL`, `BLOCKED`, `FAILED` 네 가지 판정 중 하나입니다. 판정은 모델이 정하지 않습니다. `mis check`가 프로젝트의 테스트·빌드 명령을 직접 실행해 그 코드 상태의 종료 코드를 기록하고, `mis verdict`가 그 증거에 고정된 규칙을 적용합니다. Make It Ship이 기본으로 묻는 것은 구현을 시작하기 전의 계획 승인 하나뿐입니다(`mis setup plan-approval off`로 이것도 끕니다). 그 밖의 확인(push, 설치, 배포, 외부로 데이터 보내기, 파괴적 명령)은 Claude Code 자체 권한 설정을 따르고, `mis setup guard on`을 켜면 그 앞에서 Make It Ship도 묻습니다. PreToolUse 훅(guard)은 어느 쪽이든 몇 가지 부주의한 실수를 막습니다. 승인한 뒤에는 아무것도 사용자를 기다리지 않으며, 사용자만 줄 수 있는 것이 필요할 때 `mis block`만 run을 멈춥니다.
 
 ```
 계획 ──▶ 승인 ──▶ 구현 ──▶ 검증 ──▶ 리뷰 ──▶ 판정 + 보고서
@@ -78,14 +78,14 @@ claude plugin install make-it-ship@make-it-ship
 
 | 판정 | 뜻 | 흔한 이유 | 할 일 |
 |---|---|---|---|
-| `BLOCKED` | 검증할 수 없었음 | run이 막힘(한도, 도구나 자격 증명 없음), 또는 필수 check가 실행되지 못했고 실패한 check는 없음 | 이유를 해결하고 `/make-it-ship:resume` |
+| `BLOCKED` | 검증할 수 없었음 | run이 막힘(`mis block`: 도구나 자격 증명 없음), 또는 필수 check가 실행되지 못했고 실패한 check는 없음 | 이유를 해결하고 `/make-it-ship:resume` |
 | `FAILED` | 검증했고 실패함 | 필수 check 실패, 리뷰에 blocking 이슈 | 보고서의 실패 로그 확인 |
 | `PARTIAL` | 실패는 없지만 증거가 모자람 | 오래되었거나 없는 check, 빠진 리뷰, 끝나지 않은 작업이나 병합하지 않은 task worktree, 답하지 않은 HIGH 질문, `mis note dep` 없는 의존성 변경, 승인 없는 설정 변경, 필수 check가 정의되지 않음 | 보고서의 이유를 하나씩 해결 |
 | `VERIFIED` | 필수 check 통과, 필요한 리뷰 있음, 모든 작업 완료 | — | 보고서의 실행 방법대로 확인 |
 
 Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모든 `qa-*` check가 필수입니다. 다만 `qa-a11y`와 `qa-layout`(접근성과 레이아웃)은 계획이 화면을 만들거나 바꿀 때(`ui: true`. `mis qa detect`가 웹 표면을 찾으면 정의하기 전에도) 또는 `required.standard`(Full은 `required.full`도)에 이름이 있을 때만 필수입니다. 리뷰는 Quick이 quality, Standard·Full이 spec과 quality이며, 위험 플래그(인증, 결제, 개인정보, 마이그레이션, 보안)가 있으면 security가 추가됩니다. 기록한 뒤 코드나 설정이 바뀐 증거는 `STALE`이 됩니다. run 상태는 `.git/make-it-ship/`에 있어서 커밋되지 않습니다.
 
-**guard.** 기본값은 꺼짐입니다. `mis setup guard on`(또는 `mis config set guard on`)으로 켜고, 지금 상태는 `mis setup guard`로 봅니다. **켜져 있으면:** run 중에는 계획 승인, `git push`, PR 생성, 패키지 설치, 설정 변경, 외부 MCP 쓰기 전에 묻고, 파괴적 명령(`git reset --hard`, `git clean -f`, `git checkout .`, force push, 저장소 밖 재귀 삭제, DB `DROP`/`TRUNCATE`, `kubectl delete`, `docker system prune`), 다른 모델 서비스 호출, 권한 프롬프트 없는 `mis launch`는 run이 없어도 **언제나** 묻습니다. **꺼져 있으면:** 아무것도 먼저 묻지 않습니다. push, 설치, 다른 서비스로 저장소 내용 보내기, 파괴적 명령, 권한 프롬프트 없는 `mis launch`도 묻지 않습니다. 바깥으로 나가는 일(push, 설치, 다른 서비스로 저장소 내용 보내기, 업로드, 터널, 배포)은 사용자가 대화에서 요청했을 때만 에이전트가 하고, 승인은 guard 질문 없이 기록되어 `mis status`(`Guard:` 줄)와 보고서(8절)에 그렇게 표시됩니다. **어느 쪽이든** `main`/`master`로 force push하는 것, run 상태를 직접 고치는 것, Write, Edit, MultiEdit, NotebookEdit나 플러그인 자체의 재작성 도구(`ast_grep_replace`, `lsp_rename`, `lsp_code_action_resolve`)로 `mis freeze` 밖을 고치는 것은 막습니다(셸 명령과 다른 MCP 도구는 동결 검사를 받지 않음). 팀 작업자는 모든 질문을 그대로 받으며, print 모드에서는 질문을 띄울 수 없어 그 자리에서 막힙니다. 켜져 있을 때 끄는 것은 묻고, 켜는 것은 묻지 않습니다. `~/.make-it-ship/config.json`을 읽을 수 없으면 켜진 것으로 봅니다(`mis doctor`가 경고). guard는 부주의한 실수를 막는 장치이며, 모델이 일부러 명령을 숨기는 경우까지 막지는 못합니다.
+**guard.** 기본값은 꺼짐입니다. `mis setup guard on`(또는 `mis config set guard on`)으로 켜고, 지금 상태는 `mis setup guard`로 봅니다. **켜져 있으면:** run 중에는 계획 승인, `git push`, PR 생성, 패키지 설치, 설정 변경, 외부 MCP 쓰기 전에 묻고, 파괴적 명령(`git reset --hard`, `git clean -f`, `git checkout .`, force push, 저장소 밖 재귀 삭제, DB `DROP`/`TRUNCATE`, `kubectl delete`, `docker system prune`), 다른 모델 서비스 호출, 권한 프롬프트 없는 `mis launch`는 run이 없어도 **언제나** 묻습니다. **꺼져 있으면:** Make It Ship은 계획 승인(아래)만 묻고, 그 밖의 확인은 모두 Claude Code 자체 권한 설정에 맡깁니다. push, 설치, 다른 서비스로 저장소 내용 보내기, 파괴적 명령, 권한 프롬프트 없는 `mis launch`도 묻지 않습니다. 바깥으로 나가는 일(push, 설치, 다른 서비스로 저장소 내용 보내기, 업로드, 터널, 배포)은 사용자가 대화에서 요청했을 때만 에이전트가 하고, 승인은 guard 질문 없이 기록되어(`mis approve plan`은 계획 승인 확인도 꺼져 있을 때만) `mis status`(`Guard:` 줄)와 보고서(8절)에 그렇게 표시됩니다. **계획 승인 확인**은 따로 있는 설정이며 기본값은 켜짐입니다. run 중에 `mis approve plan`은 guard가 꺼져 있어도 사용자에게 묻습니다. `mis setup plan-approval off`(또는 `mis config set planApproval off`)로 끄면 guard도 꺼져 있을 때 에이전트가 묻지 않고 `mis approve plan`을 실행하며, 지금 상태는 `mis setup plan-approval`로 봅니다. 이 설정을 끄는 것은 묻고(guard가 꺼져 있으면 run 중에만), `"off"`가 아닌 값은 켜진 것으로 봅니다. **어느 쪽이든** `main`/`master`로 force push하는 것, run 상태를 직접 고치는 것, Write, Edit, MultiEdit, NotebookEdit나 플러그인 자체의 재작성 도구(`ast_grep_replace`, `lsp_rename`, `lsp_code_action_resolve`)로 `mis freeze` 밖을 고치는 것은 막습니다(셸 명령과 다른 MCP 도구는 동결 검사를 받지 않음). 팀 작업자는 모든 질문을 그대로 받으며, print 모드에서는 질문을 띄울 수 없어 그 자리에서 막힙니다. 켜져 있을 때 끄는 것은 묻고, 켜는 것은 묻지 않습니다. `~/.make-it-ship/config.json`을 읽을 수 없으면 켜진 것으로 봅니다(`mis doctor`가 경고). 막는 규칙과 질문은 부주의한 실수를 막을 뿐, 일부러 꾸민 명령(guard를 빠져나가도록 만든 명령)까지 막지는 못합니다. 그런 보호는 Claude Code의 권한 설정과 샌드박스가 맡습니다.
 
 **MCP 도구.** 번들 MCP 서버가 기억(`notepad_*`, `project_memory_*`, `state_*`), 지식(`wiki_*`, `session_search`, `memory_search`, `trace_timeline`), 코드 분석(`lsp_*`, `ast_grep_*`, `python_repl`, 이미 설치된 도구 사용), 스킬 불러오기를 제공합니다. 이름은 `mcp__plugin_make-it-ship_mis__<name>`입니다.
 
@@ -107,7 +107,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 ```
 /make-it-ship:run docs/feature-request.md 구현해줘
 ```
-코드로 답할 수 없는 질문만 하나씩 묻고, 계획을 세운 뒤 critic 에이전트가 검토합니다. guard가 켜져 있으면 목표, 작업, 완료 기준, 필수 check를 보고 guard의 질문에서 **사용자가 승인**해야 구현을 시작합니다. 거절하면 그 자리에서 멈춥니다. 꺼져 있으면 에이전트가 계획을 보여 준 뒤 묻지 않고 진행하며, 이 승인은 guard 질문 없이 기록되어 `mis status`와 보고서에 나옵니다. 대화에서 말하면 언제든 run을 멈추거나 바꿀 수 있습니다. 작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡고 spec 리뷰와 quality 리뷰를 거칩니다. Standard와 Full에서 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡고, Quick에서는 세션이 직접 만듭니다. 배포까지 원하면 "PR까지 준비해줘"를 덧붙이세요. guard가 켜져 있으면 그래도 push와 PR 생성은 다시 묻고, 꺼져 있으면 이 요청이 곧 허락입니다. 계획만 먼저 받으려면 `/make-it-ship:plan`을 씁니다.
+코드로 답할 수 없는 질문만 하나씩 묻고, 계획을 세운 뒤 critic 에이전트가 검토합니다. 에이전트가 계획을 보여 주면 목표, 작업, 완료 기준, 필수 check를 보고 guard의 질문에서 **사용자가 승인**해야 구현을 시작합니다. 계획 승인 확인(기본값은 켜짐)은 guard가 꺼져 있어도 이 질문을 띄웁니다. 거절하면 그 자리에서 멈춥니다. 계획 승인 확인과 guard가 모두 꺼져 있으면 에이전트가 묻지 않고 진행하며, 이 승인은 guard 질문 없이 기록되어 `mis status`와 보고서에 나옵니다. 어느 쪽이든 대화에서 말하면 언제든 run을 멈추거나 바꿀 수 있습니다. 작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡고 spec 리뷰와 quality 리뷰를 거칩니다. Standard와 Full에서 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡고, Quick에서는 세션이 직접 만듭니다. 배포까지 원하면 "PR까지 준비해줘"를 덧붙이세요. guard가 켜져 있으면 그래도 push와 PR 생성은 다시 묻고, 꺼져 있으면 이 요청이 곧 허락입니다. 계획만 먼저 받으려면 `/make-it-ship:plan`을 씁니다.
 
 **3. 아이디어만 있을 때**
 ```
@@ -125,7 +125,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 ```
 /make-it-ship:resume
 ```
-어디서 멈췄는지, 그 뒤 바뀐 것, 다시 돌려야 하는(`STALE`) check, 사용자의 결정이 필요한 것을 요약합니다. guard가 켜져 있으면 실행 시간이나 재시도 한도는 사용자만 풀 수 있습니다(`mis approve continue`가 사용자에게 물음). 꺼져 있으면 실행 시간 한도는 에이전트가 묻지 않고 풀며(그렇게 기록됨), 재시도 한도에서는 멈춰 사용자의 결정을 기다립니다. 무인 실행은 실행 시간 한도를 스스로 연장합니다. `/make-it-ship:status`는 단계, 작업, check, 리뷰, 현재 판정을 보여 줍니다.
+어디서 멈췄는지, 그 뒤 바뀐 것, 다시 돌려야 하는(`STALE`) check, 사용자의 결정이 필요한 것을 요약합니다. 계획을 승인한 뒤에는 아무것도 사용자를 기다리지 않습니다. 구현 중에 찾은 모호한 점은 안전한 기본값으로 정하고 기록하며, 재시도 한도에 닿은 작업은 `FAILED`로 남고 run은 나머지 작업으로 계속됩니다(보고서에 나오고, 원하면 보고 전에 `mis approve continue <id>`로 한 번 더 시도하게 할 수 있음). 실행 시간 한도를 넘긴 run은 스스로 연장하고, 사용자만 줄 수 있는 것(자격 증명 등)이 필요할 때 `mis block`만 run을 멈춥니다. `/make-it-ship:status`는 단계, 작업, check, 리뷰, 현재 판정을 보여 줍니다.
 
 **6. 브라우저 QA (로컬 전용)**
 ```
@@ -216,7 +216,7 @@ mis slides talk.md --pdf        # Marp 형식 마크다운: 슬라이드 사이 
 }
 ```
 
-명령은 셸 없이 실행합니다. 명령이 없거나 시간이 초과되면 통과가 아니라 `BLOCKED`입니다. `limits`를 넘으면 run이 `BLOCKED`가 되고, 계속하려면 `mis approve continue`가 필요합니다. guard가 켜져 있으면 이 명령이 사용자에게 묻고, 꺼져 있으면 실행 시간 한도에서는 에이전트가 묻지 않고 실행하며(guard 질문 없이 기록) 재시도 한도는 사용자에게 맡깁니다. `mis start --unattended`로 시작한 run(guard가 켜져 있으면 한 번 묻고, 꺼져 있으면 묻지 않음)은 시간 상한이 없어서 `maxRuntimeMinutes`를 넘으면 스스로 연장하고, 재시도 상한과 지속 루프의 `--max`는 그대로 남습니다. 사용자 단위 설정은 `mis config get|set`(`~/.make-it-ship/config.json`)으로 다룹니다.
+명령은 셸 없이 실행합니다. 명령이 없거나 시간이 초과되면 통과가 아니라 `BLOCKED`입니다. `limits`는 run을 멈추지 않습니다. `maxAttemptsPerTask`번의 시도에 모두 실패한 작업은 `FAILED`로 남고 run은 나머지 작업으로 계속되며(판정이 그 작업을 이유로 들므로 잘해야 `PARTIAL`. 보고 전에 `mis approve continue <id>`로 한 번 더 시도하게 할 수 있음), `maxRuntimeMinutes`를 넘기면 run이 기한을 스스로 연장하고 `mis status`(`Runtime extensions:`)와 보고서가 그 횟수를 보여 줍니다. 지속 루프의 `--max`는 여전히 루프를 끝냅니다. 사용자 단위 설정은 `mis config get|set`(`~/.make-it-ship/config.json`)으로 다룹니다.
 
 ### 프로젝트 구조와 문서
 
@@ -247,7 +247,7 @@ docs/             사람용, 언어마다 한 파일: guide/x.md + guide/x.ko.md
 
 **테스트가 다 통과했는데 왜 `PARTIAL`인가요?** 다른 증거가 빠졌기 때문입니다. 리뷰가 없거나, 작업이 완료로 표시되지 않았거나, check가 `STALE`이 된 경우입니다. 보고서에 이유가 하나씩 나옵니다.
 
-**headless(`claude -p`)로 돌릴 수 있나요?** 됩니다. guard가 켜져 있으면 그곳에서는 확인 창을 띄울 수 없어서 승인이 필요한 단계에서 멈추므로, 대화형 세션에서 `/make-it-ship:resume`으로 이어 가세요. 꺼져 있으면 아무것도 묻지 않습니다. 계획 승인과 실행 시간 한도 연장은 guard 질문 없이 기록되고, 재시도 한도에서는 여전히 멈추며, push, 설치, 외부 전송은 프롬프트가 요청했을 때만 합니다.
+**headless(`claude -p`)로 돌릴 수 있나요?** 됩니다. 계획 승인 질문은 그곳에서 띄울 수 없으므로 `mis start --unattended`(계획의 게이트를 통과하면 run이 계획 승인을 스스로 기록)를 쓰거나 `mis setup plan-approval off`로 끄세요. guard가 켜져 있으면 `--unattended`의 질문 하나를 포함해 어떤 확인 창도 그곳에서 띄울 수 없어서 승인이 필요한 단계에서 멈추므로, 대화형 세션에서 `/make-it-ship:resume`으로 이어 가세요. 승인한 뒤에는 아무것도 기다리지 않습니다. 재시도 한도에 닿은 작업은 실패로 남고 run은 계속되며, 실행 시간 한도는 스스로 연장되고, push, 설치, 외부 전송은 프롬프트가 요청했을 때만 합니다.
 
 ## 문제 해결
 
@@ -268,5 +268,5 @@ docs/             사람용, 언어마다 한 파일: guide/x.md + guide/x.ko.md
   node scripts/mis.mjs capabilities --write        # 명령, 스킬, 에이전트, MCP 도구, 훅을 추가한 뒤
   ```
   릴리스할 때는 `.claude-plugin/plugin.json`과 `package.json`의 `version`을 올리고, `CHANGELOG.md`에 항목을 추가하고, 바뀐 부분에 해당하는 [수동 확인](docs/manual-checks.md)을 한 뒤, 릴리스 커밋에 `v<버전>` 태그를 찍으세요. 실패하는 테스트를 먼저 쓰고, 통과시키려고 테스트를 약화·건너뛰기·삭제하지 말고, 실제로 실행한 검증만 기록하세요. 런타임 코드는 npm 의존성이 없습니다. 마켓플레이스 설치는 `npm install`을 실행하지 않기 때문입니다.
-- **한계:** guard는 부주의한 실수를 막을 뿐, 의도적인 난독화까지 막지는 못합니다. 플러그인은 토큰 사용량을 읽을 수 없어서 토큰 예산은 지원하지 않고, 대신 실행 시간과 재시도 횟수를 제한합니다. 자리를 비운 동안 확인 없이 돌릴 run이면 무인 실행(`mis start --unattended`)을 요청하세요. 그러면 계획 승인과 실행 시간 한도 연장을 묻지 않고 기록합니다. guard가 켜져 있으면 무엇을 미리 승인하는지 한 번 묻고, push, 설치, 재시도 상한 해제와 그 밖의 모든 guard 질문은 여전히 물으며, headless 실행은 승인 단계에서 멈추고 이 질문에도 그곳에서는 답할 수 없습니다. 꺼져 있으면 아무것도 묻지 않고, 에이전트는 사용자가 대화에서 요청했을 때만 push, 설치, 재시도 상한 해제를 합니다.
+- **한계:** guard의 막는 규칙과 질문은 부주의한 실수를 막을 뿐, 일부러 꾸민 명령(guard를 빠져나가도록 만든 명령)까지 막지는 못합니다. 그런 보호는 Claude Code의 권한 설정과 샌드박스에 맡기세요. 플러그인은 토큰 사용량을 읽을 수 없어서 토큰 예산은 지원하지 않고, 대신 재시도 횟수를 제한합니다(상한에 닿은 작업은 실패로 남고 run은 계속됨). 실행 시간 한도를 넘긴 run은 스스로 연장합니다. 자리를 비운 동안 확인 없이 돌릴 run이면 무인 실행(`mis start --unattended`)을 요청하세요. 그러면 계획의 게이트를 통과했을 때 계획 승인을 묻지 않고 기록합니다. guard가 켜져 있으면 무엇을 미리 승인하는지 한 번 묻고, push, 설치와 그 밖의 모든 guard 질문은 여전히 물으며, headless 실행은 승인 단계에서 멈추고 이 질문에도 그곳에서는 답할 수 없습니다. 꺼져 있으면 아무것도 묻지 않고, 에이전트는 사용자가 대화에서 요청했을 때만 push와 설치를 합니다.
 - **라이선스:** 이 비공개 저장소에는 아직 라이선스 파일이 없습니다. 함께 들어 있는 외부 작업은 `THIRD_PARTY_NOTICES.md`에 있습니다.

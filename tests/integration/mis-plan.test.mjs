@@ -114,43 +114,48 @@ test('approve plan: gated by HIGH ambiguity and plan critic bound to current pla
 });
 
 // G13: with the guard off no guard question was shown, so mis approve marks the record and its event guardOff (apart from G10's auto).
-test('mis approve plan, config and continue: with the guard off the record and its event carry guardOff: true and no auto; with it on neither has the key', () => {
-  for (const off of [true, false]) {
-    const dir = setup(), opts = off ? { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } } : {}; // an empty home: the guard is off
+// G21: mis approve plan asks whenever the guard or plan approval (on by default) is on, so it is marked only with both off; mis approve
+// config and continue keep the guard's mark.
+test('mis approve plan, config and continue: guardOff: true and no auto where no question was shown (plan: guard and plan approval off; config, continue: guard off); else no key', () => {
+  const home = (config) => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); if (config) writeFileSync(join(h, 'config.json'), config); return { env: { MIS_STATE_HOME: h } }; };
+  for (const [why, opts, planOff, restOff] of [['the guard on (the test home)', {}, false, false], ['an empty home: the guard off, plan approval on', home(), false, true],
+    ['plan approval off too', home('{"planApproval":"off"}'), true, true], ['the guard on, plan approval off', home('{"guard":"on","planApproval":"off"}'), false, false]]) {
+    const dir = setup();
+    write(dir, { '.make-it-ship.json': { ...CFG, limits: { maxAttemptsPerTask: 1 } } }); // before mis start: the run's config
     ok(mis(dir, ['start', '--input', 'x']));
     ok(mis(dir, ['plan', 'set', 'plan.json']));
     ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
     ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
     assert.equal(ok(mis(dir, ['approve', 'plan'], opts)).state, 'EXECUTING');
     ok(mis(dir, ['approve', 'config'], opts));
-    const f = join(stateRoot(dir), 'runs', state(dir).runId, 'state.json');
-    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt: new Date(Date.now() - 1000).toISOString() }));
-    assert.equal(ok(mis(dir, ['task', 'T1', 'start'])).state, 'BLOCKED', 'past the deadline: a limit block for approve continue');
-    assert.equal(ok(mis(dir, ['approve', 'continue'], opts)).state, 'EXECUTING');
+    ok(mis(dir, ['task', 'T1', 'start']));
+    ok(mis(dir, ['task', 'T1', 'fail']));
+    assert.equal(ok(mis(dir, ['task', 'T1', 'retry'])).status, 'FAILED', 'G27: at its retry limit the task stays FAILED; mis approve continue T1 grants an attempt');
+    assert.equal(ok(mis(dir, ['approve', 'continue', 'T1'], opts)).state, 'EXECUTING');
     const recs = state(dir).approvals, evs = readEvents(loadRun(dir)).filter((e) => e.type === 'approve');
     assert.deepEqual([recs.map((a) => a.action), evs.map((e) => e.action)], [['plan', 'config', 'continue'], ['plan', 'config', 'continue']]);
-    for (const x of [...recs, ...evs]) assert.deepEqual([x.guardOff, 'guardOff' in x, 'auto' in x], off ? [true, true, false] : [undefined, false, false], JSON.stringify(x));
+    for (const x of [...recs, ...evs]) {
+      const off = x.action === 'plan' ? planOff : restOff;
+      assert.deepEqual([x.guardOff, 'guardOff' in x, 'auto' in x], off ? [true, true, false] : [undefined, false, false], `${why}: ${JSON.stringify(x)}`);
+    }
   }
 });
 
-// G13: with the guard off the run lifts a runtime limit with mis approve continue and no question, so the reason mis status and
-// the stop hook show says so; with it on the reason is unchanged.
-test('runtime limit with the guard off: the block reason names mis approve continue without "ask the user"; with it on it is unchanged', () => {
+// G27: past the deadline every run extends it itself, whatever the guard state (G13's guard-off block reason is gone).
+test('runtime limit with the guard off or on: mis check past the deadline extends it (an automatic continue, never guardOff) and runs, with no block', () => {
   for (const off of [true, false]) {
     const dir = setup(), opts = off ? { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } } : {}; // an empty home: the guard is off
     ok(mis(dir, ['start', '--input', 'x']));
     ok(mis(dir, ['plan', 'set', 'plan.json']));
     ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'small']));
     ok(mis(dir, ['task', 'T1', 'start']));
-    const f = join(stateRoot(dir), 'runs', state(dir).runId, 'state.json'), deadlineAt = new Date(Date.now() - 1000).toISOString();
-    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt }));
-    const r = ok(mis(dir, ['check', 'unit'], opts));
-    assert.equal(r.state, 'BLOCKED');
-    if (off) {
-      assert.match(r.reason, /^runtime limit exceeded .*guard is off.*mis approve continue/);
-      assert.doesNotMatch(r.reason, /ask the user/);
-    } else assert.equal(r.reason, `runtime limit exceeded (deadline ${deadlineAt}); ask the user: mis approve continue`);
-    assert.equal(state(dir).blockedReason, r.reason, 'mis status shows this reason');
+    const f = join(stateRoot(dir), 'runs', state(dir).runId, 'state.json');
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt: new Date(Date.now() - 1000).toISOString() }));
+    assert.equal(ok(mis(dir, ['check', 'unit'], opts)).status, 'PASS');
+    const s = state(dir);
+    assert.deepEqual([s.state, s.blockedReason], ['EXECUTING', null], `guard ${off ? 'off' : 'on'}`);
+    assert.ok(Date.parse(s.deadlineAt) > Date.now(), 'extended');
+    assert.deepEqual(s.approvals.map((a) => [a.action, a.auto, 'guardOff' in a]), [['continue', true, false]]);
   }
 });
 

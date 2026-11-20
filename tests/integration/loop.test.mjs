@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, mis, ROOT, passingReview } from '../helpers.mjs';
 import { stateRoot } from '../../scripts/lib/state.mjs';
+import { loopDecision } from '../../scripts/lib/loop.mjs';
 
 const HOOKS = join(ROOT, 'scripts', 'hooks.mjs');
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json; };
@@ -15,7 +16,10 @@ const stop = (cwd, extra = {}, extraEnv = {}) => {
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout) : null;
 };
-const guardOff = () => ({ MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) }); // an empty home: the guard is off
+const guardOff = () => ({ MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) }); // an empty home: the guard is off, plan approval on (its default)
+const bothOff = () => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); writeFileSync(join(h, 'config.json'), '{"planApproval":"off"}'); return { MIS_STATE_HOME: h }; };
+// the three guard states, each with its home ({}: the test home, the guard on)
+const homes = () => [['guard on', {}], ['guard off', guardOff()], ['guard and plan approval off', bothOff()]];
 const CFG = { version: 1, checks: { unit: { argv: ['node', '-e', '0'] } } };
 
 test('mis loop: start / status / cancel', () => {
@@ -80,7 +84,7 @@ test('Stop without a loop: silent, except a context warning from transcript usag
   assert.equal(w.decision, undefined);
 });
 
-test('Stop lets the session stop while the run waits for the user (AWAITING_APPROVAL), keeping the loop', () => {
+test('Stop lets the session stop while the run waits for the user at plan approval (AWAITING_APPROVAL, a gate refuses), keeping the loop', () => {
   const dir = makeRepo();
   ok(mis(dir, ['loop', 'start', 'x']));
   ok(mis(dir, ['start', '--input', 'x']));
@@ -89,7 +93,7 @@ test('Stop lets the session stop while the run waits for the user (AWAITING_APPR
   assert.equal(ok(mis(dir, ['status', '--json'])).state.state, 'AWAITING_APPROVAL');
   const r = stop(dir);
   assert.equal(r?.decision, undefined);
-  assert.match(r.systemMessage, /waiting for the user/i);
+  assert.match(r.systemMessage, /waiting for plan approval and mis approve plan refuses \(plan-critic review .*The user must resolve it/);
   assert.equal(ok(mis(dir, ['loop', 'status'])).iteration, 0);
 });
 
@@ -210,7 +214,7 @@ test('Stop keeps an unattended run going at AWAITING_APPROVAL instead of pausing
   ok(mis(dir, ['start', '--input', 'x', '--unattended']));
   ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }) }));
   ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'r']));
-  ok(mis(dir, ['review', 'add', 'plan-critic', '-'], { input: 'VERDICT: ACCEPT\nBLOCKING: 0\nMAJOR: 0\n\nLooks fine.\n' })); // the gates pass (G17 below)
+  ok(mis(dir, ['review', 'add', 'plan-critic', '-'], { input: 'VERDICT: ACCEPT\nBLOCKING: 0\nMAJOR: 0\n\nLooks fine.\n' })); // the gates pass (G21 below)
   assert.equal(ok(mis(dir, ['status', '--json'])).state.state, 'AWAITING_APPROVAL');
   const r = stop(dir);
   assert.equal(r?.decision, 'block');
@@ -220,62 +224,96 @@ test('Stop keeps an unattended run going at AWAITING_APPROVAL instead of pausing
   const off = stop(dir, {}, guardOff());
   assert.match(off.reason, /LOOP 2\/20/, 'the guard off: as before');
   assert.doesNotMatch(off.reason, /approve plan/);
+  const both = stop(dir, {}, bothOff());
+  assert.match(both.reason, /LOOP 3\/20/, 'the guard and plan approval off: as before');
+  assert.doesNotMatch(both.reason, /approve plan/);
+  ok(mis(dir, ['interview', 'add', JSON.stringify({ question: 'Which IdP?', impact: 'HIGH' })]));
+  const refused = stop(dir);
+  assert.equal(refused?.decision, 'block', 'a refusing gate does not pause it either: its first mis task start names the gate');
+  assert.doesNotMatch(refused.reason, /approve plan|refuses/);
 });
 
-// G17: with the guard off, mis approve plan (once its gates pass) and a runtime-limit mis approve continue run with no question,
-// so the loop sends an attended run's agent on to them; a refusing gate, a retry limit and any other block still wait for the user.
-test('guard off: at plan approval the loop has the agent show the plan and run mis approve plan once the gates pass; a refusing gate pauses, named', () => {
-  const env = guardOff(), dir = makeRepo();
-  const m = (args, input) => ok(mis(dir, args, { env, input }));
+// G21: once mis approve plan's gates pass, the loop sends an attended run's agent on to it in every guard state: with the guard or plan
+// approval on the user confirms it in the guard's dialog, with both off it runs with no question. A refusing gate pauses, named, in each.
+test('at plan approval the loop has the agent show the plan and run mis approve plan once the gates pass, in every guard state; a refusing gate pauses, named, in each', () => {
+  const dir = makeRepo(), states = homes();
+  const m = (args, input) => ok(mis(dir, args, { input }));
   m(['loop', 'start', 'x']); m(['start', '--input', 'x']);
   m(['plan', 'set', '-'], JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }));
   m(['mode', 'set', 'standard', '--reason', 'r']);
-  const critic = stop(dir, {}, env);
-  assert.equal(critic?.decision, undefined, 'no plan-critic review: waits for the user');
-  assert.match(critic.systemMessage, /waiting for plan approval and mis approve plan refuses \(plan-critic review for the current plan is missing/);
+  const paused = (re) => {
+    for (const [name, env] of states) {
+      const p = stop(dir, {}, env);
+      assert.equal(p?.decision, undefined, `${name}: waits for the user`);
+      assert.match(p.systemMessage, re, name);
+    }
+  };
+  paused(/waiting for plan approval and mis approve plan refuses \(plan-critic review for the current plan is missing/);
   m(['review', 'add', 'plan-critic', '-'], 'VERDICT: ACCEPT\nBLOCKING: 0\nMAJOR: 0\n\nLooks fine.\n');
   m(['interview', 'add', JSON.stringify({ question: 'Which IdP?', impact: 'HIGH' })]);
-  const high = stop(dir, {}, env);
-  assert.equal(high?.decision, undefined, 'an open HIGH question: waits for the user');
-  assert.match(high.systemMessage, /mis approve plan refuses \(unresolved ambiguity: Q1 \(HIGH\) Which IdP\?\)/);
+  paused(/mis approve plan refuses \(unresolved ambiguity: Q1 \(HIGH\) Which IdP\?\)/);
   m(['interview', 'resolve', 'Q1', 'Okta']);
-  assert.match(stop(dir).systemMessage, /waiting for the user to approve the plan \(mis approve plan\)\. The loop resumes after that\./, 'the guard on: as before');
-  const r = stop(dir, {}, env);
-  assert.equal(r?.decision, 'block');
-  assert.match(r.reason, /LOOP 1\/20/);
-  assert.match(r.reason, /is waiting for plan approval and its gates pass\. The guard is off, so show the user the plan, then run mis approve plan with no question \(recorded with no guard question\)\./);
-  assert.equal(ok(mis(dir, ['loop', 'status'])).iteration, 1);
+  const goes = (env, n, re) => {
+    const r = stop(dir, {}, env);
+    assert.equal(r?.decision, 'block');
+    assert.match(r.reason, new RegExp(`LOOP ${n}/20`));
+    assert.match(r.reason, re);
+    return r.reason;
+  };
+  const ASKS = /is waiting for plan approval and its gates pass\. Show the user the plan, then run mis approve plan, which the user confirms in the guard's dialog\. If the user declined it, do not run it again: ask the user what to change\./;
+  assert.doesNotMatch(goes(states[0][1], 1, ASKS), /no question|no guard question/, 'the guard on');
+  assert.doesNotMatch(goes(states[1][1], 2, ASKS), /no question|no guard question/, 'the guard off, plan approval on');
+  assert.doesNotMatch(goes(states[2][1], 3, /is waiting for plan approval and its gates pass\. The guard and plan approval are off, so show the user the plan, then run mis approve plan with no question \(recorded with no guard question\)\./), /guard's dialog/);
+  // the guard on and plan approval off: the guard still asks, so the dialog message
+  const onOnly = mkdtempSync(join(tmpdir(), 'mis-home-'));
+  writeFileSync(join(onOnly, 'config.json'), '{"guard":"on","planApproval":"off"}');
+  assert.doesNotMatch(goes({ MIS_STATE_HOME: onOnly }, 4, ASKS), /no question|no guard question/, 'the guard on, plan approval off');
+  assert.equal(ok(mis(dir, ['loop', 'status'])).iteration, 4);
 });
 
-test('guard off: at a runtime limit the loop has the agent run mis approve continue; a retry limit and mis block still pause for the user', () => {
-  const env = guardOff();
-  const blocked = (kind) => {
+// G21: hooks.mjs leaves the refusal undefined when computing the gates threw; the run then waits for the user, as at b83cc57.
+test('at plan approval a gate check that did not run (refusal undefined) pauses for the user', () => {
+  const d = loopDecision({ active: true, task: 'x', iteration: 0, max: 20 }, { state: { runId: 'R1', state: 'AWAITING_APPROVAL' } }, null, false, false, undefined);
+  assert.deepEqual(d, { message: 'Make It Ship loop paused: run R1 is waiting for the user to approve the plan (mis approve plan). The loop resumes after that.' });
+});
+
+// G27: no limit blocks a run any more, so the loop goes on past a retry or a runtime limit; a BLOCKED run (mis block, or a limit block
+// left from before) pauses for the user in every guard state, with no runtime-limit lift.
+test('the loop goes on past a retry limit and a runtime limit; mis block and a limit block left from before pause for the user, in every guard state', () => {
+  const states = homes();
+  const run = (kind) => {
     const dir = makeRepo({ '.make-it-ship.json': { ...CFG, limits: { maxAttemptsPerTask: 1 } } });
-    const m = (args, input) => ok(mis(dir, args, { env, input }));
+    const m = (args, input) => ok(mis(dir, args, { input }));
     m(['loop', 'start', 'x']);
     const { runId } = m(['start', '--input', 'x']);
     if (kind === 'block') m(['block', 'needs', 'credentials']);
     else {
       m(['plan', 'set', '-'], JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }));
       m(['mode', 'set', 'quick', '--reason', 'r']); m(['task', 'T1', 'start']);
-      if (kind === 'retry') { m(['task', 'T1', 'fail']); m(['task', 'T1', 'retry']); } else {
-        const f = join(stateRoot(dir), 'runs', runId, 'state.json');
-        writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), deadlineAt: new Date(Date.now() - 1000).toISOString() }));
-        m(['check', 'unit']);
-      }
+      const f = join(stateRoot(dir), 'runs', runId, 'state.json');
+      const edit = (patch) => writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), ...patch }));
+      if (kind === 'retry') { m(['task', 'T1', 'fail']); m(['task', 'T1', 'retry']); }
+      else if (kind === 'runtime') { edit({ deadlineAt: new Date(Date.now() - 1000).toISOString() }); m(['check', 'unit']); }
+      else edit({ state: 'BLOCKED', blockedFrom: 'EXECUTING', blockKind: 'limit', blockedTask: null, blockedReason: 'runtime limit exceeded (an old limit)' });
     }
-    assert.equal(m(['status', '--json']).state.state, 'BLOCKED', kind);
     return dir;
   };
-  const dir = blocked('runtime');
-  assert.match(stop(dir).systemMessage, /loop paused: run \S+ is BLOCKED \(runtime limit exceeded/, 'the guard on: as before');
-  const r = stop(dir, {}, env);
-  assert.equal(r?.decision, 'block');
-  assert.match(r.reason, /LOOP 1\/20/);
-  assert.match(r.reason, /is BLOCKED at its runtime limit\. The guard is off, so run mis approve continue with no question \(recorded with no guard question\), then continue from there\./);
-  for (const kind of ['retry', 'block']) {
-    const p = stop(blocked(kind), {}, env);
-    assert.equal(p?.decision, undefined, kind);
-    assert.match(p.systemMessage, /loop paused: run \S+ is BLOCKED \((task T1 hit the retry limit|needs credentials)/, kind);
+  for (const kind of ['retry', 'runtime']) {
+    const dir = run(kind);
+    assert.notEqual(ok(mis(dir, ['status', '--json'])).state.state, 'BLOCKED', kind);
+    for (const [name, env] of states) {
+      const r = stop(dir, {}, env);
+      assert.equal(r?.decision, 'block', `${kind}, ${name}: goes on`);
+      assert.doesNotMatch(r.reason, /approve continue|BLOCKED/, `${kind}, ${name}`);
+    }
+  }
+  for (const [kind, reason] of [['block', 'needs credentials'], ['limit', 'runtime limit exceeded (an old limit)']]) {
+    const dir = run(kind), { runId } = ok(mis(dir, ['status', '--json'])).state;
+    for (const [name, env] of states) {
+      const p = stop(dir, {}, env);
+      assert.equal(p?.decision, undefined, `${kind}, ${name}: waits for the user`);
+      assert.equal(p.systemMessage, `Make It Ship loop paused: run ${runId} is BLOCKED (${reason}). The user must resolve it; the loop resumes on the next stop after that.`, `${kind}, ${name}`);
+    }
+    assert.equal(ok(mis(dir, ['loop', 'status'])).iteration, 0, kind);
   }
 });

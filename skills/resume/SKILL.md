@@ -1,6 +1,6 @@
 ---
 name: resume
-description: Resume interrupted work - a Make It Ship run after a crash, closed session, limit, or failure (re-checks what changed, which evidence went stale, what is still open), or, outside a run, a saved working context (branch, notes, uncommitted files) with a warning when the branch differs. Also save context before stopping, and find recent Claude Code sessions across all projects.
+description: Resume interrupted work - a Make It Ship run after a crash, closed session, block, or failure (re-checks what changed, which evidence went stale, what is still open), or, outside a run, a saved working context (branch, notes, uncommitted files) with a warning when the branch differs. Also save context before stopping, and find recent Claude Code sessions across all projects.
 ---
 
 Absorbs: gstack context-restore/context-save · OMC cancel, notepad, state.
@@ -14,9 +14,9 @@ Absorbs: gstack context-restore/context-save · OMC cancel, notepad, state.
    - a task left IN_PROGRESS: check its acceptance criteria against the code; then continue it, or `mis task <id> done` / `fail`.
    - a bug fix or failing-test task with **no recorded failing check yet**: reproduce first (`mis check <name>` before changing code, then the debug phase with `mis note rootcause`), exactly as a fresh run would. Resuming never skips the reproduction step.
    - a check whose process died: re-run it with `mis check <name>`.
-   - BLOCKED by a limit (runtime or retries): explain it in one sentence; a runtime limit is lifted with `mis approve continue`, which asks the user when the guard is on and runs with no question when it is off; a retry limit is lifted only by the user (`mis approve continue` is their call). Any other BLOCKED reason needs the cause fixed first.
-   - AWAITING_APPROVAL: present the plan again and run `mis approve plan`; in an unattended run (`mis status` shows `Unattended:`) run the `mis task <id> start` that `mis resume` names instead, which records the approval once the gates pass (a refusal names the gate to fix).
-4. Whenever you stop (finished, blocked by a limit, or waiting for approval), run `mis verdict` (or `mis status`) **at that moment** and quote that verdict — never one you saw earlier in the session.
+   - BLOCKED by a limit left from before (`mis resume` adds "a limit block left from before: mis approve continue lifts it"; runs no longer block on a limit): explain it in one sentence and wait for the user: lifting it with `mis approve continue` is their call. Any other BLOCKED reason (`mis block`) needs the cause fixed first.
+   - AWAITING_APPROVAL: present the plan again and run `mis approve plan`; in an unattended run (`mis status` shows `Unattended:`) run the `mis task <id> start` that `mis resume` names instead, which records the approval once the gates pass (a refusal names the gate to fix). By default `mis approve plan` shows the user the guard's dialog, even with the guard off; their confirmation is the approval (with the guard and plan approval both off it runs with no question).
+4. Whenever you stop (finished, BLOCKED, or waiting for plan approval), run `mis verdict` (or `mis status`) **at that moment** and quote that verdict — never one you saw earlier in the session.
 5. Then continue the normal flow from the right phase of `/make-it-ship:run` (read `${CLAUDE_PLUGIN_ROOT}/skills/run/SKILL.md`). Stale evidence must be re-run before any verdict.
 
 ## Outside a run (gstack context-save / context-restore, global-discover)

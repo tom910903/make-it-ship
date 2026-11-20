@@ -196,3 +196,39 @@ test('G13: config get guard returns the state the guard uses, also when config.j
     assert.equal(get(), want, config);
   }
 });
+
+// G21: plan approval is a setting beside the guard: on by default, written at once, read fail-closed
+test('G21: setup plan-approval and config set planApproval write on or off at once; other values and further words are refused; setup plan-approval alone prints the state', () => {
+  const h = fakeHome(), file = () => JSON.parse(readFileSync(join(h.state, 'config.json'), 'utf8')).planApproval;
+  const alone = ok(mis(h.home, ['setup', 'plan-approval'], { env: h.env }));
+  assert.equal(alone.planApproval, 'on');
+  assert.match(alone.detail, /^on \(the default\): mis approve plan asks even with the guard off[\s\S]*mis setup plan-approval off/);
+  assert.equal(existsSync(h.state), false, 'printing the state writes nothing');
+  assert.equal(ok(mis(h.home, ['setup', 'plan-approval', 'off'], { env: h.env })).planApproval, 'off');
+  assert.equal(file(), 'off');
+  assert.match(ok(mis(h.home, ['setup', 'plan-approval'], { env: h.env })).detail, /^off: mis approve plan runs with no question when the guard is off[\s\S]*mis setup plan-approval on/);
+  ok(mis(h.home, ['setup', 'plan-approval', 'on'], { env: h.env }));
+  assert.equal(file(), 'on');
+  ok(mis(h.home, ['config', 'set', 'planApproval', 'off'], { env: h.env }));
+  assert.equal(file(), 'off');
+  for (const bad of [['config', 'set', 'planApproval', 'true'], ['config', 'set', 'planApproval', '"OFF"'], ['setup', 'plan-approval', 'maybe'],
+    ['setup', 'plan-approval', 'off', '--write'], ['setup', 'plan-approval', '--write'], ['setup', 'plan-approval', 'on', 'now']]) {
+    const r = mis(h.home, bad, { env: h.env });
+    assert.equal(r.code, 1, bad.join(' '));
+    assert.match(r.err, /\bon\b.*\boff\b/, bad.join(' '));
+  }
+  assert.equal(file(), 'off', 'refused values wrote nothing');
+  assert.match(mis(h.home, ['setup', 'nope'], { env: h.env }).err, /setup plan-approval \[on\|off\]/, 'the setup usage names it');
+  assert.match(ok(mis(h.home, ['config', 'get'], { env: h.env })).docs.planApproval, /^on or off \(default on\): on, mis approve plan asks you even with the guard off/);
+  assert.doesNotMatch(ok(mis(h.home, ['config', 'get'], { env: h.env })).docs.guard, /nothing asks first/, 'the guard key no longer says nothing asks');
+});
+
+test('G21: config get planApproval returns the state the guard uses, also when config.json is broken', () => {
+  const h = fakeHome(), get = () => ok(mis(h.home, ['config', 'get', 'planApproval'], { env: h.env })).value;
+  assert.equal(get(), 'on', 'no config.json: the default');
+  mkdirSync(h.state, { recursive: true });
+  for (const [config, want] of [['{"planApproval":"off",', 'on'], ['{"planApproval":false}', 'on'], ['{"planApproval":"off"}', 'off'], ['{"guard":"off"}', 'on']]) {
+    writeFileSync(join(h.state, 'config.json'), config);
+    assert.equal(get(), want, config);
+  }
+});

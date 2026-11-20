@@ -63,6 +63,25 @@ test('G13: setting the guard to anything but on, and rm or mv of ~/.make-it-ship
   for (const c of [`${M} setup guard off`, `${M} config set guard true`]) assert.match(classify(bash(c), both[1]).reason, /turns the guard off/, c);
 });
 
+// G21: turning plan approval off asks like turning the guard off, and in a run with the plan-approval marker (the hook shows it with
+// the guard off); a key the guard cannot read may be planApproval, so its ask gains the marker
+test('G21: setting plan approval to anything but on asks with the marker in a run; switching it on and printing it pass', () => {
+  const OFF = 'make-it-ship: this turns plan approval off: mis approve plan would then run with no question — needs your approval';
+  const offs = [`${M} config set planApproval off`, `${M} config set planApproval '"off"'`, `${M} config set planApproval true`, `${M} config set planApproval $V`,
+    `${M} config set planApproval ''`, `${M} setup plan-approval off`, `${M} setup plan-approval ''`, 'mis setup plan-approval off', `${M} setup plan-approval off --write`];
+  expectAll('ask', offs);
+  expectAll('allow', [`${M} config set planApproval on`, `${M} setup plan-approval on`, `${M} setup plan-approval`, 'mis setup plan-approval', `${M} config get planApproval`]);
+  for (const c of offs) {
+    assert.deepEqual(classify(bash(c), both[0]), { decision: 'ask', reason: OFF, planApproval: true }, c);
+    assert.deepEqual(classify(bash(c), both[1]), { decision: 'ask', reason: OFF }, `${c}: without a run nothing is marked`);
+  }
+  for (const [c, r] of [[`${M} config set $K off`, both[0]], [`${M} config set $K off`, both[1]], [`${M} config set bogus.key off`, both[0]]]) {
+    const x = classify(bash(c), r);
+    assert.match(x.reason, /stores a command or URL that Make It Ship runs or contacts later \(or a key the guard cannot check\)/, c);
+    assert.equal(x.planApproval, r.activeRun && c.includes('$K') ? true : undefined, `${c} run=${r.activeRun}`);
+  }
+});
+
 // Claude Code's file tools expand only a leading ~, so $HOME in their path is a literal directory name under cwd
 test('file tools: a leading ~ is the home directory; $HOME is a literal path under cwd, judged like any other', () => {
   for (const c of both) {

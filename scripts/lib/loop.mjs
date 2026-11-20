@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { stateRoot } from './state.mjs';
-import { guardOn, homeDir } from './home.mjs';
+import { guardOn, homeDir, planApprovalOn } from './home.mjs';
 
 function loopPath(cwd) {
   let dir;
@@ -68,18 +68,18 @@ export function freshEvidence(run, since) {
 /** Decide what the Stop hook does for an active loop. run = loadRun(cwd) or null; v = verdict result or null;
  *  reentrant = the host's stop_hook_active (the model already continued once because of this hook);
  *  reportedAt = time of the run's last report (only a report written after the loop started counts);
- *  refusal = at AWAITING_APPROVAL, commands.mjs gateRefusal(): null when mis approve plan's gates pass, else the first refusal. */
+ *  refusal = at AWAITING_APPROVAL, commands.mjs gateRefusal(): null when mis approve plan's gates pass, else the first refusal
+ *  (undefined when it could not be computed). */
 export function loopDecision(loop, run, v, reentrant = false, fresh = false, refusal) {
   const state = run?.state.state;
   if (state === 'REPORTED' && v?.verdict === 'VERIFIED' && fresh) return { end: 'verified', message: `Make It Ship loop finished: run ${run.state.runId} is REPORTED with verdict VERIFIED.` };
-  // G17: with the guard off an attended run's runtime-limit mis approve continue, and its mis approve plan once the gates pass, run
-  // with no question (like commands.mjs deadlineBlock), so the loop sends the agent on to them; anything else here waits for the user
-  const off = (state === 'BLOCKED' || state === 'AWAITING_APPROVAL') && !run.state.unattended && !guardOn();
-  const lift = off && state === 'BLOCKED' && run.state.blockKind === 'limit' && !run.state.blockedTask;
-  const approve = off && state === 'AWAITING_APPROVAL' && refusal === null;
-  if (state === 'BLOCKED' && !lift) return { message: `Make It Ship loop paused: run ${run.state.runId} is BLOCKED (${run.state.blockedReason ?? 'needs the user'}). The user must resolve it; the loop resumes on the next stop after that.` };
+  // G21: once mis approve plan's gates pass, the loop sends an attended run's agent on to it in every guard state (the guard's dialog
+  // asks unless the guard and plan approval are both off); a refusing gate, a gate check that did not run and every BLOCKED run
+  // wait for the user (G27: no limit blocks a run any more, so a limit block is one left from before)
+  const approve = state === 'AWAITING_APPROVAL' && !run.state.unattended && refusal === null;
+  if (state === 'BLOCKED') return { message: `Make It Ship loop paused: run ${run.state.runId} is BLOCKED (${run.state.blockedReason ?? 'needs the user'}). The user must resolve it; the loop resumes on the next stop after that.` };
   // G10: an unattended run records its own approval (its first mis task start), so nothing waits for the user there
-  if (state === 'AWAITING_APPROVAL' && !run.state.unattended && !approve) return { message: off && refusal
+  if (state === 'AWAITING_APPROVAL' && !run.state.unattended && !approve) return { message: refusal
     ? `Make It Ship loop paused: run ${run.state.runId} is waiting for plan approval and mis approve plan refuses (${refusal}). The user must resolve it; the loop resumes on the next stop after that.`
     : `Make It Ship loop paused: run ${run.state.runId} is waiting for the user to approve the plan (mis approve plan). The loop resumes after that.` };
   if (loop.iteration >= loop.max) return { end: 'limit', message: `Make It Ship loop stopped at its iteration limit (${loop.max}) without a VERIFIED report. Tell the user what is left.` };
@@ -92,10 +92,10 @@ export function loopDecision(loop, run, v, reentrant = false, fresh = false, ref
     ? 'There is no active run yet: invoke /make-it-ship:run with the task.'
     : state === 'REPORTED' && !fresh
     ? `Run ${run.state.runId} has no new evidence since this loop started (a report alone does not count): start a new run with /make-it-ship:run, a report alone never ends the loop.`
-    : lift
-    ? `Run ${run.state.runId} is BLOCKED at its runtime limit. The guard is off, so run mis approve continue with no question (recorded with no guard question), then continue from there.`
+    : approve && (guardOn() || planApprovalOn())
+    ? `Run ${run.state.runId} is waiting for plan approval and its gates pass. Show the user the plan, then run mis approve plan, which the user confirms in the guard's dialog. If the user declined it, do not run it again: ask the user what to change.`
     : approve
-    ? `Run ${run.state.runId} is waiting for plan approval and its gates pass. The guard is off, so show the user the plan, then run mis approve plan with no question (recorded with no guard question).`
+    ? `Run ${run.state.runId} is waiting for plan approval and its gates pass. The guard and plan approval are off, so show the user the plan, then run mis approve plan with no question (recorded with no guard question).`
     : `Run ${run.state.runId} is ${state}, verdict ${v?.verdict ?? 'unknown'}${v?.reasons?.length ? `: ${v.reasons.slice(0, 5).join('; ')}` : ''}. Continue from there (/make-it-ship:resume if unsure); write the report with mis report once the verdict is VERIFIED.`;
   return { iterate: n, save: { sig, stall }, block: `[MAKE IT SHIP LOOP ${n}/${loop.max}] The work is not verified yet, so keep going.\nTask: ${loop.task}\n${status}\nThe loop ends by itself when the run is REPORTED with verdict VERIFIED. If the user asks to stop, run mis loop cancel.` };
 }

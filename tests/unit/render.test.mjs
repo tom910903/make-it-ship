@@ -12,13 +12,14 @@ const state = {
   interview: [{ id: 'Q1', impact: 'HIGH', question: 'Which IdP?', answer: null }, { id: 'Q2', impact: 'LOW', question: 'Color?', answer: 'blue' }],
   blockedReason: null,
 };
-const ctx = { treeHash: T, configHash: C, required: ['unit', 'lint', 'e2e'], dependencyChanged: false, guardOn: true };
+const ctx = { treeHash: T, configHash: C, required: ['unit', 'lint', 'e2e'], dependencyChanged: false, guardOn: true, planApprovalOn: true };
 
 test('status snapshot', () => {
   const expected = `MIS run 20261019-0953-ab12 · AWAITING_APPROVAL · mode standard (new feature)
 Goal: Add login
 Risk flags: auth
-Guard: on
+Runtime extensions: 0 (a run past its deadline extends it itself)
+Guard: on; plan approval: on
 Tasks (1/2 done):
   [DONE] T1 form
   [IN_PROGRESS] T2 session (attempt 2)
@@ -55,27 +56,40 @@ test('review parser is strict', () => {
   assert.throws(() => parseReview('**BLOCKING: 0**\nMAJOR: 0\n'), /BLOCKING/);
 });
 
-// G10: an unattended run says so, counts the runtime extensions mis recorded, and does not ask for the plan approval.
-test('status of an unattended run: an Unattended: line counts the automatic extensions; "Needs your decision" no longer lists the plan approval', () => {
-  const s = { ...state, unattended: true, approvals: [{ action: 'continue', auto: true, deadlineAt: 'd1' }, { action: 'continue', auto: true, deadlineAt: 'd2' }, { action: 'continue' }] };
-  const out = renderStatus(s, ctx);
-  assert.match(out, /^Unattended: the plan approval and runtime-limit extensions are recorded automatically \(the approval by the first mis task <id> start or mis worktree add <id>, once the gates pass\); runtime extensions so far: 2$/m);
+// G10: an unattended run says so and does not ask for the plan approval. G27: every run extends its runtime limit itself, so the
+// count of those automatic extensions is its own line, attended runs included.
+test('status: an unattended run has an Unattended: line and "Needs your decision" no longer lists the plan approval; every run has a Runtime extensions: line counting the automatic ones', () => {
+  const approvals = [{ action: 'continue', auto: true, deadlineAt: 'd1' }, { action: 'continue', auto: true, deadlineAt: 'd2' }, { action: 'continue' }];
+  const out = renderStatus({ ...state, unattended: true, approvals }, ctx);
+  assert.match(out, /^Unattended: the plan approval is recorded automatically \(by the first mis task <id> start or mis worktree add <id>, once the gates pass\)$/m);
+  assert.match(out, /^Runtime extensions: 2 \(a run past its deadline extends it itself\)$/m);
   assert.doesNotMatch(out, /approve the plan/);
   assert.match(out, /\nNeeds your decision:\n  - answer Q1: Which IdP\?\nVerdict now:/);
-  assert.doesNotMatch(renderStatus(state, ctx), /Unattended/, 'attended: no such line');
+  const attended = renderStatus({ ...state, approvals }, ctx);
+  assert.doesNotMatch(attended, /Unattended/, 'attended: no such line');
+  assert.match(attended, /^Runtime extensions: 2 \(a run past its deadline extends it itself\)$/m, 'attended runs extend it too');
 });
 
-// G13: the guard state as mis status read it; the approvals recorded with it off are counted, whatever the state now.
-test('status shows Guard: on, or Guard: off saying approvals are recorded with no guard question and how to turn it on; approvals recorded with it off are counted', () => {
+// G13, G21: the guard and plan-approval settings as mis status read them; with either on mis approve plan asks, so only with both off
+// are approvals recorded with no guard question. The approvals recorded with the guard off are counted, whatever the state now.
+test('status: the Guard line shows the guard and the plan-approval setting in each of their four states, and counts the approvals recorded with the guard off', () => {
   const guard = (s, c) => renderStatus(s, c).split('\n').filter((l) => l.startsWith('Guard:'));
-  const OFF = 'Guard: off (approvals are recorded with no guard question; mis setup guard on turns it on)';
-  assert.deepEqual(guard(state, { ...ctx, guardOn: false }), [OFF]);
   const s = { ...state, approvals: [{ action: 'plan', guardOff: true }, { action: 'config' }, { action: 'continue', auto: true }, { action: 'continue', guardOff: true }] };
-  assert.deepEqual(guard(s, ctx), ['Guard: on; approvals recorded with it off: 2']);
-  assert.deepEqual(guard(s, { ...ctx, guardOn: false }), [`${OFF}; approvals recorded with it off: 2`]);
+  for (const [guardOn, planApprovalOn, g, p] of [
+    [true, true, 'Guard: on', 'plan approval: on'],
+    [true, false, 'Guard: on', 'plan approval: off (mis approve plan still asks while the guard is on)'],
+    [false, true, 'Guard: off (mis setup guard on turns it on)', 'plan approval: on (mis approve plan asks even with the guard off)'],
+    [false, false, 'Guard: off (approvals are recorded with no guard question; mis setup guard on turns it on)', 'plan approval: off (mis setup plan-approval on turns it on)'],
+  ]) {
+    assert.deepEqual(guard(state, { ...ctx, guardOn, planApprovalOn }), [`${g}; ${p}`], `guard ${guardOn}, plan approval ${planApprovalOn}`);
+    assert.deepEqual(guard(s, { ...ctx, guardOn, planApprovalOn }), [`${g}; approvals recorded with it off: 2; ${p}`], `guard ${guardOn}, plan approval ${planApprovalOn}`);
+  }
 });
 
-// G17: with the guard off mis approve plan runs with no guard question; the line stays under "Needs your decision" (guard on: the snapshot).
-test('status at plan approval with the guard off: "Needs your decision" says mis approve plan runs with no guard question', () => {
-  assert.match(renderStatus(state, { ...ctx, guardOn: false }), /\nNeeds your decision:\n  - approve the plan \(mis approve plan; the guard is off, so it runs with no guard question\)\n  - answer Q1: Which IdP\?\n/);
+// G21: the plan-approval line under "Needs your decision" reads as at d033848 when mis approve plan asks (the guard or plan approval
+// on) and says it runs with no guard question only when both are off.
+test('status at plan approval: "Needs your decision" says mis approve plan runs with no guard question only with the guard and plan approval off', () => {
+  const line = (guardOn, planApprovalOn) => renderStatus(state, { ...ctx, guardOn, planApprovalOn }).split('\n').filter((l) => l.includes('approve the plan'));
+  for (const [g, p] of [[true, true], [true, false], [false, true]]) assert.deepEqual(line(g, p), ['  - approve the plan (mis approve plan)'], `guard ${g}, plan approval ${p}`);
+  assert.deepEqual(line(false, false), ['  - approve the plan (mis approve plan; the guard and plan approval are off, so it runs with no guard question)']);
 });

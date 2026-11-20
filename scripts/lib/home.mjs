@@ -53,6 +53,24 @@ export function guardOn() {
   return !isObject(c) || (c.guard !== undefined && c.guard !== 'off');
 }
 
+/**
+ * G21: does mis approve plan ask even with the guard off (planApproval in config.json)? On by default and fail-closed: off only
+ * for a JSON object with planApproval "off"; on without the file, without the key, for "on", any other value, JSON that is not
+ * an object, invalid JSON and any read error. guard.mjs shows the asks classify() marks planApproval: true (only during a run).
+ * Accepted limits of that question: the hook timeout (G22); a session whose cwd is outside the repository (no active run in the
+ * hook's context) running cd <repo> && mis approve plan; the one-command form mis start … && mis approve plan, which the hook sees
+ * before the run exists (not marked; with the guard on it was not asked at b83cc57 either); a settings change or a MIS_STATE_HOME
+ * or HOME prefix in the same command as the approval (the hook and mis read their own environment); direct edits of this
+ * config.json, which ask only with the guard on, and so does switching it off outside a run (nothing is marked without one);
+ * mis start --unattended, which pre-approves the plan as before (out of scope); a wrapper the guard does not follow (npx, npm
+ * exec, find -exec, watch, script, parallel, builtin, $(which mis); not asked with the guard on at b83cc57 either, G12); a
+ * program started by a tool other than Bash, such as the plugin's python_repl; and hosts that run no hooks (the Codex adapter,
+ * disableAllHooks), where mis approve plan is recorded as asked.
+ */
+export function planApprovalOn() {
+  try { const c = JSON.parse(readFileSync(join(homeDir(), 'config.json'), 'utf8')); return !(isObject(c) && c.planApproval === 'off'); } catch { return true; }
+}
+
 export const homeExists = () => existsSync(homeDir());
 
 // Per-session memory (style level, hint counters); keyed by the host session id.

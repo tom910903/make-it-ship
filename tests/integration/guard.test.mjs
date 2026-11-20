@@ -270,8 +270,9 @@ test('guard: in an unattended run push, installs, other models, PRs and every mi
 const newHome = () => mkdtempSync(join(tmpdir(), 'mis-home-'));
 const traced = (h) => readFileSync(join(h, 'trace.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
-test('G13: with the guard off the hook prints no ask (approve plan, a push, an edit outside the plan), traces each as not shown, and still prints denies', () => {
+test('G13: with the guard (and plan approval, G21) off the hook prints no ask (approve plan, a push, an edit outside the plan), traces each as not shown, and still prints denies', () => {
   const dir = makeRepo(), h = newHome(), off = { MIS_STATE_HOME: h };
+  writeFileSync(join(h, 'config.json'), '{"planApproval":"off"}'); // G21: plan approval is on by default (its own test below)
   const { runId } = createRun(dir, { input: { kind: 'text', text: 'x' } }).state;
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
   assert.equal(spawnSync(process.execPath, [`${ROOT}/scripts/mis.mjs`, 'plan', 'set', '-'], { cwd: dir, encoding: 'utf8', env,
@@ -366,4 +367,72 @@ test('G18: through the hook an ask hides no deny in the same command, with the g
   for (const env of [{}, { MIS_STATE_HOME: newHome() }]) {
     assert.equal(run(bash(dir, 'MIS_BROWSER=x mis detach -- git push --force origin main'), env).out?.permissionDecision, 'deny', JSON.stringify(env));
   }
+});
+
+// G21: plan approval (on by default) shows the asks classify() marks during a run even with the guard off; nothing else is shown
+const ALSO = ' [this command may also record the plan approval: mis approve plan]';
+const paOff = () => { const h = newHome(); writeFileSync(join(h, 'config.json'), '{"planApproval":"off"}'); return { MIS_STATE_HOME: h }; };
+
+test('G21: in a run with an empty home the hook prints the plan-approval asks and no other ask; with plan approval off it prints none; the guard on and a team worker print every ask', () => {
+  const dir = makeRepo(), noRun = makeRepo(), empty = { MIS_STATE_HOME: newHome() }, off = paOff();
+  createRun(dir, { input: { kind: 'text', text: 'x' } });
+  for (const c of ['mis approve plan', 'npm i x && mis approve plan', "sh -c 'mis approve plan'", 'mis $S plan', 'mis setup plan-approval off']) {
+    assert.equal(run(bash(dir, c), empty).out?.permissionDecision, 'ask', c);
+    assert.equal(run(bash(dir, c), off).out, null, `${c}: plan approval off`);
+    assert.equal(run(bash(dir, c)).out?.permissionDecision, 'ask', `${c}: the guard on`);
+  }
+  assert.equal(run(bash(dir, 'mis approve plan'), empty).out.permissionDecisionReason, 'make-it-ship: approval is recorded only when you confirm this command');
+  assert.equal(run(bash(dir, 'npm i x && mis approve plan'), empty).out.permissionDecisionReason, `make-it-ship: package install needs your approval (supply chain)${ALSO}`);
+  for (const c of ['git push origin feature', 'npm install lodash', 'mis approve continue', 'mis approve config']) {
+    assert.equal(run(bash(dir, c), empty).out, null, c);
+    assert.equal(run(bash(dir, c)).out?.permissionDecision, 'ask', `${c}: the guard on`);
+    assert.equal(run(bash(dir, c), { ...empty, MIS_TEAM_ID: 't1' }).out?.permissionDecision, 'ask', `${c}: a team worker`);
+  }
+  assert.equal(run(bash(noRun, 'mis approve plan'), empty).out, null, 'without a run nothing is marked: as before');
+  const h = newHome();
+  for (const c of ['mis approve plan', 'git push origin feature']) run(bash(dir, c), { MIS_STATE_HOME: h });
+  assert.deepEqual(traced(h).map((e) => [e.decision, e.shown]), [['ask', undefined], ['ask', false]], 'printed as before; the unmarked ask not shown');
+});
+
+test('G21: in a run a rule\'s guard error is printed with an empty home only when the command may be an approval (N1); both are traced', () => {
+  const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['npm', 'test'] } }, required: { quick: 'unit' } } }), h = newHome();
+  createRun(dir, { input: { kind: 'text', text: 'x' } });
+  assert.equal(run(bash(dir, 'mis session create feat x'), { MIS_STATE_HOME: h }).out, null, 'a literal subcommand, no approve: not marked');
+  const r = run(bash(dir, 'mis session create approve-flow x'), { MIS_STATE_HOME: h }).out;
+  assert.equal(r?.permissionDecisionReason, `make-it-ship: guard error (fail-closed): names.filter is not a function — needs your approval${ALSO}`);
+  assert.deepEqual(traced(h).map((e) => [e.decision, e.shown, e.error]), [['ask', false, 'names.filter is not a function'], ['ask', undefined, 'names.filter is not a function']]);
+});
+
+test('G21: with the guard off a push ask the plan-approval marker joins is printed with its secret scan (N3); a push alone runs no scan and prints nothing', () => {
+  const dir = makeRepo(), h = newHome();
+  write(dir, { 'k.txt': `${FAKE.gh}\n` });
+  git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'add');
+  createRun(dir, { input: { kind: 'text', text: 'x' } });
+  const r = run(bash(dir, 'git push origin feature && mis approve plan'), { MIS_STATE_HOME: h }).out;
+  assert.equal(r?.permissionDecision, 'ask');
+  assert.match(r.permissionDecisionReason, /^make-it-ship: remote write \(git push\) needs your approval \[SECRET SCAN: [^\]]*k\.txt:1[^\]]*\] \[this command may also record the plan approval: mis approve plan\]$/);
+  assert.equal(run(bash(dir, 'git push origin feature'), { MIS_STATE_HOME: h }).out, null);
+  assert.doesNotMatch(traced(h).at(-1).reason, /secret scan/i, 'no scan ran for the push alone');
+  // without a run nothing is marked, so no scan runs either: the decision stays b83cc57's allow
+  const plain = makeRepo(), h2 = newHome();
+  write(plain, { 'k.txt': `${FAKE.gh}\n` });
+  git(plain, 'add', '-A'); git(plain, 'commit', '-qm', 'add');
+  assert.equal(run(bash(plain, 'git push origin feature && mis approve plan'), { MIS_STATE_HOME: h2 }).out, null);
+  assert.deepEqual(traced(h2).map((e) => [e.decision, e.reason, e.shown]), [['allow', undefined, undefined]]);
+});
+
+test('G21: when classify() throws with plan approval on and the command text naming approve, the fail-closed ask is printed with the guard off, with or without a run; other throws and invalid JSON print nothing and are traced as before', () => {
+  const dir = makeRepo(), withRun = makeRepo(), h = newHome(), off = paOff();
+  createRun(withRun, { input: { kind: 'text', text: 'x' } });
+  const boom = (command, cwd = dir) => ({ hook_event_name: 'PreToolUse', tool_name: 5, tool_input: { command }, cwd });
+  assert.throws(() => classify(boom('mis approve plan'), { repoRoot: dir, activeRun: false }), TypeError, 'a forced throw');
+  // the exception is apart from "without a run nothing is marked": it holds with and without a run
+  for (const cwd of [dir, withRun]) {
+    assert.deepEqual(run(boom('mis approve plan', cwd), { MIS_STATE_HOME: h }).out, { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'make-it-ship guard error (fail-closed): tool.startsWith is not a function' }, cwd);
+  }
+  assert.equal(run(boom('mis status'), { MIS_STATE_HOME: h }).out, null, 'a command text without approve');
+  assert.equal(run(boom('mis approve plan'), off).out, null, 'plan approval off');
+  assert.equal(run('{"tool_name":5,"tool_input":{"command":"mis approve plan"}', { MIS_STATE_HOME: h }).out, null, 'invalid JSON has no text');
+  assert.deepEqual(traced(h).map((e) => [e.shown, /tool\.startsWith is not a function/.test(e.error)]), [[false, true], [false, false]], 'the printed one untraced, as with the guard on');
+  assert.deepEqual(traced(off.MIS_STATE_HOME).map((e) => [e.shown, e.error]), [[false, 'tool.startsWith is not a function']]);
 });

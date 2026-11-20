@@ -688,7 +688,7 @@ test('the mis layout write question names the files it may write, from the confi
   rmf(r, { recursive: true, force: true }); rmf(plain, { recursive: true, force: true });
 });
 
-// G10: `mis start --unattended` pre-approves the run's own plan approval and runtime extensions, so the guard asks for it
+// G10: `mis start --unattended` pre-approves the run's own plan approval, so the guard asks for it
 // once, with or without a run, also when it cannot tell whether the command passes the flag (flag contract, F1).
 test('mis start --unattended asks with and without a run, also through forms that hide the flag; quoted --input/--plan values pass', () => {
   const P = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
@@ -706,9 +706,11 @@ test('mis start --unattended asks with and without a run, also through forms tha
     for (const cmd of allows) assert.equal(d(bash(cmd), c), 'allow', cmd);
   }
   const q = classify(bash('mis start --input x --unattended'), ctx).reason;
-  for (const re of [/plan approval once the plan gates pass/, /risk flags included/, /runtime-limit extensions, so the run has no time cap/,
-    /taste decisions are made by the agent and recorded/, /changes to the scope or your stated constraints/, /the retry limit/, /the loop's --max and its stall pause/,
+  for (const re of [/plan approval once the plan gates pass/, /risk flags included/,
+    /taste decisions are made by the agent and recorded/, /changes to the scope or your stated constraints/, /the loop's --max and its stall pause/,
     /push, package installs, sending content to other services, and every other guard question/]) assert.match(q, re);
+  // G27: every run extends its runtime limit itself and goes on past a task at its retry limit: neither is the unattended start's
+  assert.doesNotMatch(q, /runtime|retry limit|time cap/);
   const hidden = classify(bash('mis start --input x $F'), { ...ctx, activeRun: false }).reason;
   assert.match(hidden, /cannot tell whether this mis start passes --unattended/);
   assert.match(hidden, /plan approval once the plan gates pass/, 'the same question, with why the guard asks');
@@ -913,7 +915,8 @@ test('G18: an empty program word hides no deny in the words after it; without on
   const EMPTY = 'make-it-ship: a command whose name the guard reads as empty (an array assignment it cannot follow, such as M=(…); $M …): it could run anything, mis approvals included — needs your approval';
   for (const c of [ctx, { ...ctx, activeRun: false }]) {
     for (const cmd of ['M=(); $M git push --force origin main', 'E=; $E git push --force origin main']) assert.equal(d(bash(cmd), c), 'deny', cmd);
-    for (const cmd of ['M=(); $M ls', 'M=(node /p/scripts/mis.mjs); $M approve plan']) assert.deepEqual(classify(bash(cmd), c), { decision: 'ask', reason: EMPTY }, cmd);
+    // G21: in a run the form may hide mis approve plan, so its ask carries the plan-approval marker (its reason already names approvals)
+    for (const cmd of ['M=(); $M ls', 'M=(node /p/scripts/mis.mjs); $M approve plan']) assert.deepEqual(classify(bash(cmd), c), { decision: 'ask', reason: EMPTY, ...(c.activeRun && { planApproval: true }) }, cmd);
   }
 });
 
@@ -990,5 +993,142 @@ test('tty keys -H reads keys as tmux does: leading zeros, 0x, and an unreadable 
   const hex = (f = (h) => h) => [...'git push --force origin main\r'].map((ch) => f(ch.charCodeAt(0).toString(16).padStart(2, '0')));
   for (const c of [ctx, { ...ctx, activeRun: false }]) {
     for (const ks of [hex((h) => `0${h}`), [hex()[0], 'zz', ...hex().slice(1)], hex((h) => `0x${h}`)]) assert.equal(d(bash(`mis tty keys x -H ${ks.join(' ')}`), c), 'deny', ks.join(' '));
+  }
+});
+
+// G21: plan approval is found by a marker on classify() results (planApproval: true), never by reason text, and only while a run is
+// active; an ask the marker joins whose reason is about something else ends once with ALSO. Without a run nothing is marked.
+const ALSO = ' [this command may also record the plan approval: mis approve plan]';
+const APPROVE = { decision: 'ask', reason: 'make-it-ship: approval is recorded only when you confirm this command' };
+const noRun = { ...ctx, activeRun: false };
+const once = (r, cmd) => { assert.equal(r.planApproval, true, cmd); assert.ok(r.reason.endsWith(ALSO), `${cmd}: ${r.reason}`); assert.equal(r.reason.split(ALSO).length, 2, `${cmd}: once`); };
+
+test('G21: in a run mis approve plan is marked through every form that reaches it; approve continue, config and proposal are not; without a run nothing changes', () => {
+  const P = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  for (const cmd of ['mis approve plan', `${P} approve plan`, `mis() { ${P} "$@"; }; mis approve plan`, "sh -c 'mis approve plan'", 'eval mis approve plan',
+    'sudo mis approve plan', 'env X=1 mis approve plan', "mis tty send x 'mis approve plan'", "mis wait auto --text 'mis approve plan'", 'mis detach -- mis approve plan',
+    'mis approve "$X"', 'mis approve $(echo plan)']) {
+    assert.deepEqual(classify(bash(cmd), ctx), { ...APPROVE, planApproval: true }, cmd);
+    assert.deepEqual(classify(bash(cmd), noRun), { decision: 'allow' }, cmd);
+  }
+  for (const cmd of ['mis approve continue', 'mis approve config', `${P} approve continue`]) assert.deepEqual(classify(bash(cmd), ctx), APPROVE, cmd);
+  const proposal = classify(bash('mis approve proposal p1'), ctx);
+  assert.deepEqual([proposal.decision, 'planApproval' in proposal], ['ask', false]);
+});
+
+test('G21: the marker survives another ask chosen in the same or an earlier command, a storedWrite replacement and a merge inside mis wait; the reason ends once with the note', () => {
+  const DEPLOY = /^make-it-ship: \/work\/repo\/\.make-it-ship\/deploy\.json holds commands or changes that mis runs later/;
+  for (const [cmd, why] of [['npm i x && mis approve plan', /^make-it-ship: package install needs your approval \(supply chain\)/],
+    ['MIS_BROWSE_CHROME_ARGS=x mis approve plan', /^make-it-ship: mis with a browser launch override/],
+    ['npm i x; M=(node scripts/mis.mjs); $M approve plan', /^make-it-ship: package install needs your approval \(supply chain\)/],
+    ['mis approve plan > .make-it-ship/deploy.json', DEPLOY],
+    ["mis wait auto --text 'npm i x' -- mis approve plan", /^make-it-ship: package install needs your approval \(supply chain\)/],
+    ['git push origin feature && mis approve plan', /^make-it-ship: remote write \(git push\) needs your approval/],
+    // the storedWrite replacement keeps a marker that came from inside the command (detach, tty and wait run the approval) or from
+    // the rule that asked (an unresolvable subcommand), and an unresolved program word naming mis marks another rule's ask
+    ...['mis detach -- mis approve plan > .make-it-ship/deploy.json', 'mis detach --log .make-it-ship/deploy.json -- node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" approve plan',
+      "mis tty send x 'mis approve plan' > .make-it-ship/deploy.json", 'mis tty start x -- mis approve plan > .make-it-ship/deploy.json',
+      "mis wait auto --text 'mis approve plan' > .make-it-ship/deploy.json", 'mis $S plan > .make-it-ship/deploy.json'].map((c) => [c, DEPLOY]),
+    ['$UNSET mis approve plan > ~/.claude/settings.json', /^make-it-ship: \S+\/\.claude\/settings\.json is your Claude Code configuration/]]) {
+    const r = classify(bash(cmd), ctx);
+    assert.equal(r.decision, 'ask', cmd);
+    assert.match(r.reason, why, cmd);
+    once(r, cmd);
+    assert.equal('planApproval' in classify(bash(cmd), noRun), false, `${cmd}: no marker without a run`);
+  }
+});
+
+test('G21: a stored command that runs mis approve plan marks the question, also as the depth ask that replaces it; without a run neither is marked', () => {
+  const ev = (command) => ({ command, timeoutSec: 5, output: 'json' }), at = (n) => `.make-it-ship/autoresearch/${n}/evaluator.json`;
+  const r = storedRepo({ [at('p')]: ev('mis approve plan'), [at('a')]: ev(`${M9F} autoresearch eval b`), [at('b')]: ev(`${M9F} autoresearch eval c`),
+    [at('c')]: ev(`${M9F} autoresearch eval d`), [at('d')]: ev('npm i x && mis approve plan') });
+  const v = (command, c) => classify({ tool_name: 'Bash', tool_input: { command }, cwd: r }, { ...c, repoRoot: r });
+  const stored = v(`${M9F} autoresearch eval p`, ctx);
+  assert.match(stored.reason, /^make-it-ship: mis autoresearch runs the stored autoresearch evaluator command `mis approve plan` — approval is recorded only when you confirm this command/);
+  once(stored, 'stored');
+  // a → b → c → d: d's command is depth 4, where the depth ask replaces its verdict and copies the marker
+  const deep = v(`${M9F} autoresearch eval a`, ctx);
+  assert.match(deep.reason, /stored commands nest too deeply to check \(npm i x && mis approve plan\) — needs your approval/);
+  once(deep, 'depth');
+  for (const cmd of [`${M9F} autoresearch eval p`, `${M9F} autoresearch eval a`]) {
+    const x = v(cmd, noRun);
+    assert.deepEqual([x.decision, 'planApproval' in x, (x.reason ?? '').includes(ALSO)], [cmd.endsWith('p') ? 'allow' : 'ask', false, false], cmd);
+  }
+  rmf(r, { recursive: true, force: true });
+});
+
+test('G21: forms the guard cannot resolve that may run mis are marked in a run; a rule that threw or the xargs ask only when the command may be an approval', () => {
+  // their own reasons already say the command could be an approval: no note
+  for (const cmd of ['mis $S plan', 'S=(approve); mis $S plan', '${X:-node scripts/mis.mjs} approve plan', '$UNSET mis approve plan']) {
+    const r = classify(bash(cmd), ctx);
+    assert.deepEqual([r.decision, r.planApproval, r.reason.includes(ALSO)], ['ask', true, false], cmd);
+    assert.equal('planApproval' in classify(bash(cmd), noRun), false, cmd);
+  }
+  // a broken parse, a line continuation, another rule's ask on an unresolved subcommand: the note says it
+  for (const cmd of [C27('git commit -m ', FIX, '; mis approve plan'), 'true && \\\n  sudo mis approve plan', 'true && \\\n  sudo mis $S plan', 'MIS_BROWSER=x mis $S plan']) {
+    once(classify(bash(cmd), ctx), cmd);
+    assert.equal('planApproval' in classify(bash(cmd), noRun), false, cmd);
+  }
+  // a line continuation whose joined words the guard resolves to another subcommand keeps the b83cc57 ask, unmarked
+  const check = classify(bash('cd /work/repo && \\\n  timeout 300 node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" check unit'), ctx);
+  assert.deepEqual([check.decision, 'planApproval' in check], ['ask', false]);
+  assert.match(check.reason, /^make-it-ship: a line continuation hides which program runs here \(timeout 300 node \S+mis\.mjs check unit\) and it runs mis — needs your approval$/);
+  // N1: a rule error on a command that is neither mis nor names approve is not marked (here realish(undefined) throws in protectedFile)
+  const guardError = /^make-it-ship: guard error \(fail-closed\): The "path" argument must be of type string/;
+  const n1 = classify(bash('echo x > /tmp/mis-g21-n1/CLAUDE.md'), { activeRun: true });
+  assert.match(n1.reason, guardError);
+  assert.equal('planApproval' in n1, false);
+  for (const cmd of ['echo approve > /tmp/mis-g21-n1/CLAUDE.md', 'node /x/mis.mjs > /tmp/mis-g21-n1/CLAUDE.md']) {
+    const r = classify(bash(cmd), { activeRun: true });
+    assert.match(r.reason, guardError, cmd);
+    once(r, cmd);
+  }
+  // the xargs ask: marked when the mis subcommand is missing; not for a literal subcommand in a command that names no approve
+  once(classify(bash("echo 'approve plan' | xargs node /x/mis.mjs"), ctx), 'xargs');
+  assert.deepEqual(classify(bash('ls | xargs echo; mis status'), ctx), { decision: 'ask', reason: 'make-it-ship: mis.mjs run through xargs takes its subcommand from input the guard cannot see — a lasting change outside this repository; needs your approval' });
+});
+
+test('G21: deny results carry no marker and keep their decision and reason', () => {
+  for (const [cmd, reason] of [['mis approve plan; git push --force origin main', 'make-it-ship: force push to the default branch is not allowed'],
+    ['npm i x && mis approve plan && git push origin +main', 'make-it-ship: force push to the default branch is not allowed'],
+    ['mis approve plan > .git/make-it-ship/current', 'make-it-ship: run state is written only by mis.mjs; use `mis status` to read it'],
+    ["mis tty send x 'mis approve plan; git push -f origin master'", 'make-it-ship: force push to the default branch is not allowed']]) {
+    for (const c of [ctx, noRun]) assert.deepEqual(classify(bash(cmd), c), { decision: 'deny', reason }, cmd);
+  }
+});
+
+// G21 reads the line-continuation condition for the marker of an ask too: normalize throws on an inherited name (toString -x, G19),
+// so where b83cc57 never read it (another rule decided the command) that throw must not end classify() and drop a later deny
+test('G21: the marker\'s line-continuation check throws nowhere b83cc57 did not: a later deny and an earlier ask keep their decision', () => {
+  for (const c of [ctx, noRun]) {
+    assert.equal(d(bash('true && \\\n  toString -x > ~/.claude/settings.json; git push --force origin main'), c), 'deny');
+    assert.match(classify(bash('true && \\\n  toString -x > ~/.claude/settings.json'), c).reason, /settings\.json is your Claude Code configuration/);
+  }
+});
+
+// F3: a line continuation into mis is marked as the joined command would be without it: its normalized words are classified again,
+// re-quoted, for the marker only (never the decision). A missing subcommand (also words normalize cannot read) and a subcommand
+// unresolvable here ("$@" after set --, which the re-quoted command no longer sees) mark too.
+test('G21: a line continuation into mis is marked like the joined command (wrappers, nested approvals, stored steps); decisions stay the b83cc57 asks', () => {
+  const N = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"', C = (s) => `true && \\\n  ${s}`;
+  const CONT = /^make-it-ship: a line continuation hides which program runs here \(.+\) and it runs mis — needs your approval/;
+  for (const [cmd, why] of [[C('sudo mis detach -- mis approve plan'), CONT], [C("sudo mis tty send x 'mis approve plan'"), CONT],
+    [C('sudo mis tty start x -- mis approve plan'), CONT], [C("sudo mis wait auto --text 'mis approve plan'"), CONT],
+    [C(`timeout 300 ${N} detach -- ${N} approve plan`), CONT], [C('sudo mis detach -- mis $S plan'), CONT],
+    [C('sudo mis approve plan'), CONT], [C('sudo mis $S plan'), CONT], [C('sudo mis'), CONT], [`set -- approve plan; ${C('sudo mis "$@"')}`, CONT],
+    // a "$@" wrapper function resolved by this command: the classified words are the resolved mis words, not the re-quoted function call
+    [`f() { ${N} "$@"; }; ${C('sudo f approve plan')}`, CONT], [`f() { ${N} "$@"; }; ${C('sudo f detach -- mis approve plan')}`, CONT],
+    // written whole: readonly.test.mjs classifies every quoted literal here, and a bare `toString -x` throws (G19)
+    ['true && \\\n  toString -x > ~/.claude/settings.json', /^make-it-ship: \S+\/\.claude\/settings\.json is your Claude Code configuration/]]) {
+    const r = classify(bash(cmd), ctx);
+    assert.equal(r.decision, 'ask', cmd);
+    assert.match(r.reason, why, cmd);
+    once(r, cmd);
+    assert.equal('planApproval' in classify(bash(cmd), noRun), false, `${cmd}: no marker without a run`);
+  }
+  for (const cmd of [`cd /work/repo && \\\n  timeout 300 ${N} check unit`, C('sudo mis status'), C('sudo mis approve continue')]) {
+    const r = classify(bash(cmd), ctx);
+    assert.deepEqual([r.decision, 'planApproval' in r], ['ask', false], cmd);
+    assert.match(r.reason, CONT, cmd);
   }
 });

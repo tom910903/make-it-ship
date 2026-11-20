@@ -26,7 +26,7 @@ Claude tmux workers run `claude --plugin-dir <this plugin> --allowedTools Bash,R
 ## Stage 1 — plan
 
 1. `mis start --input "<task>"`, then the run phases discover → interview (only if ambiguous) → plan (`skills/run/phases/plan.md`). Every task needs `files` (ownership) and `dependsOn`; split until tasks in one wave share no files.
-2. `mis mode set ...`, plan-critique for standard/full, then `mis approve plan` (with the guard on, its question is the user's approval; with it off, it runs with no question and is recorded with no guard question). No worker starts before approval.
+2. `mis mode set ...`, plan-critique for standard/full, then `mis approve plan` (its question, the guard's dialog shown by default even with the guard off, is the user's approval; with the guard and plan approval both off it runs with no question and is recorded with no guard question). No worker starts before approval.
 3. `mis parallel plan` prints the waves. Write a 5-line stage handoff (decided / rejected / risks / files / remaining) with the `shared_memory_write` tool (namespace `team-<run id>`, key `handoff-<stage>`); subagent briefs and the next stages read it with `shared_memory_read`, so context survives compaction.
 
 ## Stage 2 — exec (one wave at a time)
@@ -46,7 +46,7 @@ Exactly the verify and review phases: `mis check <name>` for every required chec
 
 ## Stage 4 — fix (bounded loop)
 
-1. For each failed task or failing check: reproduce, record the root cause (`mis note rootcause <id> -`), then `mis task <id> retry`. The retry limit is enforced by `mis`; when it refuses, the run is BLOCKED for the user (`mis approve continue` is their call) — stop and report.
+1. For each failed task or failing check: reproduce, record the root cause (`mis note rootcause <id> -`), then `mis task <id> retry`. The retry limit is enforced by `mis`: at the limit the retry starts no attempt and the task stays FAILED while the run goes on; leave it out of the fix round (`mis approve continue <id>`, one more attempt before the report, is the user's call) and list it in the report.
 2. Fix with one worker per failing task (subagent, or a new `mis team start` with only the fix tasks), then back to Stage 3.
 3. At most 3 exec → verify → fix rounds in total. After the third, stop: `mis report` with the current verdict and the open reasons. Never loop without new evidence.
 
