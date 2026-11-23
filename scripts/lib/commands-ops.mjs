@@ -477,7 +477,9 @@ function detach(argv, cwd) {
   if (lockName !== undefined && !/^[\w.-]{1,64}$/.test(lockName)) fail('--lock takes a name of letters, digits, . _ - (at most 64)');
   const lock = lockName ? join(homeDir(), 'locks', `${lockName}.lock`) : null;
   if (lock) mkdirSync(dirname(lock), { recursive: true });
-  const caf = caffeinate(), run = caf ? [caf, '-i', ...cmd] : cmd;
+  // G23 (run 20261120-1436-15e6): -- ends caffeinate's options, so the job's first word is its program, as the guard reads it
+  // (policy.mjs misInner): a job starting with -- runs the program --, and -t 5 is not caffeinate's timeout
+  const caf = caffeinate(), run = caf ? [caf, '-i', '--', ...cmd] : cmd;
   const log = logArg ? resolve(cwd, logArg) : join(projectDir(cwd, 'detach'), `${label}-${stamp()}-${process.pid}.log`);
   mkdirSync(dirname(log), { recursive: true });
   writeFileSync(log, `### mis-detach START ${new Date().toISOString()} cmd=${JSON.stringify(cmd)}${caf ? ' caffeinate=-i' : ''}${lock ? ` lock=${lockName}` : ''} ###\n`, { flag: 'a' });

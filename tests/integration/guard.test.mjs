@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, mkdtempSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeRepo, write, git, mis, GUARD, ROOT } from '../helpers.mjs';
+import { makeRepo, write, git, mis, gitShim, GUARD, ROOT } from '../helpers.mjs';
 import { createRun } from '../../scripts/lib/state.mjs';
 import { classify } from '../../scripts/lib/policy.mjs';
 import { FAKE } from '../fixtures/fake-secrets.mjs';
@@ -435,4 +435,131 @@ test('G21: when classify() throws with plan approval on and the command text nam
   assert.equal(run('{"tool_name":5,"tool_input":{"command":"mis approve plan"}', { MIS_STATE_HOME: h }).out, null, 'invalid JSON has no text');
   assert.deepEqual(traced(h).map((e) => [e.shown, /tool\.startsWith is not a function/.test(e.error)]), [[false, true], [false, false]], 'the printed one untraced, as with the guard on');
   assert.deepEqual(traced(off.MIS_STATE_HOME).map((e) => [e.shown, e.error]), [[false, 'tool.startsWith is not a function']]);
+});
+
+// G19 (run 20261120-1436-15e6): a guard error never drops the deny of an honest command, with the guard off and on. The blowup is built
+// with repeat(), since readonly.test.mjs classifies every quoted literal here without a try: 100,000 builtin words overflow the stack in
+// setsPositional on any usual stack size (they exhausted the heap before G19), so its deny can only come from the deny-only scan
+const BLOWUP = 'builtin '.repeat(100000), FORCE = 'git push --force origin main';
+const offOn = () => { const on = newHome(); writeFileSync(join(on, 'config.json'), '{"guard":"on"}'); return [['off', newHome()], ['on', on]]; };
+
+test('G19: the covered forms are denied through the hook with the guard off and on: at the top level, in mis tty send, as a stored step and in mis wait --text', () => {
+  for (const lead of ['toString -x', 'constructor -x', '__proto__ -x', BLOWUP]) {
+    const text = `${lead}; ${FORCE}`, dir = makeRepo({ '.make-it-ship/deploy.json': { mergeCmd: text } });
+    for (const [state, h] of offOn()) {
+      for (const command of [text, `mis tty send x '${text}'`, 'mis deploy run', `mis wait auto --text '${text}' -- true`]) {
+        const r = run(bash(dir, command), { MIS_STATE_HOME: h }), what = `guard ${state}: ${command.slice(0, 40)}`;
+        assert.deepEqual([r.code, r.out?.permissionDecision], [0, 'deny'], what);
+        if (lead === BLOWUP) assert.equal(traced(h).at(-1).error, 'Maximum call stack size exceeded', what);
+      }
+    }
+  }
+});
+
+test('G19: after the blowup, 50,000 repeated -- forms are denied through the hook within 5 s, with the guard off and on', () => {
+  const dir = makeRepo();
+  for (const tail of ['git push -- '.repeat(50000), `${'sudo -- '.repeat(50000)}${FORCE}`]) {
+    for (const [state, h] of offOn()) {
+      const at = performance.now(), r = run(bash(dir, `${BLOWUP};${tail}`), { MIS_STATE_HOME: h }), ms = Math.round(performance.now() - at);
+      assert.deepEqual([r.code, r.out?.permissionDecision], [0, 'deny'], `guard ${state}: ${tail.slice(0, 20)}`);
+      assert.ok(ms < 5000, `guard ${state}: ${tail.slice(0, 20)} took ${ms} ms`);
+      assert.equal(traced(h).at(-1).error, 'Maximum call stack size exceeded');
+    }
+  }
+});
+
+test('G19: a parser throw is denied by the deny-only scan with the current branch in classifyBash\'s wrap, with the guard off and on (G22: the hook classifies before its push check parses); traced with the tool, cwd and error', () => {
+  // the parser overflows the stack spreading 150,000 commands of a substitution
+  const dir = makeRepo(), command = `echo $(${'true;'.repeat(150000)}); git push --force`; // no refspec: denied on main, the branch here
+  for (const [state, h] of offOn()) {
+    const r = run(bash(dir, command), { MIS_STATE_HOME: h });
+    assert.deepEqual([r.code, r.out?.permissionDecision, r.out?.permissionDecisionReason], [0, 'deny', 'make-it-ship: force push to the default branch is not allowed'], state);
+    const e = traced(h).at(-1);
+    assert.deepEqual([e.tool, e.cwd, e.error], ['Bash', dir, 'Maximum call stack size exceeded'], state);
+  }
+});
+
+test('G19: after a parser throw, a run-state delete whose target starts with $(…) is denied with the guard off and on, as full classification denies it', () => {
+  const dir = makeRepo(), command = `echo $(${'true;'.repeat(150000)}); rm -rf "$(git rev-parse --show-toplevel)/.git/make-it-ship"`;
+  for (const [state, h] of offOn()) {
+    const r = run(bash(dir, command), { MIS_STATE_HOME: h });
+    assert.deepEqual([r.code, r.out?.permissionDecision], [0, 'deny'], state);
+    assert.equal(traced(h).at(-1).error, 'Maximum call stack size exceeded', state);
+  }
+});
+
+test('G19: when classify() throws for another tool, a run-state path anywhere in its input, nested and resolved against cwd, is denied with the guard off and on', () => {
+  const dir = makeRepo();
+  const move = (to) => ({ hook_event_name: 'PreToolUse', tool_name: 5, tool_input: { operations: [{ type: 'move', source: 'notes.md', destination: { path: to } }] }, cwd: dir });
+  for (const [state, h] of offOn()) {
+    const r = run(move('.git/make-it-ship'), { MIS_STATE_HOME: h });
+    assert.deepEqual([r.code, r.out?.permissionDecision], [0, 'deny'], state);
+    assert.equal(traced(h).at(-1).error, 'tool.startsWith is not a function', state);
+    assert.equal(run(move('docs/notes.md'), { MIS_STATE_HOME: h }).out?.permissionDecision ?? null, state === 'on' ? 'ask' : null, `${state}: no run state, the error path as before`);
+  }
+});
+
+test('G19: a guard error on a command with no always-denied action prints nothing with the guard off and is listed by mis doctor session; with the guard on it asks (fail closed)', () => {
+  const dir = makeRepo();
+  for (const [state, h] of offOn()) {
+    const r = run(bash(dir, BLOWUP), { MIS_STATE_HOME: h });
+    if (state === 'on') { assert.deepEqual(r.out, { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: 'make-it-ship guard error (fail-closed): Maximum call stack size exceeded' }); continue; }
+    assert.equal(r.out, null);
+    const [e] = traced(h);
+    assert.deepEqual([e.shown, e.error], [false, 'Maximum call stack size exceeded']);
+    assert.ok(mis(h, ['doctor', 'session'], { env: { MIS_STATE_HOME: h } }).json.hookErrors.some((x) => x.error === e.error), 'outside a repository every hook error is listed');
+  }
+});
+
+// G22 (run 20261120-1436-15e6): a crafted command cannot time the hook out: classify() has one work budget per call and a depth limit
+// for nested classification. The blowup is built in code, since readonly.test.mjs classifies every quoted literal here
+const BOMB = `f(){ ${'f;'.repeat(14)} }`;
+
+test('G22: the blowup forms are denied through the hook within 5 s with the guard off and on, and the trace records the limit reached', () => {
+  const dir = makeRepo({ '.make-it-ship/deploy.json': { mergeCmd: `${BOMB}; f`, deployCmd: FORCE } });
+  // final review: the depth limit through the hook too, with a mis tty send chain nested 10 deep and the force push at its end
+  let send = FORCE;
+  for (let i = 0; i < 10; i++) send = `mis tty send x '${send.replace(/'/g, `'\\''`)}'`;
+  for (const [command, limit] of [...[`${BOMB}; ${FORCE}`, `f(){ ${'f;'.repeat(14)}${FORCE}; }; f`, `mis wait auto --text '${BOMB}; f' -- ${FORCE}`, 'mis deploy run',
+    `mis wait auto --text '${BOMB}; f' -- rm -rf -- .git/make-it-ship`, `${BOMB}; f; B=main; git push --force origin $B`, `${BOMB}; f; cd .git; cd make-it-ship; printf x > current`]
+    .map((c) => [c, 'work budget']), [send, 'depth limit']]) {
+    for (const [state, h] of offOn()) {
+      const at = performance.now(), r = run(bash(dir, command), { MIS_STATE_HOME: h }), ms = Math.round(performance.now() - at), what = `guard ${state}: ${command.slice(0, 50)}`;
+      assert.deepEqual([r.code, r.out?.permissionDecision], [0, 'deny'], what);
+      assert.equal(traced(h).at(-1).limit, limit, what);
+      assert.ok(ms < 5000, `${what}: ${ms} ms`);
+    }
+  }
+});
+
+test('G22: the pre-push secret scan runs after classification, and not for a deny or a classification cut short (a git shim records git log -p)', () => {
+  const dir = makeRepo(), shim = gitShim(), env = { PATH: `${shim.dir}:${process.env.PATH}` };
+  createRun(dir, { input: { kind: 'text', text: 'x' } });
+  const scans = () => shim.calls().filter((c) => c.startsWith('log -p ')).length;
+  assert.equal(run(bash(dir, FORCE), env).out?.permissionDecision, 'deny');
+  assert.equal(scans(), 0, 'no scan on a deny');
+  assert.equal(run(bash(dir, `${BOMB}; f; git push origin feature`), env).out?.permissionDecision, 'ask');
+  assert.equal(scans(), 0, 'no scan when the work budget tripped');
+  assert.match(run(bash(dir, 'git push origin feature'), env).out?.permissionDecisionReason ?? '', /\[secret scan: clean, 1 unpushed commit\(s\)\]$/);
+  assert.equal(scans(), 1, 'a scan on a push ask');
+});
+
+test('G22: a pre-push scan that does not finish is cut at its deadline (at most 8 s) and reported unavailable, well within the hook\'s 15 s', () => {
+  const dir = makeRepo(), shim = gitShim(30);
+  createRun(dir, { input: { kind: 'text', text: 'x' } });
+  const at = performance.now(), r = run(bash(dir, 'git push origin feature'), { PATH: `${shim.dir}:${process.env.PATH}` }).out, ms = Math.round(performance.now() - at);
+  assert.match(r?.permissionDecisionReason ?? '', /^make-it-ship: remote write \(git push\) needs your approval \[secret scan unavailable: timed out after \d+ ms\]$/);
+  assert.ok(Number(/after (\d+) ms/.exec(r.permissionDecisionReason)[1]) <= 8000);
+  assert.ok(ms < 14000, `${ms} ms`);
+});
+
+test('G22: in a run with plan approval on, a classification cut short on text holding approve is a shown ask (the marker); without approve it is not shown with the guard off', () => {
+  const dir = makeRepo(), h = newHome();
+  createRun(dir, { input: { kind: 'text', text: 'x' } });
+  const wait = (after) => `mis wait auto --text '${BOMB}; f' -- ${after}`;
+  const shown = run(bash(dir, wait('mis approve plan')), { MIS_STATE_HOME: h }).out;
+  assert.equal(shown?.permissionDecision, 'ask');
+  assert.match(shown.permissionDecisionReason, /^make-it-ship: the guard stopped checking this command at its work budget[^\n]*\[this command may also record the plan approval: mis approve plan\]$/);
+  assert.equal(run(bash(dir, wait('mis status')), { MIS_STATE_HOME: h }).out, null);
+  assert.deepEqual(traced(h).map((e) => [e.decision, e.shown, e.limit]), [['ask', undefined, 'work budget'], ['ask', false, 'work budget']]);
 });

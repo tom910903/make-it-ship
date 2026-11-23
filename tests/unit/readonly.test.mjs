@@ -4,7 +4,7 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readOnlyCommand, permissionDecision } from '../../scripts/lib/readonly.mjs';
-import { classify } from '../../scripts/lib/policy.mjs';
+import { classify, guardLimits } from '../../scripts/lib/policy.mjs';
 import { ROOT } from '../helpers.mjs';
 
 process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'mis-cc-')); // never read the real ~/.claude
@@ -34,19 +34,37 @@ test('metacharacters, heredocs, redirects, wrappers, assignments and writers get
   assert.equal(permissionDecision({}), null);
 });
 
-test('no command the guard asks about or denies is ever auto-allowed (every literal in the guard tests)', () => {
+// The guard's test corpus: every quoted literal of its policy and hook tests (long G22 forms are built in code, so they are not in it)
+const corpus = () => {
   const lits = new Set();
   for (const f of ['tests/unit/policy.test.mjs', 'tests/integration/guard.test.mjs']) {
     for (const m of readFileSync(join(ROOT, f), 'utf8').matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"/g)) lits.add((m[1] ?? m[2]).replace(/\\(.)/g, '$1'));
   }
+  return lits;
+};
+const ctxs = [{ repoRoot: REPO, activeRun: true, currentBranch: 'main' }, { repoRoot: REPO, activeRun: true, currentBranch: 'feature' }, { repoRoot: REPO, activeRun: false, currentBranch: null }];
+
+test('no command the guard asks about or denies is ever auto-allowed (every literal in the guard tests)', () => {
+  const lits = corpus();
   let guarded = 0;
   for (const c of lits) {
-    const ctxs = [{ repoRoot: REPO, activeRun: true, currentBranch: 'main' }, { repoRoot: REPO, activeRun: true, currentBranch: 'feature' }, { repoRoot: REPO, activeRun: false, currentBranch: null }];
     if (ctxs.every((x) => classify({ tool_name: 'Bash', tool_input: { command: c }, cwd: REPO }, x).decision === 'allow')) continue;
     guarded++;
     assert.equal(req(c), null, `guard asks/denies, so no auto-allow: ${c}`);
   }
   assert.ok(guarded > 50, `corpus covers the guard tables (${guarded})`);
+});
+
+// G22 (run 20261120-1436-15e6): the work budget and the depth limit stop only crafted commands, so the corpus never reaches them
+test('no literal in the guard tests trips the work budget or the depth limit', () => {
+  const lits = corpus();
+  for (const c of lits) {
+    for (const x of ctxs) {
+      classify({ tool_name: 'Bash', tool_input: { command: c }, cwd: REPO }, x);
+      assert.deepEqual(guardLimits(), [], c);
+    }
+  }
+  assert.ok(lits.size > 1000, `${lits.size} literals`);
 });
 
 test('a user permissions.ask rule keeps the prompt', () => {

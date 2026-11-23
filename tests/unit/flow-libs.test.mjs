@@ -1,7 +1,7 @@
 // Pure helpers of the flow commands: secret scan, release, plan documents, plan-tune, diagrams, JSONL merge, decisions, keyword gates.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scanText, scanPatch, describeFindings } from '../../scripts/lib/redact.mjs';
+import { scanText, scanPatch, describeFindings, prePushScan } from '../../scripts/lib/redact.mjs';
 import { nextVersion, changelogRelease, classifyPath, diffScope, prTitle } from '../../scripts/lib/release.mjs';
 import { parsePlanDoc } from '../../scripts/lib/plandoc.mjs';
 import { validatePlan } from '../../scripts/lib/plan.mjs';
@@ -11,6 +11,7 @@ import { mergeJsonl, activeDecisions } from '../../scripts/lib/commands-flow.mjs
 import { detectKeywords } from '../../scripts/lib/keywords.mjs';
 import { classify } from '../../scripts/lib/policy.mjs';
 import { FAKE } from '../fixtures/fake-secrets.mjs';
+import { makeRepo, gitShim } from '../helpers.mjs';
 
 
 test('secret scan: finds kinds with file:line and never echoes the value', () => {
@@ -24,6 +25,27 @@ test('secret scan: finds kinds with file:line and never echoes the value', () =>
 test('secret scan of a patch: only added lines, commit and new-file line numbers', () => {
   const patch = ['commit 0123456789abcdef', '', 'diff --git a/x b/x', '--- a/x', '+++ b/x', '@@ -1,2 +10,3 @@', ' context', `-old ${FAKE.aws}`, '+fine', `+k ${FAKE.aws}`].join('\n');
   assert.deepEqual(scanPatch(patch), [{ commit: '0123456789ab', file: 'x', line: 12, kind: 'aws-access-key' }]);
+});
+
+// G22 (run 20261120-1436-15e6): the guard hook has 15 s for everything, so the pre-push scan takes one deadline that covers the git call
+// and scanPatch; past it the scan is unavailable as a timed-out git is (the guard's push ask says so)
+test('pre-push secret scan: one deadline covers git and the patch scan; past it the scan reports a timeout', () => {
+  const dir = makeRepo(), shim = gitShim(30), path = process.env.PATH;
+  process.env.PATH = `${shim.dir}:${path}`;
+  try {
+    // 1.5 s, so that even under load the shim's sh logs the call before the deadline stops it: git did run and was cut short
+    const at = performance.now();
+    assert.throws(() => prePushScan(dir, 1500), /^Error: timed out after 1500 ms$/);
+    assert.ok(performance.now() - at < 5000, `${Math.round(performance.now() - at)} ms against a git that sleeps 30 s`);
+    const scans = () => shim.calls().filter((c) => c.startsWith('log -p ')).length, before = scans();
+    assert.ok(before >= 1, 'the scan ran git');
+    assert.throws(() => prePushScan(dir, 0), /^Error: timed out after 0 ms$/);
+    assert.equal(scans(), before, 'no git call once the deadline has passed');
+  } finally { process.env.PATH = path; }
+  assert.deepEqual(prePushScan(dir, 10000), { findings: [], commits: 1 });
+  const patch = ['commit 0123456789abcdef', '+++ b/x', '@@ -0,0 +1,20000 @@', ...Array(20000).fill(`+k ${FAKE.aws}`)].join('\n');
+  assert.equal(scanPatch(patch, Date.now() - 1), null, 'past the deadline');
+  assert.equal(scanPatch(patch).length, 20000, 'no deadline: as before');
 });
 
 test('release: semver bumps, keep-a-changelog release, PR title prefix, diff scope', () => {

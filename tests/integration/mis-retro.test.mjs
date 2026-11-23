@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, write, mis, passingReview } from '../helpers.mjs';
+import { loadRuns, retroMetrics } from '../../scripts/lib/retro.mjs';
+import { stateRoot } from '../../scripts/lib/state.mjs';
 
 const CFG = { version: 1, checks: { unit: { argv: ['node', '-e', 'process.exit(require("fs").existsSync("bad") ? 1 : 0)'] } } };
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json; };
@@ -45,6 +47,27 @@ test('retro aggregates runs from events: verdicts, fail→pass cycles, retries, 
   assert.match(md, /# Make It Ship 회고/);
   assert.match(md, /\| 실행 수 \| 2 \|/);
   assert.match(md, /## 잘한 점/);
+});
+
+// G27 (run 20261120-1436-15e6): a task at its retry limit stays FAILED and records a limit event, again on every refused retry,
+// instead of blocking the run; retro counts each such task once per run and task, and lists it by run and task
+test('retro counts the tasks that hit the retry limit once per run and task, shows the count and lists them; blockedReasons is unchanged', () => {
+  const dir = makeRepo({ '.make-it-ship.json': { ...CFG, limits: { maxAttemptsPerTask: 1 } } });
+  const { runId } = ok(mis(dir, ['start', '--input', 'x']));
+  ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }) }));
+  ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'small']));
+  ok(mis(dir, ['task', 'T1', 'start']));
+  ok(mis(dir, ['task', 'T1', 'fail']));
+  for (let i = 0; i < 2; i++) assert.match(ok(mis(dir, ['task', 'T1', 'retry'])).next, /hit the retry limit/);
+  assert.equal(loadRuns(stateRoot(dir))[0].events.filter((e) => e.type === 'limit' && e.task === 'T1').length, 2, 'two limit events for T1');
+  const r = ok(mis(dir, ['retro']));
+  assert.deepEqual(r.metrics.retryLimitHits, [{ run: runId, task: 'T1' }]);
+  assert.deepEqual(r.metrics.blockedReasons, []);
+  const md = readFileSync(join(dir, r.path), 'utf8');
+  assert.match(md, /^\| 재시도 상한에 닿은 작업 \| 1 \|$/m);
+  assert.match(md, new RegExp(`^- 재시도 상한에 닿은 작업 1개: ${runId} T1 — `, 'm'));
+  const run = (runId, ...tasks) => ({ state: { runId, state: 'EXECUTING', startedAt: '2026-11-20T00:00:00Z' }, events: tasks.map((task) => ({ type: 'limit', task })) });
+  assert.deepEqual(retroMetrics([run('r1', 'T1', 'T2', 'T1'), run('r2', 'T1')]).retryLimitHits, [{ run: 'r1', task: 'T1' }, { run: 'r1', task: 'T2' }, { run: 'r2', task: 'T1' }], 'one per run and task');
 });
 
 test('retro works with no runs', () => {

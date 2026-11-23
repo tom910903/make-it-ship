@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { classify, guardErrors } from '../../scripts/lib/policy.mjs';
+import { classify, guardErrors, guardLimits } from '../../scripts/lib/policy.mjs';
 import { maskSecrets } from '../../scripts/lib/mask.mjs';
 
 const M = 'node /p/scripts/mis.mjs';
@@ -137,11 +137,94 @@ test('G18: guardErrors() lists what the last classify() caught, also behind an e
   rmSync(r, { recursive: true, force: true });
 });
 
-// shell.mjs normalize throws on a program word naming an inherited property followed by an option (`toString -x`: `name in WRAPPERS`),
-// outside every rule of the step: only the step's own try keeps the next step's deny
+// 'builtin ' repeated 100,000 times overflows the stack in classifyBash's body (setsPositional), outside every rule of the step, and the
+// deny-only scan finds no deny in its text (G19): only the step's own try keeps the next step's deny, and it records the error once
 test('G18: a stored step the parser throws on asks (fail closed) and hides no later step\'s deny, with and without a run', () => {
-  const r = repo({ '.make-it-ship/deploy.json': { mergeCmd: 'toString -x', deployCmd: PUSH } });
+  const r = repo({ '.make-it-ship/deploy.json': { mergeCmd: 'builtin '.repeat(100000), deployCmd: PUSH } });
   for (const x of both(r, 'mis deploy run')) { assert.equal(x.decision, 'deny'); assert.match(x.reason, /stored deploy deploy command[^\n]*force push to the default branch/); }
+  assert.deepEqual(guardErrors(), ['Maximum call stack size exceeded']);
+  rmSync(r, { recursive: true, force: true });
+});
+
+// G22 (run 20261120-1436-15e6): stored steps spend classify()'s work budget; past it a step's command gets only the deny-only scan, so
+// the deploy step after a blowup is still denied, and 20 checks that each run mis health (20+20²+20³+20⁴ nested classifications at
+// storedMis's depth limit of 3) stop at the budget. Each form's time is reported as the evidence for the 2 s target
+test('G22: a stored blowup and 20 checks that each run mis health trip the work budget, return within 10 s and are denied', (t) => {
+  const checks = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`c${i}`, { argv: ['mis', 'health'] }]));
+  for (const [what, files, command] of [['a stored blowup, then a stored force push', { '.make-it-ship/deploy.json': { mergeCmd: `f(){ ${'f;'.repeat(14)} }; f`, deployCmd: PUSH } }, 'mis deploy run'],
+    ['20 checks that each run mis health, then a force push', { '.make-it-ship.json': { version: 1, checks } }, `mis health; ${PUSH}`]]) {
+    const r = repo(files);
+    for (const x of [true, false]) {
+      const at = performance.now(), d = v(r, command, r, { activeRun: x }), ms = Math.round(performance.now() - at);
+      t.diagnostic(`${what}${x ? '' : ' (no run)'}: ${ms} ms`);
+      assert.equal(d.decision, 'deny', what);
+      assert.deepEqual(guardLimits(), ['work budget'], what);
+      assert.ok(ms < 10000, `${what}: ${ms} ms`);
+    }
+    rmSync(r, { recursive: true, force: true });
+  }
+});
+
+// T2 review (quality B2): past the budget every top-level mis health still reads the checks, and each of its 1,000 steps got only the
+// scan, but once per step and command (20 s): a skipped text is scanned once per classify() call
+test('G22: past the budget 300 top-level mis health commands over 1,000 stored checks return within 10 s and are denied', (t) => {
+  const r = repo({ '.make-it-ship.json': { version: 1, checks: Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`c${i}`, { argv: ['true'] }])) } });
+  for (const x of [true, false]) {
+    const at = performance.now(), d = v(r, `${'mis health; '.repeat(300)}${PUSH}`, r, { activeRun: x }), ms = Math.round(performance.now() - at);
+    t.diagnostic(`300 times mis health over 1,000 checks${x ? '' : ' (no run)'}: ${ms} ms`);
+    assert.equal(d.decision, 'deny');
+    assert.deepEqual(guardLimits(), ['work budget']);
+    assert.ok(ms < 10000, `${ms} ms`);
+  }
+  rmSync(r, { recursive: true, force: true });
+});
+
+// T2 review: each top-level mis command read its stored files again (mis deploy run read deploy.json twice: 50,000 of them took 12 s);
+// a file is read once per classify() call
+test('G22: 50,000 top-level mis commands that read stored files, then a force push, return within 10 s and are denied', (t) => {
+  const r = repo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['npm', 'test'] }, lint: { argv: ['npm', 'run', 'lint'] } } }, '.make-it-ship/deploy.json': { deployCmd: 'fly deploy' } });
+  for (const unit of ['mis deploy run; ', 'mis health; ', 'mis check unit; ']) {
+    const at = performance.now(), d = v(r, `${unit.repeat(50000)}${PUSH}`), ms = Math.round(performance.now() - at);
+    t.diagnostic(`50,000 times ${unit.slice(0, -2)}: ${ms} ms`);
+    assert.equal(d.decision, 'deny', unit);
+    assert.ok(ms < 10000, `${unit}: ${ms} ms`);
+  }
+  rmSync(r, { recursive: true, force: true });
+});
+
+// T2 quality review: each mis approve proposal ran git apply on its change.patch (11 ms) to show what it changes, so 600 of them took 6 s
+// and 1,400 passed the hook's 15 s with no limit reached; a patch is read once per classify() call, and the ask shows the same changes
+test('G22: 600 times mis approve proposal, then a force push, return within 10 s and are denied; the approval keeps its ask', (t) => {
+  const r = repo({ 'x.md': 'a\n', '.make-it-ship/self-improve/proposals/p1/proposal.json': { id: 'p1', paths: ['x.md'] },
+    '.make-it-ship/self-improve/proposals/p1/change.patch': 'diff --git a/x.md b/x.md\n--- a/x.md\n+++ b/x.md\n@@ -1 +1 @@\n-a\n+b\n' });
+  const one = v(r, 'mis approve proposal p1');
+  assert.deepEqual(one, { decision: 'ask', reason: 'make-it-ship: mis approve proposal applies a self-improve change to process or skill files [changes: x.md; patch sha256 c2df714baf31; preview: -a | +b] — needs your approval' });
+  for (const x of [true, false]) {
+    const at = performance.now(), d = v(r, `${'mis approve proposal p1; '.repeat(600)}${PUSH}`, r, { activeRun: x }), ms = Math.round(performance.now() - at);
+    t.diagnostic(`600 times mis approve proposal${x ? '' : ' (no run)'}: ${ms} ms`);
+    assert.equal(d.decision, 'deny');
+    assert.ok(ms < 10000, `${ms} ms`);
+  }
+  assert.deepEqual(v(r, 'mis approve proposal p1; '.repeat(600)), one, 'repeated, the same ask');
+  rmSync(r, { recursive: true, force: true });
+});
+
+// final review (security R2): each mis browse upload looked up whether its directory's browser is local-only (browseDir runs git twice:
+// 800 of them timed the hook out at 15 s) and each mis gbrain ingest walked the docs it would send (5,555 over 1,000 docs: 21 s); both
+// are read once per directory per classify() call, and one command alone keeps its ask
+test('G22: 800 times mis browse upload and 5,555 times mis gbrain ingest over 1,000 docs, then a force push, return within 10 s and are denied; one alone keeps its ask', (t) => {
+  const r = repo(Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`.make-it-ship/wiki/w${i}.md`, '# w\n'])));
+  for (const [unit, n] of [['mis browse upload x; ', 800], ['mis gbrain ingest; ', 5555]]) {
+    const one = v(r, unit);
+    assert.equal(one.decision, 'ask', unit);
+    for (const x of [true, false]) {
+      const at = performance.now(), d = v(r, `${unit.repeat(n)}${PUSH}`, r, { activeRun: x }), ms = Math.round(performance.now() - at);
+      t.diagnostic(`${n} times ${unit.slice(0, -2)}${x ? '' : ' (no run)'}: ${ms} ms`);
+      assert.equal(d.decision, 'deny', unit);
+      assert.ok(ms < 10000, `${unit}: ${ms} ms`);
+    }
+    assert.deepEqual(v(r, unit.repeat(n)), one, `${unit}: repeated, the same ask`);
+  }
   rmSync(r, { recursive: true, force: true });
 });
 

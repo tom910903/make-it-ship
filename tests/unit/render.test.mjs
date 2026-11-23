@@ -71,14 +71,15 @@ test('status: an unattended run has an Unattended: line and "Needs your decision
 });
 
 // G13, G21: the guard and plan-approval settings as mis status read them; with either on mis approve plan asks, so only with both off
-// are approvals recorded with no guard question. The approvals recorded with the guard off are counted, whatever the state now.
+// are approvals recorded with no guard question; with the guard off and plan approval on, the continue and config approvals still are
+// (run 20261120-1436-15e6). The approvals recorded with the guard off are counted, whatever the state now.
 test('status: the Guard line shows the guard and the plan-approval setting in each of their four states, and counts the approvals recorded with the guard off', () => {
   const guard = (s, c) => renderStatus(s, c).split('\n').filter((l) => l.startsWith('Guard:'));
   const s = { ...state, approvals: [{ action: 'plan', guardOff: true }, { action: 'config' }, { action: 'continue', auto: true }, { action: 'continue', guardOff: true }] };
   for (const [guardOn, planApprovalOn, g, p] of [
     [true, true, 'Guard: on', 'plan approval: on'],
     [true, false, 'Guard: on', 'plan approval: off (mis approve plan still asks while the guard is on)'],
-    [false, true, 'Guard: off (mis setup guard on turns it on)', 'plan approval: on (mis approve plan asks even with the guard off)'],
+    [false, true, 'Guard: off (continue and config approvals are recorded with no guard question; mis setup guard on turns it on)', 'plan approval: on (mis approve plan asks even with the guard off)'],
     [false, false, 'Guard: off (approvals are recorded with no guard question; mis setup guard on turns it on)', 'plan approval: off (mis setup plan-approval on turns it on)'],
   ]) {
     assert.deepEqual(guard(state, { ...ctx, guardOn, planApprovalOn }), [`${g}; ${p}`], `guard ${guardOn}, plan approval ${planApprovalOn}`);

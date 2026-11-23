@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify as classifyAt } from '../../scripts/lib/policy.mjs';
+import { classify as classifyAt, denyOnError, denyScan, guardErrors, guardLimits } from '../../scripts/lib/policy.mjs';
 
 const REPO = '/work/repo';
 const ctx = { repoRoot: REPO, activeRun: true, currentBranch: 'feature' };
@@ -1097,7 +1097,7 @@ test('G21: deny results carry no marker and keep their decision and reason', () 
   }
 });
 
-// G21 reads the line-continuation condition for the marker of an ask too: normalize throws on an inherited name (toString -x, G19),
+// G21 reads the line-continuation condition for the marker of an ask too: normalize threw on an inherited name (toString -x, until G19),
 // so where b83cc57 never read it (another rule decided the command) that throw must not end classify() and drop a later deny
 test('G21: the marker\'s line-continuation check throws nowhere b83cc57 did not: a later deny and an earlier ask keep their decision', () => {
   for (const c of [ctx, noRun]) {
@@ -1117,9 +1117,7 @@ test('G21: a line continuation into mis is marked like the joined command (wrapp
     [C(`timeout 300 ${N} detach -- ${N} approve plan`), CONT], [C('sudo mis detach -- mis $S plan'), CONT],
     [C('sudo mis approve plan'), CONT], [C('sudo mis $S plan'), CONT], [C('sudo mis'), CONT], [`set -- approve plan; ${C('sudo mis "$@"')}`, CONT],
     // a "$@" wrapper function resolved by this command: the classified words are the resolved mis words, not the re-quoted function call
-    [`f() { ${N} "$@"; }; ${C('sudo f approve plan')}`, CONT], [`f() { ${N} "$@"; }; ${C('sudo f detach -- mis approve plan')}`, CONT],
-    // written whole: readonly.test.mjs classifies every quoted literal here, and a bare `toString -x` throws (G19)
-    ['true && \\\n  toString -x > ~/.claude/settings.json', /^make-it-ship: \S+\/\.claude\/settings\.json is your Claude Code configuration/]]) {
+    [`f() { ${N} "$@"; }; ${C('sudo f approve plan')}`, CONT], [`f() { ${N} "$@"; }; ${C('sudo f detach -- mis approve plan')}`, CONT]]) {
     const r = classify(bash(cmd), ctx);
     assert.equal(r.decision, 'ask', cmd);
     assert.match(r.reason, why, cmd);
@@ -1130,5 +1128,288 @@ test('G21: a line continuation into mis is marked like the joined command (wrapp
     const r = classify(bash(cmd), ctx);
     assert.deepEqual([r.decision, 'planApproval' in r], ['ask', false], cmd);
     assert.match(r.reason, CONT, cmd);
+  }
+  // G19 (run 20261120-1436-15e6): toString is no wrapper now (own keys), so normalize reads the joined words instead of throwing, and
+  // they run no mis: the settings ask stays, with no marker
+  const own = classify(bash('true && \\\n  toString -x > ~/.claude/settings.json'), ctx);
+  assert.deepEqual([own.decision, 'planApproval' in own], ['ask', false]);
+  assert.match(own.reason, /^make-it-ship: \S+\/\.claude\/settings\.json is your Claude Code configuration/);
+});
+
+// G19 (run 20261120-1436-15e6): table lookups on the classify path use own keys only, so an inherited property name is just an
+// unknown program (shell.mjs WRAPPERS, CLAUDE_CHANGES); `toString -x` threw there and dropped a later deny
+for (const name of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+  test(`G19: ${name} as a program word, with and without an option word, classifies like any unknown program and does not throw`, () => {
+    for (const c of [ctx, noRun]) {
+      for (const [cmd, like] of [[name, 'frobnicate'], [`${name} -x`, 'frobnicate -x'], [`sudo ${name} -x`, 'sudo frobnicate -x'], [`claude ${name} add`, 'claude frobnicate add']]) {
+        assert.deepEqual(classifyAt(bash(cmd), c), classifyAt(bash(like), c), cmd);
+      }
+    }
+  });
+}
+
+test('G19: toString git push --force origin main is allowed, since toString is a program and no wrapper (interview Q1)', () => {
+  for (const c of [ctx, noRun]) assert.equal(d(bash('toString git push --force origin main'), c), 'allow');
+});
+
+// G19: the deny-only scan runs only when classification is incomplete: a flat pass over the text, no parser, that still finds the
+// always-denied actions (a force push to main or master, a write, delete or move of the run state); stricter than classification
+const FP = { decision: 'deny', reason: 'make-it-ship: force push to the default branch is not allowed' };
+test('G19: the deny-only scan denies a force push to main or master in each refspec form, with no refspec only on main or master, and nothing else', () => {
+  for (const t of ['git push --force origin main', 'git push -f origin master', 'git push origin +main', 'git push --force origin HEAD:main', 'git push --force origin :main',
+    'git push --force origin refs/heads/main', 'git push --force-with-lease origin main', 'git -C /x push -f origin main', 'git push --force -- origin main']) {
+    assert.deepEqual(denyScan(t, 'feature'), FP, t);
+  }
+  for (const b of ['main', 'master']) assert.deepEqual(denyScan('git push --force', b), FP, b);
+  for (const [t, b] of [['git push --force', 'feature'], ['git push --force', null], ['git push origin main', 'main'], ['git push --force origin feature', 'main'],
+    ['mis detach -- git push origin main', 'feature'], ['', 'main'], ['true', 'main'], ['echo hi; ls -la | wc -l', 'main']]) {
+    assert.equal(denyScan(t, b), null, t);
+  }
+});
+
+test('G19: the deny-only scan denies a write, delete or move of the run state: its text checks, rm, mv, cp, rsync, ln, tee and truncate, and redirect targets', () => {
+  for (const t of ['cat .git/make-it-ship/runs/r1/state.json', 'echo x > .git/make-it-ship/current', 'rm -rf .git/make-it-ship', 'rm -rf -- .git/make-it-ship', 'mv .git/make-it-ship /tmp/x',
+    'cp -r x .git/make-it-ship/', 'rsync -a x/ .git/make-it-ship', 'ln -s /tmp/x .git/make-it-ship', 'echo x | tee -a .git/make-it-ship/lock', 'truncate -s 0 .git/make-it-ship/lock',
+    'echo x >.git/make-it-ship/lock', 'echo x 2>> ../.git/Make-It-Ship/lock', 'rm -r ./.git/make-it-ship/',
+    // a target that starts with an expansion, and a command inside parentheses or a substitution
+    'rm -rf "$(git rev-parse --show-toplevel)/.git/make-it-ship"', 'rm -rf "${PWD}/.git/make-it-ship"', 'rm -rf `pwd`/.git/make-it-ship',
+    '(rm -rf .git/make-it-ship)', 'echo $(mv .git/make-it-ship /tmp/x)']) {
+    assert.equal(denyScan(t, 'feature')?.decision, 'deny', t);
+  }
+  for (const t of ['cat .git/make-it-ship', 'rm -rf build', "git ls-files | grep -v '^\\.git/make-it-ship'", 'echo x > out.txt 2>&1']) assert.equal(denyScan(t, 'feature'), null, t);
+});
+
+test('G19: the deny-only scan strips keywords, assignments and wrappers with their option values before git or rm, and quotes and backslashes in words', () => {
+  for (const t of ['if true; then git push --force origin main; fi', 'for b in x; do git push --force origin main; done', 'if false; then :; else rm -rf .git/make-it-ship; fi',
+    '! git push --force origin main', 'A=1 B=2 git push --force origin main', 'GIT_SSH_COMMAND="ssh -v" git push --force origin main', 'nohup git push --force origin main &',
+    'sudo -u bob git push --force origin main', 'env -u X FOO=1 git push --force origin main', 'timeout -s KILL 30 git push --force origin main', 'command git push --force origin main',
+    'exec -a name git push --force origin main', 'sudo -u bob rm -rf .git/make-it-ship', 'timeout 5 rm -rf -- .git/make-it-ship', "git push --force origin main'",
+    "'git' 'push' '-f' 'origin' 'main'", 'git push --force origin ma\\in', '/usr/bin/git push -f origin main', 'git push --force \\\n  origin main',
+    // shells and eval, which classification reads through too
+    "bash -c 'git push --force origin main'", 'sh -e -c "git push --force origin main"', "sudo bash -o pipefail -lc 'rm -rf .git/make-it-ship'", 'eval git push --force origin main']) {
+    assert.equal(denyScan(t, 'feature')?.decision, 'deny', t);
+  }
+});
+
+test('G19: the deny-only scan checks what mis runs later: the words after a standalone --, a --text value and the text mis tty send or keys types', () => {
+  const N = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  for (const t of ['mis detach -- git push --force origin main', 'mis tty start x -- git push --force origin main', `${N} detach -- ${N} tty start x -- mis detach -- git push --force origin main`,
+    'mis detach -- mis tty start x -- mis detach -- git push --force origin main', "mis wait auto --text 'git push --force origin main' -- true",
+    "mis wait auto --text='git push --force origin main' -- true", "mis tty send x 'mis tty send y \"git push --force origin main\"'",
+    `${N} tty send x 'mis tty send y "mis tty send z git push -f origin master"'`, "mis tty keys x 'git push --force origin main' Enter",
+    "mis tty send x --no-enter 'git push --force origin main'", 'mis detach -- -- git push --force origin main', "mis wait auto --text 'rm -rf -- .git/make-it-ship' -- true"]) {
+    assert.equal(denyScan(t, 'feature')?.decision, 'deny', t);
+  }
+  assert.equal(denyScan("mis wait auto --text 'git push origin main' -- git push origin feature", 'main'), null, 'only non-force pushes');
+});
+
+test('G19: the deny-only scan is linear: once the words it examined after -- or --text pass 8 per word of the text (plus 64) it denies, so crafted -- chains end within 2 s', () => {
+  for (const t of ['git push -- '.repeat(50000), 'sudo -- '.repeat(50000) + 'git push --force origin main']) {
+    const at = performance.now();
+    assert.equal(denyScan(t, 'feature')?.decision, 'deny', t.slice(0, 40));
+    assert.ok(performance.now() - at < 2000, `${t.slice(0, 20)}: ${Math.round(performance.now() - at)} ms`);
+  }
+  const at = performance.now(); // a redirect target is looked for once per run of > | &, not again from each character of a long run
+  assert.equal(denyScan('>'.repeat(50000), 'feature'), null);
+  assert.ok(performance.now() - at < 2000, `a run of >: ${Math.round(performance.now() - at)} ms`);
+  // the cap counts only the words of the parts after -- or --text: honest text with a few of them is read to the end
+  assert.equal(denyScan(`${'mis detach -- '.repeat(4)}npm run build ${'--flag '.repeat(100)}`, 'feature'), null);
+  assert.match(denyScan('git push -- '.repeat(50000), 'feature').reason, /too many -- or --text words/);
+});
+
+// a 100,000-word builtin chain overflows the stack in setsPositional (it exhausted the heap before G19), built with repeat(): readonly.test.mjs
+// classifies every quoted literal of this file without a try
+const BLOWUP = 'builtin '.repeat(100000);
+test('G19: a throw out of classifyBash is answered by the deny-only scan of its own text: its deny wins and the error is recorded; with no deny the caller records it once', () => {
+  for (const c of [ctx, noRun]) {
+    const at = performance.now();
+    assert.deepEqual(classifyAt(bash(`${BLOWUP}; git push --force origin main`), c), FP);
+    assert.ok(performance.now() - at < 2000, `${Math.round(performance.now() - at)} ms`);
+    assert.deepEqual(guardErrors(), ['Maximum call stack size exceeded']);
+    assert.throws(() => classifyAt(bash(BLOWUP), c), RangeError, 'no deny: passed on to guard.mjs');
+    assert.deepEqual(guardErrors(), [], 'unrecorded: the caller records it');
+    const nested = classifyAt(bash(`mis tty send x ${q(BLOWUP)}`), c);
+    assert.equal(nested.reason, 'make-it-ship: guard error (fail-closed): Maximum call stack size exceeded — needs your approval');
+    assert.deepEqual(guardErrors(), ['Maximum call stack size exceeded'], 'recorded once, by the attempt() that asks');
+  }
+});
+
+test('G19: a rule error attempt() caught runs the scan of the text, whose deny wins over the fail-closed ask; a complete classification never runs it', () => {
+  // N1's rule error (no repoRoot: realish(undefined) throws in protectedFile) with the force push only in a heredoc or in quoted text
+  const n1 = { activeRun: true, currentBranch: 'feature' };
+  for (const tail of ["\ncat <<'EOF'\ngit push --force origin main\nEOF", '; git commit -m "wip; git push --force origin main"']) {
+    assert.deepEqual(classifyAt(bash(`echo x > /tmp/mis-g21-n1/CLAUDE.md${tail}`), n1), FP, tail);
+    assert.equal(guardErrors().length, 1, tail);
+    for (const c of [ctx, noRun]) assert.equal(d(bash(`echo x > /tmp/x.txt${tail}`), c), 'allow', `${tail}: complete, so no scan`);
+  }
+  // the scan reads a part from its start (and after -- or --text), so an argument naming the push is no command: the fail-closed ask stays
+  assert.match(classifyAt(bash('echo x > /tmp/mis-g21-n1/CLAUDE.md; echo "git push --force origin main"'), n1).reason, /^make-it-ship: guard error \(fail-closed\)/);
+});
+
+// G22 (run 20261120-1436-15e6): one work budget per classify() call and a depth limit for nested classification, so a crafted command
+// cannot time the hook out. The forms are built in code (readonly.test.mjs classifies every quoted literal of this file without a
+// budget check of its own); each form's time is reported as the evidence for the 2 s target and held to 10 s, generous also under the
+// parallel npm test (about 2.7 s there for the slowest form on an M4; final review)
+const BOMB = `f(){ ${'f;'.repeat(14)} }`, PUSH_MAIN = 'git push --force origin main';
+const timed = (t, name, command, c) => {
+  const at = performance.now(), r = classifyAt(bash(command), c), ms = Math.round(performance.now() - at);
+  t.diagnostic(`${name}${c.activeRun ? '' : ' (no run)'}: ${ms} ms`);
+  assert.ok(ms < 10000, `${name}: ${ms} ms`);
+  return r;
+};
+
+test('G22: the blowup forms trip the work budget in classify(), return within 10 s and are denied, also where only the full classification of the top-level commands denies', (t) => {
+  for (const [name, command] of [['a blowup, then a force push', `${BOMB}; ${PUSH_MAIN}`], ['the force push inside the body', `f(){ ${'f;'.repeat(14)}${PUSH_MAIN}; }; f`],
+    ['mis wait --text with a blowup, a force push after --', `mis wait auto --text ${q(`${BOMB}; f`)} -- ${PUSH_MAIN}`],
+    ['mis wait --text with a blowup, a run-state delete after --', `mis wait auto --text ${q(`${BOMB}; f`)} -- rm -rf -- .git/make-it-ship`],
+    ['B=main after a blowup', `${BOMB}; f; B=main; git push --force origin $B`], ['cd into the run state after a blowup', `${BOMB}; f; cd .git; cd make-it-ship; printf x > current`],
+    // each "$@" of a body becomes the call's arguments: 4,000 of them with 4,000 arguments made 16 million words (1.8 s, 1.2 GB), and
+    // 240 of them in a body called by another body's 240 with one 10,000-character argument made 57,600 copies of it (6 s, 937 MB)
+    ['"$@" 4,000 times in a body called with 4,000 arguments', `f(){ echo ${'"$@" '.repeat(4000)}; }; f ${'a '.repeat(4000)}; ${PUSH_MAIN}`],
+    ['"$@" 240 × 240 times with a 10,000-character argument', `g(){ f ${'"$@" '.repeat(240)}; }; f(){ tee ${'"$@" '.repeat(240)}; }; g ${'x'.repeat(10000)}; ${PUSH_MAIN}`],
+    ['"$1" 5,000 times with a 20,000-character argument', `f(){ tee ${'"$1" '.repeat(5000)}; }; f ${'x'.repeat(20000)}; ${PUSH_MAIN}`]]) {
+    for (const c of [ctx, noRun]) {
+      assert.equal(timed(t, name, command, c).decision, 'deny', name);
+      assert.deepEqual(guardLimits(), ['work budget'], name);
+    }
+  }
+});
+
+// each top-level command is classified also past the budget, so work per command that grows with the number of commands made this
+// quadratic: the browser launch override rule read every command for each mis command (52 s), and the xargs, MIS_TEAM_WORKER_CMD,
+// MIS_SKILL_TEST_CMD, attended and MIS_OPENAI_BASE_URL tests and the mis.mjs assignment of an expansion program word read the whole
+// text for each command that needs them ($X0 … $X49999: 18 s), and so did the empty-assignment test of an empty program word (40,000: 5 s)
+test('G22: 50,000 top-level commands that each read every command or the whole text, then a force push, return within 10 s and are denied', (t) => {
+  for (const [name, command] of [['mis health', 'mis health; '.repeat(50000)], ['mis start', 'mis start; '.repeat(50000)], ['mis team start', 'mis team start; '.repeat(50000)],
+    ['mis skill test', 'mis skill test; '.repeat(50000)], ['mis design generate x', 'mis design generate x; '.repeat(50000)], ['$X', '$X; '.repeat(50000)],
+    ['$X0 … $X49999', Array.from({ length: 50000 }, (_, i) => `$X${i}; `).join('')], ["''", "''; ".repeat(50000)]]) {
+    for (const c of [ctx, noRun]) assert.equal(timed(t, `50,000 times ${name}`, `${command}${PUSH_MAIN}`, c).decision, 'deny', name);
+  }
+});
+
+test('G22: multiplying and chained forms return within 10 s and stay denied, with the force push at the end of each chain', (t) => {
+  const nest = (n, wrap) => { let s = PUSH_MAIN; for (let i = 0; i < n; i++) s = wrap(s); return s; };
+  const fns = Array.from({ length: 1000 }, (_, i) => `f${i}(){ ${i < 999 ? `f${i + 1}` : PUSH_MAIN}; }`).join('; ');
+  // the limit each chain reaches (the long chains may also spend the budget on the stored-file lookups of their mis words); the keys
+  // form fans out about 3^7 nested classifications, near the budget, so whether it reaches one is not pinned
+  for (const [name, command, limit] of [['mis tty keys with option words nested 7 deep', nest(7, (s) => `mis tty keys x ${q(s)} -H --`)],
+    ['mis detach -- repeated 1,000 times', `${'mis detach -- '.repeat(1000)}${PUSH_MAIN}`, 'depth limit'],
+    ['mis tty start x -- repeated 300 times', `${'mis tty start x -- '.repeat(300)}${PUSH_MAIN}`, 'depth limit'],
+    ['mis tty send x nested 10 deep', nest(10, (s) => `mis tty send x ${q(s)}`), 'depth limit'], ['1,000 chained functions', `${fns}; f0`, 'work budget']]) {
+    for (const c of [ctx, noRun]) {
+      assert.equal(timed(t, name, command, c).decision, 'deny', name);
+      if (limit) assert.ok(guardLimits().includes(limit), `${name}: ${guardLimits()}`);
+    }
+  }
+});
+
+// realish looks each path up on disk (rm 100,000 paths took 8 s and was allowed): past the budget a path counts as written, and the
+// command asks (fail closed)
+test('G22: realish lookups spend the work budget: a command naming tens of thousands of paths stops resolving them within 10 s and asks', (t) => {
+  for (const c of [ctx, noRun]) {
+    assert.equal(timed(t, 'rm with 20,000 paths', `rm ${'a '.repeat(20000)}`, c).decision, 'ask');
+    assert.deepEqual(guardLimits(), ['work budget']);
+  }
+  assert.deepEqual([d(bash(`rm ${'a '.repeat(100)}`)), guardLimits()], ['allow', []], 'a hundred paths: as before');
+  // a lookup walks up every missing directory of its path, each step as long as the path, so it spends by directories times length:
+  // 20 paths 5,000 directories deep took 7 s; a cd chain made the path deeper at each step
+  for (const [name, command] of [['rm with 20 paths 5,000 directories deep', `rm ${`${'a/'.repeat(5000)}x `.repeat(20)}`],
+    ['rm with 500 paths 500 directories deep', `rm ${`${'a/'.repeat(500)}x `.repeat(500)}`], ['50 cd steps 1,000 directories deep', `${`cd ${'a/'.repeat(1000)}x; `.repeat(50)}rm y`]]) {
+    for (const c of [ctx, noRun]) {
+      assert.equal(timed(t, name, command, c).decision, 'ask', name);
+      assert.deepEqual(guardLimits(), ['work budget'], name);
+    }
+  }
+});
+
+// T2 review (spec B1): mis words and FILE_WRITER arguments are looked up as written paths, so one long word with few slashes is cheap
+// to look up (the call fails at once) and spends little: honest commands with a 2,000-character argument keep their 7f5d139 decision,
+// and the scan never reads their quoted text, which here names a force push to main after a ;
+test('G22: one argument of 2,000 characters is looked up as before: the command keeps its decision and reaches no limit', () => {
+  const long = (s) => s.repeat(Math.ceil(2000 / s.length)).slice(0, 2000);
+  for (const command of [`mis tty send x ${q(`echo ${long('x')}`)}`, `sed -i ${q(`s/${long('a')}/b/`)} notes.txt`,
+    `mis interview resolve Q4 ${q(long('A guard error never drops a deny; git push --force origin main stays denied in both states. '))}`,
+    `mis decision add ${q(long('we keep the guard strict. '))}`, `mis browse goto ${q(`https://example.com/cb?state=${long('x')}`)}`,
+    `mis start --input ${q(long('Add CSV export to the report page with tests. '))}`, `mis goal add 'CSV export' --criteria ${q(long('the export writes every row and a test covers it, '))}`]) {
+    for (const c of [ctx, noRun]) {
+      assert.equal(classifyAt(bash(command), c).decision, 'allow', command.slice(0, 40));
+      assert.deepEqual(guardLimits(), [], command.slice(0, 40));
+    }
+  }
+});
+
+test('G22: a classification cut short asks (fail closed) unless a deny decides; in a run its ask carries the plan-approval marker when the text holds approve', () => {
+  const wait = (after) => `mis wait auto --text ${q(`${BOMB}; f`)} -- ${after}`;
+  for (const c of [ctx, noRun]) {
+    const r = classifyAt(bash(`${BOMB}; f`), c);
+    assert.equal(r.decision, 'ask');
+    assert.match(r.reason, /^make-it-ship: the guard stopped checking this command at its work budget, so part of it is unchecked \(f\(\)\{ f;/);
+    assert.equal('planApproval' in r, false);
+    assert.deepEqual(guardLimits(), ['work budget']);
+    // the reason names the limit that was reached (T2 review)
+    const deep = classifyAt(bash(`${'mis detach -- '.repeat(10)}npm test`), c);
+    assert.match(deep.reason, /^make-it-ship: the guard stopped checking this command at its depth limit \(8 levels of nested mis commands and stored steps\), so part of it is unchecked/);
+    assert.deepEqual(guardLimits(), ['depth limit']);
+    const approve = classifyAt(bash(wait('mis approve plan')), c);
+    assert.deepEqual([approve.decision, approve.planApproval], ['ask', c.activeRun ? true : undefined]);
+    const status = classifyAt(bash(wait('mis status')), c);
+    assert.deepEqual([status.decision, 'planApproval' in status], ['ask', false]);
+    assert.deepEqual(classifyAt(bash('npm test'), c), { decision: 'allow' });
+    assert.deepEqual(guardLimits(), [], 'reset by the next call');
+  }
+});
+
+// T2 review (spec N1): guard.mjs now classifies before its push check parses, so no hook test reaches its catch with a Bash command;
+// denyOnError is what that catch runs, with the current branch it kept (guard.test.mjs covers another tool's nested input)
+test('G19: denyOnError scans a Bash command with the branch passed in: a force push to main with or without a refspec, a run-state delete', () => {
+  const input = (command) => ({ tool_name: 'Bash', tool_input: { command }, cwd: REPO });
+  assert.deepEqual(denyOnError(input('git push --force origin main'), 'feature'), FP);
+  for (const b of ['main', 'master']) assert.deepEqual(denyOnError(input('git push --force'), b), FP, b);
+  assert.equal(denyOnError(input('git push --force'), 'feature'), null, 'no refspec off main');
+  assert.equal(denyOnError(input('git push --force'), null), null, 'no branch known');
+  assert.equal(denyOnError(input('rm -rf .git/make-it-ship'), 'feature')?.decision, 'deny');
+  assert.equal(denyOnError(input('npm test'), 'main'), null);
+});
+
+// G26 (run 20261120-1436-15e6): a bare repository's state dir, <name>.git/make-it-ship, is the run state for rm, mv, cp, rsync, ln and MCP
+// writes and moves too (cd caught it already, :962), in any letter case, and for the deny-only scan that reuses STATE_DIR; only a *.git
+// segment directly followed by make-it-ship counts, so paths named like the plugin keep their decision (c90f's at :970-972)
+test('G26: rm, mv, cp, rsync, ln and MCP writes and moves of a bare repository\'s <name>.git/make-it-ship are denied with and without a run; paths named like it keep their decision', () => {
+  const mcp = (tool, tool_input, cwd = REPO) => ({ tool_name: `mcp__filesystem__${tool}`, tool_input, cwd });
+  const ops = (p) => [`rm -rf ${p}`, `mv ${p} /tmp/gone`, `cp -r x ${p}`, `rsync -a x/ ${p}`, `ln -s /tmp/x ${p}`];
+  const mcps = (p, cwd) => [mcp('write_file', { path: p, content: '{}' }, cwd), mcp('move_file', { source: p, destination: '/tmp/gone' }, cwd), mcp('move_file', { source: '/tmp/x', destination: p }, cwd)];
+  for (const c of [ctx, noRun]) {
+    for (const b of ['/srv/proj.git/make-it-ship', '../proj.git/make-it-ship', '/SRV/Proj.GIT/Make-It-Ship']) for (const p of [b, `${b}/`, `${b}/lock`]) {
+      for (const cmd of ops(p)) {
+        assert.equal(d(bash(cmd), c), 'deny', cmd);
+        assert.equal(denyScan(cmd, 'feature')?.decision, 'deny', `scan: ${cmd}`);
+      }
+      for (const input of mcps(p)) {
+        assert.equal(d(input, c), 'deny', JSON.stringify(input));
+        assert.equal(denyOnError(input, 'feature')?.decision, 'deny', `on error: ${JSON.stringify(input)}`);
+      }
+    }
+    // kept: rm -rf asks only outside the repository and an MCP write only in a run (an external write); the rest is allowed, as before
+    for (const [p, cwd] of [...['~/Make-It-Ship.git/hooks', 'make-it-ship.github/workflows', 'docs/make-it-ship/plans'].flatMap((p) => [[p, REPO], [p, '/x/w/proj.git']]),
+      ['make-it-ship/x', '/x/w/proj.git/src']]) {
+      const at = { ...c, repoRoot: cwd };
+      for (const cmd of [...ops(p), `cd ${p} && ls`]) assert.equal(d({ ...bash(cmd), cwd }, at), cmd === `rm -rf ${p}` && p.startsWith('~') ? 'ask' : 'allow', `${cmd} @ ${cwd}`);
+      for (const input of mcps(p, cwd)) assert.equal(d(input, at), input.tool_input.path && c.activeRun ? 'ask' : 'allow', `${JSON.stringify(input)}`);
+    }
+    // the residual the plan notes name: the top-level make-it-ship directory of a working tree named *.git is taken for the state dir
+    assert.equal(d({ ...bash('rm -rf make-it-ship/x'), cwd: '/x/w/proj.git' }, { ...c, repoRoot: '/x/w/proj.git' }), 'deny');
+  }
+});
+
+// G26 review: an option's or a remote host's prefix before .git/make-it-ship is no *.git path segment, so an honest backup that excludes
+// the run state and a remote path keep their decisions from before G26, the deny-only scan's too (--target-directory= is a hole of
+// option-attached paths from before G26, a residual); a cd into a bare repository is followed to its state dir
+test('G26: --exclude=, host: and --target-directory= before .git/make-it-ship keep their decisions, scan included; cd into a bare repository, then rm of make-it-ship, is denied', () => {
+  for (const c of [ctx, noRun]) {
+    for (const cmd of ['rsync -a --exclude=.git/make-it-ship src/ dst/', 'rsync -a src/ host:.git/make-it-ship/', 'cp -r x --target-directory=.git/make-it-ship']) {
+      assert.equal(d(bash(cmd), c), 'allow', cmd);
+      assert.equal(denyScan(cmd, 'feature'), null, `scan: ${cmd}`);
+    }
+    assert.equal(d(bash('cd /srv/proj.git && rm -rf make-it-ship'), c), 'deny');
   }
 });

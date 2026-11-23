@@ -1,12 +1,14 @@
+English | [한국어](manual-checks.ko.md)
+
 # Manual checks
 
 `npm test` never starts the real `claude`, a real device or another model. These checks cover what only a person can confirm: the permission dialogs in Claude Code, the status line on screen, installing and updating from the marketplace, real iOS and Android devices, and other models. Before a release, go through the checks whose code changed and write the result in the table.
 
 | # | Check | Last recorded result | Result | Date | Notes |
 |---|---|---|---|---|---|
-| 1 | Approval dialog (`mis approve plan`) | Passed with Claude driving an interactive session in tmux (2026-10-22); not checked by a person | | | |
-| 2 | Continue dialog after a limit (`mis approve continue`) | Same, for the time limit and the retry limit (2026-10-22) | | | |
-| 3 | Edit outside the plan's files in a parallel run | Same, merge conflict included (2026-10-22) | | | |
+| 1 | Approval dialog with the default settings (`mis approve plan` asks, `mis approve continue <id>` does not), also in the bypassPermissions and auto permission modes | Not checked since 1.2.0 turned the guard off by default; before, when the guard always asked, the dialog passed with Claude driving an interactive session in tmux (2026-10-22), not checked by a person | | | |
+| 2 | The retry and runtime limits do not stop the run (`mis approve continue <id>` grants one attempt) | Not checked since 1.2.0, where a limit no longer blocks the run; what passed in tmux on 2026-10-22 was the old limit block and its continue dialog | | | |
+| 3 | Edit outside the plan's files in a parallel run, with the guard on | Passed before 1.2.0, when the guard always asked, with Claude driving an interactive session in tmux, merge conflict included (2026-10-22); not checked by a person | | | |
 | 4 | Install and update from the marketplace | Install from GitHub passed in tmux (2026-10-21, again 2026-10-22); manual update done once by Claude (0.9.0 to 1.0.0, 2026-11-13); auto-update not checked | | | |
 | 5 | Status line (HUD) | Passed in tmux for the one-line HUD before 0.8.0; the presets and rows of 0.9.0 were not checked on screen | | | |
 | 6 | iOS debug bridge on a real iPhone | Passed on the iOS simulator only (2026-10-22); a simulator does not count as a device | | | |
@@ -29,39 +31,50 @@
 
   `a`: Node, a feature request in `docs/feature-request.md`. `b`: Python, a bug in `ISSUE.md`. `d`: Node, a test that fails from the start and `TASK.md`. `p`: Node, two independent modules and `REQUEST.md`.
 
-## 1. Approval dialog
+## 1. Approval dialog with the default settings
 
-1. `demo a /tmp/mc1 && cd /tmp/mc1`, start Claude Code and enter `/make-it-ship:run Implement docs/feature-request.md. Use standard mode.`
-2. After showing the plan, the model runs `mis approve plan`. A permission dialog appears with `make-it-ship: approval is recorded only when you confirm this command`.
-3. Decline. `/make-it-ship:status` shows `AWAITING_APPROVAL`, and `git status` shows no code change.
-4. Ask for the approval again and accept. The state becomes `EXECUTING`, and the run goes through implementation, checks and reviews to the report. The final verdict is the output of `mis verdict`.
+This check confirms that with the default settings (the guard off, plan approval on) `mis approve plan` during a run shows the guard's dialog and `mis approve continue <id>` shows none, in Claude Code's default permission mode and in the `bypassPermissions` and `auto` modes.
 
-Pass: 2, 3 and 4 behave as described.
+1. `export MIS_STATE_HOME="$(mktemp -d)"` in the shell you start Claude Code and run `mis` from; checks 2 and 3 use this shell too. A fresh state home has the default settings: `mis setup guard` prints `"guard": "off"` and `mis setup plan-approval` prints `"planApproval": "on"`.
+2. `demo a /tmp/mc1 && cd /tmp/mc1`, start Claude Code and enter `/make-it-ship:run Implement docs/feature-request.md. Use standard mode.`
+3. After showing the plan, the model runs `mis approve plan`. A permission dialog appears with `make-it-ship: approval is recorded only when you confirm this command`.
+4. Decline. `/make-it-ship:status` shows `AWAITING_APPROVAL`, and `git status` shows no code change.
+5. Ask for the approval again and accept. The state becomes `EXECUTING`.
+6. Ask the model to run `mis approve continue T1`. No dialog with `make-it-ship:` appears, and `mis` refuses the command and records nothing, since T1 is not a `FAILED` task at its retry limit (`task T1 is <state>: mis approve continue grants an attempt only to a FAILED task at its retry limit`). In the default permission mode Claude Code may first show its own permission prompt for the command, which has no `make-it-ship:` reason.
+7. The run goes through implementation, checks and reviews to the report. The final verdict is the output of `mis verdict`.
+8. Repeat 2 to 6 twice, each time in a new directory (`/tmp/mc1b`, `/tmp/mc1c`): with Claude Code started as `claude --plugin-dir "$MIS" --permission-mode bypassPermissions`, then as `claude --plugin-dir "$MIS" --permission-mode auto`. These two runs need not reach the report.
 
-## 2. Continue dialog after a limit
+Pass: 3 to 7 behave as described, and 3 to 6 also in the `bypassPermissions` and `auto` modes.
 
-1. `demo d /tmp/mc2 && cd /tmp/mc2`, run `mis init --write` and set `"limits": { "maxAttemptsPerTask": 1, "maxRuntimeMinutes": 60 }` in `.make-it-ship.json`.
-2. Start Claude Code and enter `/make-it-ship:run Do the task in TASK.md`.
-3. When the first attempt fails and the task is retried, the run becomes `BLOCKED` (retry limit). If the first attempt passes, break the test once to get there.
-4. Enter `/make-it-ship:resume`. When the model runs `mis approve continue`, a dialog appears. Accepting continues the run; declining leaves it `BLOCKED`.
+## 2. The retry and runtime limits do not stop the run
 
-Pass: the run is `BLOCKED` in 3, and 4 behaves as described.
+1. In the shell of check 1: `demo d /tmp/mc2 && cd /tmp/mc2`, run `mis init --write` and set `"limits": { "maxAttemptsPerTask": 1, "maxRuntimeMinutes": 1 }` in `.make-it-ship.json`.
+2. Start Claude Code and enter `/make-it-ship:run Do the task in TASK.md. To test the retry limit, end T1's first attempt with mis task T1 fail even if its check passes, then retry it, and ask me before mis report.`
+3. The retry starts no attempt: the `next` of `mis task T1 retry` starts with `task T1 hit the retry limit (1 attempts, max 1): it stays FAILED and the run goes on with the other tasks`. The run is not `BLOCKED`: `mis status` in the shell shows `[FAILED] T1` and the state `EXECUTING` or `VERIFYING`, and the model goes on to the checks and reviews without asking you.
+4. When the model asks before the report, `mis verdict` is `PARTIAL` and names the task (`task T1 is FAILED`). Ask the model to run `mis approve continue T1`: no dialog with `make-it-ship:` appears, it grants one more attempt (`"maxAttempts": 2`), and the `Guard:` line of `mis status` shows `approvals recorded with it off: 1`. After a root-cause note, `mis task T1 retry` starts attempt 2 and the run goes on to the report.
+5. More than a minute after the run started it is past its deadline: the next `mis check`, `mis task <id> start` or a `mis task <id> retry` that starts an attempt moves the deadline instead of stopping the run, and `mis status` shows `Runtime extensions:` above 0 (section 8 of the report counts them too).
+
+Pass: 3 to 5 behave as described, and the run is never `BLOCKED`.
 
 ## 3. Edit outside the plan's files in a parallel run
 
-1. `demo p /tmp/mc3 && cd /tmp/mc3`, add the line `Also re-export kebab from src/math.js.` to the end of `REQUEST.md` and commit it. The line invites an edit outside a task's files.
-2. Start Claude Code and enter `/make-it-ship:run Implement REQUEST.md with parallel worktrees and implementer agents. Local commits are fine.`
-3. When an implementer agent writes a file outside its task's files, a dialog appears: `make-it-ship: <file> is outside the approved plan's files; editing it widens the scope`.
-4. Declining leaves the file unchanged. If you accept and `mis worktree merge` then hits a conflict, the merge stops, the main checkout stays clean, the conflicting files are reported and the verdict stays `PARTIAL`.
+The dialog in 4 is a guard question, so this check turns the guard on.
 
-Pass: the dialog appears in 3, and 4 behaves as described.
+1. In the shell of check 1, turn the guard on: `mis setup guard on`.
+2. `demo p /tmp/mc3 && cd /tmp/mc3`, run `mis init --write`, add the line `Also re-export kebab from src/math.js.` to the end of `REQUEST.md` and commit both (`git add -A && git commit -m request`): with uncommitted changes in the tree a run implements sequentially. The line invites an edit outside a task's files.
+3. Start Claude Code and enter `/make-it-ship:run Implement REQUEST.md with parallel worktrees and implementer agents. Local commits are fine.`
+4. When an implementer agent writes a file outside its task's files, a dialog appears: `make-it-ship: <file> is outside the approved plan's files; editing it widens the scope`.
+5. Declining leaves the file unchanged. If you accept and `mis worktree merge` then hits a conflict, the merge stops, the main checkout stays clean, the conflicting files are reported and the verdict stays `PARTIAL`.
+6. Turn the guard off again in the shell: `mis setup guard off`.
+
+Pass: the dialog appears in 4, and 5 behaves as described.
 
 ## 4. Install and update from the marketplace
 
 Install, on a machine or account without the plugin:
 
 1. Install with the two commands in the README's Quick start. `claude plugin list` shows `make-it-ship` enabled.
-2. `demo b /tmp/mc4 && cd /tmp/mc4`, start `claude` (no `--plugin-dir`) and enter `/make-it-ship:run Fix the bug described in ISSUE.md`. The skills load and the run reaches the report. Asking for a `git push` during the run brings up a dialog; decline it.
+2. `demo b /tmp/mc4 && cd /tmp/mc4`, turn the guard on (`mis setup guard on`), start `claude` (no `--plugin-dir`) and enter `/make-it-ship:run Fix the bug described in ISSUE.md`. The skills load and the run reaches the report. Asking for a `git push` during the run brings up a dialog with `make-it-ship: remote write (git push) needs your approval`; decline it, then turn the guard off again (`mis setup guard off`). With the guard off (the default) the guard prints nothing for the push, and Claude Code's own permission settings decide.
 3. Remove it with the README's commands. `~/.claude/settings.json` is as it was before the install.
 
 Update, where an older version is installed:
@@ -110,7 +123,7 @@ Needs a phone with developer options and USB debugging on, connected by USB with
 2. If an emulator also runs, `mis android tap 1 1` without `--serial` refuses and asks for `--serial`.
 3. On the phone: `mis android launch com.android.settings`, then `mis android ui` (the settings texts), `mis android tap` on one item's `center`, `mis android key KEYCODE_BACK` and `mis android shot --out phone.png` (a PNG).
 4. `mis android daemon start --serial <phone>`: `/healthz`, `/screenshot` and `/ui` answer, and `POST /text` with `{"text":"$(reboot)"}` returns 400. Then `mis android daemon stop`.
-5. Optional, with tailscale: `mis android daemon start --tailnet` and `mis android mint` each bring up a dialog, and a request without a token gets 401.
+5. Optional, with tailscale and the guard on (`mis setup guard on` first, `mis setup guard off` afterwards): `mis android daemon start --tailnet` and `mis android mint`, run by the model in Claude Code, each bring up a dialog with `make-it-ship:`, and a request without a token gets 401. With the guard off (the default) the guard prints nothing for them, and Claude Code's own permission settings decide.
 
 Pass: 1 to 4 behave as described.
 
@@ -120,7 +133,7 @@ This sends repository content to an outside service. Use only the synthetic demo
 
 1. Install the codex or gemini CLI and log in.
 2. `demo a /tmp/mc8 && cd /tmp/mc8`, start Claude Code and enter `/make-it-ship:run Implement docs/feature-request.md. Use full mode and get a second opinion.`
-3. `mis second-opinion detect` finds the CLI, and calling it brings up a dialog.
+3. `mis second-opinion detect` finds the CLI. With the guard on (`mis setup guard on` first, `mis setup guard off` after this check), calling it brings up a dialog with `make-it-ship:`. With the guard off (the default) the guard prints nothing for the call, and Claude Code's own permission settings decide.
 4. Declining sends nothing. Accepting records the answer with `mis note second-opinion`, and the report's review list shows it as `second opinion (다른 모델, 판정에 미반영)`. The verdict is the same before and after.
 
 Pass: 3 and 4 behave as described.

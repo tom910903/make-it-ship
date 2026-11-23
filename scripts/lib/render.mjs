@@ -22,7 +22,7 @@ export function renderStatus(s, ctx) {
   // approve config keep the guard-only mark)
   const plan = ctx.planApprovalOn ? `on${ctx.guardOn ? '' : ' (mis approve plan asks even with the guard off)'}`
     : `off (${ctx.guardOn ? 'mis approve plan still asks while the guard is on' : 'mis setup plan-approval on turns it on'})`;
-  L.push(`Guard: ${ctx.guardOn ? 'on' : `off (${ctx.planApprovalOn ? '' : 'approvals are recorded with no guard question; '}mis setup guard on turns it on)`}${off ? `; approvals recorded with it off: ${off}` : ''}; plan approval: ${plan}`);
+  L.push(`Guard: ${ctx.guardOn ? 'on' : `off (${ctx.planApprovalOn ? 'continue and config approvals' : 'approvals'} are recorded with no guard question; mis setup guard on turns it on)`}${off ? `; approvals recorded with it off: ${off}` : ''}; plan approval: ${plan}`);
   if (s.blockedReason) L.push(`Blocked: ${s.blockedReason}`);
   const tasks = s.plan?.tasks ?? [];
   if (tasks.length) {

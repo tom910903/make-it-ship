@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseShell } from '../../scripts/lib/shell.mjs';
-import { classify } from '../../scripts/lib/policy.mjs';
+import { parseShell, commandsOf } from '../../scripts/lib/shell.mjs';
+import { classify, WORK_BUDGET } from '../../scripts/lib/policy.mjs';
 
 const argvs = (src) => parseShell(src).commands.map((c) => c.argv);
 
@@ -156,4 +156,50 @@ test('read-only commands that merely mention the state dir in a pattern are allo
 test('deleting or moving the run state dir is denied (reads of the bare dir name stay allowed)', () => {
   for (const c of ['rm -rf .git/make-it-ship', 'mv .git/make-it-ship /tmp/x', 'rm -r ./.git/make-it-ship/', 'cp -r x .git/make-it-ship']) assert.equal(decide(c), 'deny', c);
   assert.equal(decide("git ls-files | grep -v '^\\.git/make-it-ship'"), 'allow');
+});
+
+// G19 (run 20261120-1436-15e6): normalize walks its words by index; shift() copied a long argv each time, so a wrapper, keyword or
+// assignment repeated 50,000 times took seconds and the hook could not deny a force push behind it in time
+// G22 (run 20261120-1436-15e6): commandsOf takes classify()'s work budget; once it is spent nothing more is expanded, while every
+// command the parser read is still returned, normalized ($B resolved). Omitted, the budget is unlimited and kept by no one between calls
+test('commandsOf stops expanding functions, aliases, sh -c and eval at its budget and still returns every parsed command', () => {
+  const src = `f(){ ${'f;'.repeat(14)} }; f; alias a='a a'; a; sh -c 'sh -c x'; eval 'eval y'; B=main; git push --force origin $B`;
+  const budget = { left: 1000 }, cut = commandsOf(src, budget).commands.map((c) => c.argv);
+  assert.ok(budget.left < 0, 'spent');
+  assert.ok(cut.length < 2000, `${cut.length} commands`);
+  assert.deepEqual(cut.slice(-3), [['eval', 'eval y'], [':'], ['git', 'push', '--force', 'origin', 'main']], 'the top-level commands after the blowup, unexpanded');
+  const none = commandsOf(src, { left: 0 }).commands.map((c) => c.argv);
+  assert.equal(none.length, parseShell(src).commands.length, 'nothing expanded');
+  assert.deepEqual(none.at(-1), ['git', 'push', '--force', 'origin', 'main']);
+  assert.ok(commandsOf(`f(){ ${'f;'.repeat(4)} }; f`).commands.length > 1000, 'no budget: unlimited, as before');
+});
+
+// the function map is copied for each expanded call: the copy spends the budget too, so 1,000 chained functions stop early
+test('commandsOf spends its budget on the function map it copies for each expanded call', () => {
+  const defs = Array.from({ length: 1000 }, (_, i) => `f${i}(){ f${i + 1}; }`).join('; '), budget = { left: 50000 };
+  const at = performance.now();
+  commandsOf(`${defs}; f0`, budget);
+  assert.ok(budget.left < 0, `left ${budget.left}`);
+  assert.ok(performance.now() - at < 2000, `${Math.round(performance.now() - at)} ms`);
+});
+
+// T2 review: what a function call's "$@", "$*" or $N makes spends like parsed text, one unit per word and per 32 characters, before it
+// is made: 240 "$@" of a body called by another body's 240 "$@" with one 10,000-character argument made 57,600 copies of it (6 s in
+// classify(), 937 MB) while classify()'s budget was not spent; "$1" 5,000 times with a 20,000-character argument the same way
+test('commandsOf spends its budget on the length of the arguments "$@", "$*" and $N copy into a body', () => {
+  for (const src of [`g(){ f ${'"$@" '.repeat(240)}; }; f(){ tee ${'"$@" '.repeat(240)}; }; g ${'x'.repeat(10000)}; git push --force origin main`,
+    `f(){ tee ${'"$1" '.repeat(5000)}; }; f ${'x'.repeat(20000)}; git push --force origin main`]) {
+    const budget = { left: WORK_BUDGET }, at = performance.now();
+    assert.deepEqual(commandsOf(src, budget).commands.at(-1).argv, ['git', 'push', '--force', 'origin', 'main']);
+    assert.ok(budget.left < 0, `left ${budget.left}`);
+    assert.ok(performance.now() - at < 2000, `${Math.round(performance.now() - at)} ms`);
+  }
+});
+
+test('normalize is linear in the words it strips: 50,000 repeated wrappers, keywords or assignments take well under 2 s', () => {
+  for (const pre of ['sudo -- ', 'then ', 'X=1 ', 'timeout 5 ']) {
+    const t = performance.now();
+    assert.deepEqual(commandsOf(pre.repeat(50000) + 'git push --force origin main').commands.map((c) => c.argv), [['git', 'push', '--force', 'origin', 'main']], pre);
+    assert.ok(performance.now() - t < 2000, `${pre}: ${Math.round(performance.now() - t)} ms`);
+  }
 });

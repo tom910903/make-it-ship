@@ -158,8 +158,9 @@ test('a check script (MIS_CLI) cannot run mis subcommands the guard would ask ab
   for (const name of ['ask', 'ar', 'deploy', 'approve']) {
     const r = ok(mis(dir, ['check', name], { env: h.env }));
     assert.equal(r.status, 'FAIL', name);
-    // G15: the refusal is true in both guard states (the guard is off in this home) and says what each one does
-    assert.match(r.tail, /cannot run inside a check script \(MIS_CLI is set\), because the guard cannot see what a check script runs \([\s\S]*\); run it yourself \(with the guard on it asks the user; with it off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation\)/, name);
+    // G15: the refusal is true in both guard states (the guard is off in this home) and says what each one does; G21 (run
+    // 20261120-1436-15e6): with the guard off, plan approval still asks for mis approve plan
+    assert.match(r.tail, /cannot run inside a check script \(MIS_CLI is set\), because the guard cannot see what a check script runs \([\s\S]*\); run it yourself \(with the guard on it asks the user; with it off \(the default\) nothing asks first except mis approve plan while plan approval is on, so do it only when the user asked for it in this conversation\)/, name);
   }
   assert.equal(existsSync(codexLog), false, 'codex was never called');
   assert.equal(ok(mis(dir, ['check', 'readonly'], { env: h.env })).status, 'PASS');

@@ -25,11 +25,13 @@ export function scanText(text, file, kindsOf = secretKinds) {
   return out;
 }
 
-/** Added lines of a unified diff (git log -p / git diff), with commit (from `commit <sha>` markers) and new-file line numbers. */
-export function scanPatch(patch) {
+/** Added lines of a unified diff (git log -p / git diff), with commit (from `commit <sha>` markers) and new-file line numbers;
+ *  null once the deadline (Date.now() time) has passed. */
+export function scanPatch(patch, deadline = Infinity) {
   const out = [];
-  let commit = null, file = null, line = 0;
+  let commit = null, file = null, line = 0, n = 0;
   for (const l of patch.split('\n')) {
+    if (++n % 1024 === 0 && Date.now() > deadline) return null;
     if (l.startsWith('commit ')) { commit = l.slice(7, 19); continue; }
     if (l.startsWith('+++ ')) { file = l === '+++ /dev/null' ? null : l.slice(4).replace(/^b\//, ''); continue; }
     const h = l.match(/^@@ -\d+(?:,\d+)? \+(\d+)/);
@@ -66,12 +68,18 @@ export function scanHistory(root) {
 }
 
 /** Commits a push would send: reachable from HEAD but from no remote-tracking branch (a first push scans all of HEAD).
- *  shortcut: always scans HEAD, not the refspec being pushed; scan the pushed ref when pushing other branches matters. */
-export function prePushScan(root) {
+ *  shortcut: always scans HEAD, not the refspec being pushed; scan the pushed ref when pushing other branches matters.
+ *  G22 (run 20261120-1436-15e6): ms is one deadline for git and scanPatch (the guard hook has 15 s for everything); past it, a timeout. */
+export function prePushScan(root, ms = 10_000) {
+  const deadline = Date.now() + ms, late = () => new Error(`timed out after ${ms} ms`);
+  if (ms <= 0) throw late();
   const r = spawnSync('git', ['log', '-p', '--format=commit %H', '--no-color', '--no-ext-diff', 'HEAD', '--not', '--remotes'],
-    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 10_000 });
+    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: ms });
+  if (r.error?.code === 'ETIMEDOUT') throw late();
   if (r.status !== 0 || r.error) throw new Error(r.error?.message ?? r.stderr.trim());
-  return { findings: scanPatch(r.stdout), commits: (r.stdout.match(/^commit /gm) ?? []).length };
+  const findings = scanPatch(r.stdout, deadline);
+  if (!findings) throw late();
+  return { findings, commits: (r.stdout.match(/^commit /gm) ?? []).length };
 }
 
 export const describeFindings = (fs, max = 5) =>

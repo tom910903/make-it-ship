@@ -201,8 +201,10 @@ function functionDefs(src) {
   return defs;
 }
 
-// Wrapper programs and which of their options take a value.
-const WRAPPERS = {
+// Wrapper programs and which of their options take a value. No prototype, so only own keys are wrappers (G19, run
+// 20261120-1436-15e6): `toString -x` is an unknown program, not a wrapper whose option list is a function. Both tables are
+// exported for policy.mjs's deny-only scan, which strips them without this parser.
+export const WRAPPERS = { __proto__: null,
   sudo: ['-u', '-g', '-h', '-p', '-C', '-U', '-r', '-t', '-T', '-D', '-R', '--user', '--group', '--chdir'],
   env: ['-u', '-C', '--unset', '--chdir'],
   nice: ['-n', '--adjustment'],
@@ -211,7 +213,7 @@ const WRAPPERS = {
   nohup: [], command: [], exec: ['-a'], stdbuf: ['-i', '-o', '-e'], caffeinate: ['-t', '-w'],
   xargs: ['-I', '-n', '-P', '-L', '-d', '-E', '-s', '-a', '--max-args', '--replace', '--delimiter', '--arg-file'],
 };
-const KEYWORDS = ['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'fi', 'done'];
+export const KEYWORDS = ['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'fi', 'done'];
 const SHELLS = /^(ba|z|da|k)?sh$/;
 
 /**
@@ -225,35 +227,37 @@ export function normalize(argv, vars, heredoc) {
   });
   const env = []; // leading assignments (`K=V cmd`, `env K=V cmd`): the command's environment, shown in asks
   let chdir = false; // `env -C dir`, `sudo -D dir`: the command runs in another directory (M9 r3)
+  let s = 0; // the first word not stripped yet: an index, since shift() copies a long argv each time (G19, run 20261120-1436-15e6)
   for (;;) {
-    while (a.length && /^[A-Za-z_]\w*=/.test(a[0])) { env.push(a[0]); const [k, ...v] = a.shift().split('='); vars.set(k, v.join('=')); }
-    if (!a.length) return { argv: [], env };
-    if (KEYWORDS.includes(a[0])) { a.shift(); continue; }
-    const name = a[0].split('/').pop();
+    while (s < a.length && /^[A-Za-z_]\w*=/.test(a[s])) { env.push(a[s]); const [k, ...v] = a[s++].split('='); vars.set(k, v.join('=')); }
+    if (s >= a.length) return { argv: [], env };
+    if (KEYWORDS.includes(a[s])) { s++; continue; }
+    const name = a[s].split('/').pop();
     if (name in WRAPPERS) {
-      a.shift();
-      while (a[0]?.startsWith('-')) {
-        const f = a.shift();
-        if (name === 'env' && f === '-S') { return { argv: [], env, chdir, script: a.join(' ') }; }
+      s++;
+      while (a[s]?.startsWith('-')) {
+        const f = a[s++];
+        if (name === 'env' && f === '-S') { return { argv: [], env, chdir, script: a.slice(s).join(' ') }; }
         if ((name === 'env' && /^(-C|--chdir(=|$))/.test(f)) || (name === 'sudo' && /^(-D|--chdir(=|$))/.test(f))) chdir = true;
-        if (WRAPPERS[name].includes(f)) { a.shift(); continue; }
+        if (WRAPPERS[name].includes(f)) { s++; continue; }
         // clustered short options (`env -vC dir`, `env -iS 'cmd'`): the first value-taking letter takes the rest or the next word
         const cl = /^-([A-Za-z0-9]{2,})$/.exec(f);
         if (cl && (name === 'env' || name === 'sudo')) {
           for (let i = 0; i < cl[1].length; i++) {
             const opt = `-${cl[1][i]}`, last = i === cl[1].length - 1;
             if ((name === 'env' && opt === '-C') || (name === 'sudo' && opt === '-D')) chdir = true;
-            if (name === 'env' && opt === '-S') return { argv: [], env, chdir, script: (last ? '' : cl[1].slice(i + 1) + ' ') + a.join(' ') };
-            if (WRAPPERS[name].includes(opt)) { if (last) a.shift(); break; }
+            if (name === 'env' && opt === '-S') return { argv: [], env, chdir, script: (last ? '' : cl[1].slice(i + 1) + ' ') + a.slice(s).join(' ') };
+            if (WRAPPERS[name].includes(opt)) { if (last) s++; break; }
           }
         }
         if (name === 'nice' && /^-\d+$/.test(f)) continue;
       }
-      if (name === 'timeout' && a.length) a.shift(); // DURATION
+      if (name === 'timeout' && s < a.length) s++; // DURATION
       continue;
     }
     break;
   }
+  a = a.slice(s);
   if (a[0]?.includes('/') && !a[0].endsWith('.mjs')) a[0] = a[0].split('/').pop();
   if (SHELLS.test(a[0])) {
     let k = 1;
@@ -280,21 +284,26 @@ const substitute = (argv, args) => argv.flatMap((w) => {
 /**
  * All simple commands, recursively expanded through `sh -c` / `eval` and through calls of shell functions and aliases
  * defined in the command (the body's commands with the call's arguments, as the shell runs them), normalized.
+ * G22 (run 20261120-1436-15e6): budget is classify()'s work budget ({left}, shared by the whole call; omitted: unlimited). The text
+ * parsed (one unit per 32 characters), the function map copied for each call and each expanded command spend it, and once it is
+ * spent nothing more is expanded, while every command parsed here is still returned.
  */
-export function commandsOf(src, depth = 0, known = new Map()) {
+export function commandsOf(src, budget = { left: Infinity }, depth = 0, known = new Map()) {
   const p = parseShell(src);
   const vars = new Map();
   const out = [];
   let text = p.text;
   const functions = new Map([...known, ...p.functions]);
+  budget.left -= known.size + (src.length >> 5);
   for (const c of p.commands) {
     if (c.argv[0] !== 'alias') continue;
     for (const def of c.argv.slice(1)) { const m = /^([^=\s]+)=([^]*)$/.exec(def); if (m) functions.set(m[1], `${m[2]} "$@"`); }
   }
   for (const c of p.commands) {
     const n = normalize(c.argv, vars, c.heredoc);
-    if (n.script !== undefined && depth < 5) {
-      const inner = commandsOf(n.script, depth + 1, functions);
+    if (n.script !== undefined && depth < 5 && budget.left >= 0) {
+      const inner = commandsOf(n.script, budget, depth + 1, functions);
+      budget.left -= inner.commands.length;
       out.push(...inner.commands.map((ic) => (n.chdir ? { ...ic, chdir: true } : ic)));
       text += ` ${inner.text} `;
       for (const [k, v] of inner.functions) functions.set(k, v);
@@ -302,9 +311,16 @@ export function commandsOf(src, depth = 0, known = new Map()) {
     // `exec 3> f` and a bare `> f` still write f, and a bare `K=V` sets a variable (exported under `set -a`): keep them as a no-op command (`:`)
     if (!n.argv.length) { if (c.redirects?.length || n.env?.length) out.push({ argv: [':'], redirects: c.redirects ?? [], env: n.env ?? [] }); continue; }
     out.push({ argv: n.argv, redirects: c.redirects ?? [], env: n.env ?? [], chdir: n.chdir });
-    if (functions.has(n.argv[0]) && depth < 5) {
-      for (const ic of commandsOf(functions.get(n.argv[0]), depth + 1, functions).commands) {
-        const argv = normalize(substitute(ic.argv, n.argv.slice(1)), new Map()).argv;
+    if (functions.has(n.argv[0]) && depth < 5 && budget.left >= 0) {
+      const inner = commandsOf(functions.get(n.argv[0]), budget, depth + 1, functions).commands, args = n.argv.slice(1);
+      // what "$@" or "$*" (all of the call's arguments) and $N (one of them) copy into the body is spent before it is made, like
+      // parsed text: one unit per word and per 32 characters (T2 review)
+      const size = args.reduce((s, a) => s + 1 + (a.length >> 5), 0);
+      const spend = (w) => { const p = POSITIONAL.exec(w)?.[1]; return !p || p === '0' ? 1 : '@*'.includes(p) ? size : 1 + ((args[p - 1]?.length ?? 0) >> 5); };
+      budget.left -= inner.length;
+      for (const ic of inner) {
+        if ((budget.left -= ic.argv.reduce((k, w) => k + spend(w), 0)) < 0) break;
+        const argv = normalize(substitute(ic.argv, args), new Map()).argv;
         if (argv.length) out.push({ argv, redirects: ic.redirects, env: ic.env ?? [] });
       }
     }

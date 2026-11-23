@@ -85,7 +85,7 @@ test('human status, block and cancel', () => {
   assert.match(out, /EXECUTING · mode quick/);
   assert.match(out, /\[IN_PROGRESS\] T1 mul/);
   assert.match(out, /^Guard: on; plan approval: on$/m, 'G13: the guard is on in the test home (G21: plan approval is on by default)');
-  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })), /^Guard: off \(mis setup guard on turns it on\); plan approval: on \(mis approve plan asks even with the guard off\)$/m, 'an empty home: guard off, plan approval on');
+  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })), /^Guard: off \(continue and config approvals are recorded with no guard question; mis setup guard on turns it on\); plan approval: on \(mis approve plan asks even with the guard off\)$/m, 'an empty home: guard off, plan approval on');
   const both = mkdtempSync(join(tmpdir(), 'mis-home-'));
   writeFileSync(join(both, 'config.json'), '{"planApproval":"off"}');
   assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: both } })), /^Guard: off \(approvals are recorded with no guard question; mis setup guard on turns it on\); plan approval: off \(mis setup plan-approval on turns it on\)$/m, 'both off: status reads the setting');

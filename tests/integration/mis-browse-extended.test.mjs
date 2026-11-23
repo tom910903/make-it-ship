@@ -25,8 +25,10 @@ const b = (...args) => mis(dir, ['browse', ...args], { env: ENV });
 const ok = (r) => { assert.equal(r.code, 0, `exit ${r.code}\n${r.err}${r.out}`); return r.json !== null && typeof r.json === 'object' ? r.json : r.out; };
 const failed = (r, re) => { assert.notEqual(r.code, 0, r.out); assert.match(r.err, re); return r; };
 const blocked = (r) => failed(r, /BLOCKED: no Chrome, Chromium or Edge/);
-// G15: the daemon and the CLI refusals say what each guard state does (the daemon cannot read the guard setting)
+// G15: the daemon and the CLI refusals say what each guard state does (the daemon cannot read the guard setting); G21 (run
+// 20261120-1436-15e6): the CLI refusal (mis.mjs) also names mis approve plan, which plan approval asks about with the guard off
 const STATES = /\(with the guard on it asks the user; with it off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation\)$/m;
+const CLI_STATES = /\(with the guard on it asks the user; with it off \(the default\) nothing asks first except mis approve plan while plan approval is on, so do it only when the user asked for it in this conversation\)$/m;
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const until = (fn, what, ms = 30000) => {
   const end = Date.now() + ms;
@@ -131,7 +133,7 @@ test('tab-each runs a command on every tab; credential commands are refused insi
   const f = join(out, 'c.json'); writeFileSync(f, JSON.stringify([['header', 'X-Mis-A:1']]));
   failed(b('chain', f), /header is not allowed inside chain/);
   const r2 = mis(dir, ['browse', 'cookies'], { env: { ...ENV, MIS_CLI: '/x/mis.mjs' } });
-  assert.match(failed(r2, /cannot run inside a check script/).err, STATES);
+  assert.match(failed(r2, /cannot run inside a check script/).err, CLI_STATES);
   ok(b('closetab'));
 });
 

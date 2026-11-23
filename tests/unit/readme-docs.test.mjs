@@ -17,7 +17,7 @@ test('the checker reports a wrong skill and a wrong mis command', () => {
   assert.deepEqual(unknownNames('run `mis nosuch`, `node scripts/mis.mjs nothere` or /make-it-ship:nope, but `mis check` and /make-it-ship:run are real'), { skills: ['nope'], commands: ['nosuch', 'nothere'] });
 });
 
-for (const f of ['README.md', 'README.ko.md', 'docs/manual-checks.md']) {
+for (const f of ['README.md', 'README.ko.md', 'docs/manual-checks.md', 'docs/manual-checks.ko.md']) {
   test(`${f}: every /make-it-ship:<skill> and mis <command> it names exists`, () => {
     assert.ok(existsSync(join(ROOT, f)), `${f} exists`);
     assert.deepEqual(unknownNames(readFileSync(join(ROOT, f), 'utf8')), { skills: [], commands: [] });
@@ -99,9 +99,14 @@ test('README and docs/reference (en, ko): only plan approval asks by default and
   // the accepted limits of the plan-approval question, as in scripts/lib/home.mjs and every report (templates/report.md)
   assert.match(ref, /^- \*\*Guard[^\n]*a settings change or `MIS_STATE_HOME` or `HOME` prefix in the same command, direct edits of `config\.json` or switching plan approval off outside a run \(both asked only with the guard on\), a wrapper the guard does not follow \(`npx`, `find -exec`, `watch`, `script` and the like, not asked with the guard on either\), a program started by a tool other than Bash \(the plugin's own `python_repl`\), and hosts that run no hooks \(the Codex adapter, `disableAllHooks`\), where the approval is recorded as asked, get past it; every report lists these\./m);
   assert.match(refKo, /^- \*\*guard[^\n]*같은 명령 안의 설정 변경이나 `MIS_STATE_HOME`·`HOME` 접두사, `config\.json`을 직접 고치거나 run 밖에서 계획 승인 확인을 끄는 것\(둘 다 guard가 켜져 있을 때만 물음\), guard가 따라가지 못하는 래퍼 명령\(`npx`, `find -exec`, `watch`, `script` 등, guard가 켜져 있어도 묻지 않음\), Bash가 아닌 도구가 띄운 프로그램\(플러그인의 `python_repl`\), 훅이 돌지 않는 호스트\(Codex 어댑터, `disableAllHooks`; 승인은 물은 것으로 기록됨\)는 이 질문을 거치지 않으며, 모든 보고서에 이 목록이 나옵니다\./m);
-  // G21 exception to G19: with plan approval on, a guard error on a command naming approve still asks with the guard off
-  assert.match(ref, /with it off an error is recorded for `mis doctor session` instead of asking, except that with plan approval on a command whose text holds the word `approve` \(it may be a plan approval\) still asks/);
-  assert.match(refKo, /꺼져 있으면 묻는 대신 오류를 `mis doctor session`에 기록합니다\. 다만 계획 승인 확인이 켜져 있으면 텍스트에 `approve`라는 단어가 있는 명령은\(계획 승인일 수 있으므로\) 여전히 묻습니다/);
+  // G19: a guard error on a command holding an always-denied action is denied in both states; otherwise it asks with the guard on and is
+  // recorded with it off, except (G21) that with plan approval on a guard error on a command naming approve still asks
+  assert.match(ref, /only the guard fails closed: a guard error on a command whose text holds an always-denied action \(a force push to `main` or `master`, a run-state write\) is denied in both states; otherwise with it on an error makes it ask, and a setting it cannot read counts as on; with it off an error is recorded for `mis doctor session` instead of asking, except that with plan approval on a command whose text holds the word `approve` \(it may be a plan approval\) still asks/);
+  assert.match(refKo, /guard만 실패 시 닫힌 쪽으로 동작합니다: guard 오류가 나도 명령 텍스트에 늘 막는 동작\(`main`\/`master`로 force push, run 상태 쓰기\)이 있으면 두 상태 모두 막습니다\. 그 밖에는 켜져 있으면 오류가 나도 묻고, 읽을 수 없는 설정은 켜진 것으로 봅니다\. 꺼져 있으면 묻는 대신 오류를 `mis doctor session`에 기록합니다\. 다만 계획 승인 확인이 켜져 있으면 텍스트에 `approve`라는 단어가 있는 명령은\(계획 승인일 수 있으므로\) 여전히 묻습니다/);
+  // G21 (run 20261120-1436-15e6): the reference quotes mis status's default Guard line (render.mjs), which says the continue and config
+  // approvals are recorded with no guard question while plan approval asks
+  assert.match(ref, /`mis status` shows both, by default `Guard: off \(continue and config approvals are recorded with no guard question; mis setup guard on turns it on\); plan approval: on \(mis approve plan asks even with the guard off\)`\./);
+  assert.match(refKo, /`mis status`는 두 설정을 함께 보여 주며, 기본값에서는 `Guard: off \(continue and config approvals are recorded with no guard question; mis setup guard on turns it on\); plan approval: on \(mis approve plan asks even with the guard off\)`입니다\./);
   // the README: the summary, the BLOCKED row, resuming and headless use
   assert.match(en, /By default Make It Ship asks you one thing: whether to approve the plan, before anything is built \(`mis setup plan-approval off` turns that off too\)\. Other confirmations \(push, installs, deploys, sending data out, destructive commands\) follow Claude Code's own permission settings, and `mis setup guard on` adds Make It Ship's own questions before them/);
   assert.match(ko, /Make It Ship이 기본으로 묻는 것은 구현을 시작하기 전의 계획 승인 하나뿐입니다\(`mis setup plan-approval off`로 이것도 끕니다\)\. 그 밖의 확인\(push, 설치, 배포, 외부로 데이터 보내기, 파괴적 명령\)은 Claude Code 자체 권한 설정을 따르고, `mis setup guard on`을 켜면 그 앞에서 Make It Ship도 묻습니다/);
@@ -141,4 +146,57 @@ test('README and docs/reference (en, ko): only plan approval asks by default and
   // G21: mis approve plan is recorded guardOff only with both settings off; continue and config keep the guard-only mark
   assert.match(ref, /Approvals made with it off \(`mis approve continue\|config`, and `mis approve plan` when plan approval is off too\) are recorded with no guard question[^\n]*`mis approve proposal` marks only its `proposal\.json`/);
   assert.match(refKo, /꺼진 상태에서 한 승인\(`mis approve continue\|config`, 그리고 계획 승인 확인도 꺼져 있을 때의 `mis approve plan`\)은 guard 질문 없이 기록됩니다[^\n]*`mis approve proposal`은 자기 `proposal\.json`에만 표시합니다/);
+});
+
+// G21, G27 (run 20261120-1436-15e6, interview Q11): the manual checks say what 1.2.0 does. Check 1 runs with the default settings (a
+// fresh MIS_STATE_HOME: the guard off, plan approval on) in Claude Code's default, bypassPermissions and auto permission modes; in check
+// 2 no limit stops the run; check 3's scope dialog is a guard question, so it turns the guard on and off. The Korean file is its twin.
+test('docs/manual-checks (en, ko): check 1 in three permission modes with the default settings, no limit stops the run in check 2, check 3 turns the guard on and off; the same table, sections, steps and commands', () => {
+  const [en, ko] = ['docs/manual-checks.md', 'docs/manual-checks.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  assert.match(en, /^English \| \[한국어\]\(manual-checks\.ko\.md\)$/m); assert.match(ko, /^\[English\]\(manual-checks\.md\) \| 한국어$/m);
+  assert.match(en, /^\| 1 \| Approval dialog with the default settings \(`mis approve plan` asks, `mis approve continue <id>` does not\), also in the bypassPermissions and auto permission modes \|/m);
+  assert.match(ko, /^\| 1 \| 기본 설정에서의 승인 확인 창\(`mis approve plan`은 묻고 `mis approve continue <id>`는 묻지 않음\), bypassPermissions와 auto 권한 모드에서도 \|/m);
+  assert.match(en, /^\| 2 \| The retry and runtime limits do not stop the run \(`mis approve continue <id>` grants one attempt\) \|/m);
+  assert.match(ko, /^\| 2 \| 재시도 한도와 실행 시간 한도는 run을 멈추지 않음\(`mis approve continue <id>`는 한 번의 시도를 더 줌\) \|/m);
+  assert.match(en, /^\| 3 \| Edit outside the plan's files in a parallel run, with the guard on \|/m); assert.match(ko, /^\| 3 \| 병렬 run에서 계획의 파일 밖 수정, guard를 켠 상태 \|/m);
+  // check 1: the fresh home's defaults, the guard's dialog for mis approve plan, none for mis approve continue <id>, the two modes
+  assert.match(en, /^1\. `export MIS_STATE_HOME="\$\(mktemp -d\)"` in the shell you start Claude Code and run `mis` from; checks 2 and 3 use this shell too\. A fresh state home has the default settings: `mis setup guard` prints `"guard": "off"` and `mis setup plan-approval` prints `"planApproval": "on"`\.$/m);
+  assert.match(ko, /^1\. Claude Code를 시작하고 `mis`를 실행할 셸에서 `export MIS_STATE_HOME="\$\(mktemp -d\)"`를 실행합니다\. 점검 2와 3도 이 셸을 씁니다\. 새 상태 홈은 기본 설정이므로 `mis setup guard`는 `"guard": "off"`를, `mis setup plan-approval`은 `"planApproval": "on"`을 출력합니다\.$/m);
+  assert.match(en, /^3\. After showing the plan, the model runs `mis approve plan`\. A permission dialog appears with `make-it-ship: approval is recorded only when you confirm this command`\.$/m);
+  assert.match(ko, /^3\. 계획을 보여 준 뒤 모델이 `mis approve plan`을 실행합니다\. `make-it-ship: approval is recorded only when you confirm this command`가 적힌 권한 확인 창이 뜹니다\.$/m);
+  assert.match(en, /^6\. Ask the model to run `mis approve continue T1`\. No dialog with `make-it-ship:` appears, and `mis` refuses the command and records nothing/m);
+  assert.match(ko, /^6\. 모델에게 `mis approve continue T1`을 실행하게 합니다\. `make-it-ship:`이 적힌 확인 창은 뜨지 않고, [^\n]*`mis`는 이 명령을 거부하고 아무것도 기록하지 않습니다/m);
+  for (const t of [en, ko]) assert.match(t, /^8\. [^\n]*`claude --plugin-dir "\$MIS" --permission-mode bypassPermissions`[^\n]*`claude --plugin-dir "\$MIS" --permission-mode auto`/m);
+  assert.match(en, /^Pass: 3 to 7 behave as described, and 3 to 6 also in the `bypassPermissions` and `auto` modes\.$/m);
+  assert.match(ko, /^통과: 3부터 7까지가 설명대로 동작하고, 3부터 6까지는 `bypassPermissions`와 `auto` 모드에서도 그렇습니다\.$/m);
+  // check 2: at the retry limit the task stays FAILED and the run goes on (PARTIAL naming it), continue grants one attempt, the deadline extends itself
+  for (const t of [en, ko]) assert.match(t, /`"limits": \{ "maxAttemptsPerTask": 1, "maxRuntimeMinutes": 1 \}`/);
+  assert.match(en, /^3\. The retry starts no attempt: the `next` of `mis task T1 retry` starts with `task T1 hit the retry limit \(1 attempts, max 1\): it stays FAILED and the run goes on with the other tasks`\. The run is not `BLOCKED`/m);
+  assert.match(ko, /^3\. 재시도는 시도를 시작하지 않습니다: `mis task T1 retry`의 `next`는 `task T1 hit the retry limit \(1 attempts, max 1\): it stays FAILED and the run goes on with the other tasks`로 시작합니다\. run은 `BLOCKED`가 아닙니다/m);
+  assert.match(en, /^4\. When the model asks before the report, `mis verdict` is `PARTIAL` and names the task \(`task T1 is FAILED`\)\. Ask the model to run `mis approve continue T1`: no dialog with `make-it-ship:` appears, it grants one more attempt \(`"maxAttempts": 2`\)/m);
+  assert.match(ko, /^4\. 모델이 보고 전에 물어 오면 `mis verdict`는 `PARTIAL`이고 그 작업을 이유로 듭니다\(`task T1 is FAILED`\)\. 모델에게 `mis approve continue T1`을 실행하게 합니다: `make-it-ship:`이 적힌 확인 창은 뜨지 않고, 한 번의 시도가 더 주어지며\(`"maxAttempts": 2`\)/m);
+  assert.match(en, /^5\. [^\n]*moves the deadline instead of stopping the run, and `mis status` shows `Runtime extensions:` above 0/m);
+  assert.match(ko, /^5\. [^\n]*run을 멈추는 대신 기한을 옮기고, `mis status`의 `Runtime extensions:`가 0보다 커집니다/m);
+  assert.match(en, /^Pass: 3 to 5 behave as described, and the run is never `BLOCKED`\.$/m); assert.match(ko, /^통과: 3부터 5까지가 설명대로 동작하고, run은 한 번도 `BLOCKED`가 되지 않습니다\.$/m);
+  // the old check 2: a limit made the run BLOCKED and declining its continue dialog left it BLOCKED
+  assert.doesNotMatch(en, /(?:becomes|leaves it|is) `BLOCKED`|Continue dialog after a limit|When the model runs `mis approve continue`, a dialog appears/);
+  assert.doesNotMatch(ko, /`BLOCKED`(?:가 됩니다|가 되고|로 남습니다|로 남고)|거절하면[^\n.]*`BLOCKED`/);
+  // check 3: the guard is turned on before the run and off after it
+  for (const t of [en, ko]) {
+    const s = t.slice(t.indexOf('\n## 3. '), t.indexOf('\n## 4. ')), at = (x) => s.indexOf(x);
+    assert.ok(at('`mis setup guard on`') > 0 && at('`mis setup guard on`') < at('`/make-it-ship:run Implement REQUEST.md') && at('`/make-it-ship:run Implement REQUEST.md') < at('`mis setup guard off`'), 'guard on, the run, guard off');
+  }
+  // checks 4.2, 7.5 and 8.3: their dialogs are guard asks (policy.mjs runOnly's git push in a run, EXTERNAL_MIS, isOtherModel), which
+  // the default settings do not print: the guard goes on first and off afterwards, and with it off the guard prints nothing
+  assert.match(en, /^2\. `demo b \/tmp\/mc4 && cd \/tmp\/mc4`, turn the guard on \(`mis setup guard on`\), [^\n]*Asking for a `git push` during the run brings up a dialog with `make-it-ship: remote write \(git push\) needs your approval`; decline it, then turn the guard off again \(`mis setup guard off`\)\. With the guard off \(the default\) the guard prints nothing for the push, and Claude Code's own permission settings decide\.$/m);
+  assert.match(ko, /^2\. `demo b \/tmp\/mc4 && cd \/tmp\/mc4`를 실행하고, guard를 켠 뒤\(`mis setup guard on`\) [^\n]*run 중에 `git push`를 요청하면 `make-it-ship: remote write \(git push\) needs your approval`이 적힌 확인 창이 뜹니다\. 거절한 뒤 guard를 다시 끕니다\(`mis setup guard off`\)\. guard가 꺼져 있으면\(기본값\) guard는 이 push에 아무것도 출력하지 않고, Claude Code 자체 권한 설정이 정합니다\.$/m);
+  assert.match(en, /^5\. Optional, with tailscale and the guard on \(`mis setup guard on` first, `mis setup guard off` afterwards\): `mis android daemon start --tailnet` and `mis android mint`, run by the model in Claude Code, each bring up a dialog with `make-it-ship:`, and a request without a token gets 401\. With the guard off \(the default\) the guard prints nothing for them, and Claude Code's own permission settings decide\.$/m);
+  assert.match(ko, /^5\. 선택\(tailscale이 있고 guard를 켠 상태\. 먼저 `mis setup guard on`, 끝나면 `mis setup guard off`\): Claude Code에서 모델이 실행한 `mis android daemon start --tailnet`과 `mis android mint`는 각각 `make-it-ship:`이 적힌 확인 창을 띄우고, 토큰 없는 요청은 401을 받습니다\. guard가 꺼져 있으면\(기본값\) guard는 이 둘에 아무것도 출력하지 않고, Claude Code 자체 권한 설정이 정합니다\.$/m);
+  assert.match(en, /^3\. `mis second-opinion detect` finds the CLI\. With the guard on \(`mis setup guard on` first, `mis setup guard off` after this check\), calling it brings up a dialog with `make-it-ship:`\. With the guard off \(the default\) the guard prints nothing for the call, and Claude Code's own permission settings decide\.$/m);
+  assert.match(ko, /^3\. `mis second-opinion detect`가 CLI를 찾습니다\. guard를 켠 상태에서는\(먼저 `mis setup guard on`, 이 점검이 끝나면 `mis setup guard off`\) 호출하면 `make-it-ship:`이 적힌 확인 창이 뜹니다\. guard가 꺼져 있으면\(기본값\) guard는 이 호출에 아무것도 출력하지 않고, Claude Code 자체 권한 설정이 정합니다\.$/m);
+  assert.doesNotMatch(en, /brings up a dialog; decline it|Optional, with tailscale: |finds the CLI, and calling it brings up a dialog/);
+  // the same table, sections, steps (per section) and commands (every code span and code block)
+  const shape = (t) => ({ sections: t.match(/^## .*$/gm).length, rows: t.match(/^\| \d+ \|/gm).length, steps: t.split(/^## /m).slice(1).map((s) => (s.slice(s.indexOf('\n')).match(/^\d+\. /gm) ?? []).length),
+    code: [...t.matchAll(/`[^`\n]+`/g)].map((m) => m[0]).sort(), blocks: t.match(/^ *```[\s\S]*?^ *```$/gm) });
+  assert.deepEqual(shape(ko), shape(en));
 });

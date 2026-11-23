@@ -2,13 +2,13 @@
 // No real gh or tmux: deploy runs get a PATH without gh unless a fake one is planted; tmux is a fake script.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { readFileSync, writeFileSync, existsSync, chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, chmodSync, mkdtempSync, rmSync, readdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeRepo, mis, git, fakeHome, MIS, SYS_PATH } from '../helpers.mjs';
+import { makeRepo, mis, git, fakeHome, MIS, SYS_PATH, GUARD } from '../helpers.mjs';
 
 const run = mis;
 const NOGH = { env: { PATH: SYS_PATH } };
@@ -265,7 +265,7 @@ const exited = (log) => existsSync(log) && /mis-detach EXIT=/.test(readFileSync(
 
 test('mis detach --lock: jobs with the same lock run one after another; a dead holder\'s lock is reclaimed; caffeinate wraps the job when present', async () => {
   const dir = makeRepo(), h = fakeHome(), tmp = mkdtempSync(join(tmpdir(), 'mis-lock-'));
-  writeFileSync(join(h.bin, 'caffeinate'), `#!/bin/sh\necho "caffeinate $1" >> "${tmp}/caf"\nshift\nexec "$@"\n`); chmodSync(join(h.bin, 'caffeinate'), 0o755);
+  writeFileSync(join(h.bin, 'caffeinate'), `#!/bin/sh\necho "caffeinate $1" >> "${tmp}/caf"\nshift\n[ "$1" = -- ] && shift\nexec "$@"\n`); chmodSync(join(h.bin, 'caffeinate'), 0o755);
   const env = { env: { ...h.env, PATH: `${h.bin}:${SYS_PATH}` } };
   const order = join(tmp, 'order'), gate = join(tmp, 'gate');
   // job 1 holds the lock until the test creates the gate file; no sleeps decide the outcome
@@ -291,11 +291,41 @@ test('mis detach --lock: jobs with the same lock run one after another; a dead h
 
 test('mis detach --timeout kills the whole job, also when a wrapper (like caffeinate) does not exec into it', async () => {
   const dir = makeRepo(), h = fakeHome(), tmp = mkdtempSync(join(tmpdir(), 'mis-to-')), pidFile = join(tmp, 'pid');
-  writeFileSync(join(h.bin, 'caffeinate'), '#!/bin/sh\nshift\n"$@"\nexit $?\n'); chmodSync(join(h.bin, 'caffeinate'), 0o755); // a child, not exec
+  writeFileSync(join(h.bin, 'caffeinate'), '#!/bin/sh\nshift\n[ "$1" = -- ] && shift\n"$@"\nexit $?\n'); chmodSync(join(h.bin, 'caffeinate'), 0o755); // a child, not exec
   const env = { env: { ...h.env, PATH: `${h.bin}:${SYS_PATH}` } };
   const r = ok(mis(dir, ['detach', '--timeout', '1s', '--', 'sh', '-c', `echo $$ > "${pidFile}"; exec sleep 300`], env));
   await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim());
   const pid = Number(readFileSync(pidFile, 'utf8'));
   await until(() => /mis-detach TIMEOUT/.test(readFileSync(r.log, 'utf8')));
   await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
+});
+
+// G23 (run 20261120-1436-15e6): the job's first word is its program, as the guard reads it (policy.mjs misInner), also under caffeinate
+test('G23: mis detach hands caffeinate -i -- and then the job\'s words; without caffeinate the words run as they are, so a leading -- is the program either way', async () => {
+  const dir = makeRepo(), h = fakeHome(), tmp = mkdtempSync(join(tmpdir(), 'mis-caf-'));
+  writeFileSync(join(h.bin, 'caffeinate'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${tmp}/args"\n`); chmodSync(join(h.bin, 'caffeinate'), 0o755); // records, runs nothing
+  for (const [job, handed] of [['-- echo x', '-i -- -- echo x'], ['-t 5 echo x', '-i -- -t 5 echo x']]) {
+    const r = ok(mis(dir, ['detach', '--', ...job.split(' ')], { env: { ...h.env, PATH: `${h.bin}:${SYS_PATH}` } }));
+    assert.equal(r.caffeinate, true); await until(() => exited(r.log));
+    assert.equal(readFileSync(join(tmp, 'args'), 'utf8'), `${handed.replaceAll(' ', '\n')}\n`, job);
+  }
+  // SYS_PATH keeps /usr/bin, which holds caffeinate on macOS: a PATH of its links without it
+  const bare = mkdtempSync(join(tmpdir(), 'mis-no-caf-'));
+  for (const f of readdirSync(SYS_PATH)) if (f !== 'caffeinate') symlinkSync(join(SYS_PATH, f), join(bare, f));
+  const r = ok(mis(dir, ['detach', '--', '--', 'echo', 'x'], { env: { ...h.env, PATH: bare } }));
+  assert.equal(r.caffeinate, false); await until(() => exited(r.log));
+  const text = readFileSync(r.log, 'utf8');
+  assert.match(text, /spawn -- ENOENT\n### mis-detach EXIT=127 ###/); assert.doesNotMatch(text, /^x$/m, 'echo did not run');
+});
+
+test('G23: the guard keeps its decisions, guard on and off: mis detach -- -- git push --force origin main is allowed (its program is --), mis detach -- git push --force origin main is denied', () => {
+  const dir = makeRepo();
+  for (const config of ['{ "guard": "on" }', null]) {
+    const home = mkdtempSync(join(tmpdir(), 'mis-home-'));
+    if (config) writeFileSync(join(home, 'config.json'), config);
+    const hook = (command) => spawnSync(process.execPath, [GUARD], { input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: dir }), encoding: 'utf8', env: { ...process.env, MIS_STATE_HOME: home } }).stdout.trim();
+    assert.equal(hook('mis detach -- -- git push --force origin main'), '', `nothing printed (${config})`);
+    assert.equal(JSON.parse(hook('mis detach -- git push --force origin main')).hookSpecificOutput.permissionDecision, 'deny', config);
+    assert.deepEqual(readFileSync(join(home, 'trace.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).decision), ['allow', 'deny'], config);
+  }
 });

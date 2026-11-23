@@ -50,6 +50,8 @@ export function retroMetrics(runs, { sinceMs = 0 } = {}) {
     rootCauses: rs.flatMap((r) => ev(r, 'note')).filter((e) => e.kind === 'rootcause').length,
     resumes: rs.flatMap((r) => ev(r, 'resume')).length,
     blockedReasons: rs.flatMap((r) => ev(r, 'block')).map((e) => e.reason),
+    // G27 (run 20261120-1436-15e6): every refused retry records the limit event again, so a task counts once per run
+    retryLimitHits: rs.flatMap((r) => [...new Set(ev(r, 'limit').map((e) => e.task))].map((task) => ({ run: r.state.runId, task }))),
     reviewBlocking,
     reviewers,
     medianMinutes: minutes.length ? Math.round(median(minutes) * 10) / 10 : 0,
@@ -65,10 +67,12 @@ export function renderRetro(m, date) {
   if (m.blockedReasons.length) improve.push(`차단된 run의 사유: ${m.blockedReasons.join('; ')} — 사전에 환경 요구사항을 확인할 수 있었는지 검토`);
   if (m.checks.blocked) improve.push(`실행할 수 없었던 check ${m.checks.blocked}회 — 도구 설치나 check 정의 점검`);
   if (m.retries) improve.push(`재시도 ${m.retries}회 — 같은 실패 유형이 반복되는지 학습 기록(mis learn) 후보`);
+  if (m.retryLimitHits.length) improve.push(`재시도 상한에 닿은 작업 ${m.retryLimitHits.length}개: ${m.retryLimitHits.map((h) => `${h.run} ${h.task}`).join(', ')} — 작업이 너무 컸거나 수용 기준이 모호했는지 검토`);
   const L = [`# Make It Ship 회고 — ${date}`, '', '## 지표 (기계 집계)', '', '| 항목 | 값 |', '|---|---|',
     `| 실행 수 | ${m.runs} |`, `| 최종 상태 | ${JSON.stringify(m.finalStates)} |`, `| 최종 판정 | ${JSON.stringify(m.finalVerdicts)} |`,
     `| 모드 | ${JSON.stringify(m.modes)} |`, `| check 실행 / 실패 / 실행 불가 | ${m.checks.total} / ${m.checks.failed} / ${m.checks.blocked} |`,
     `| 실패→통과 | ${m.checks.failToPass} |`, `| 재시도 / 원인 기록 / 재개 | ${m.retries} / ${m.rootCauses} / ${m.resumes} |`,
+    `| 재시도 상한에 닿은 작업 | ${m.retryLimitHits.length} |`,
     `| run 소요 시간 중앙값(분) | ${m.medianMinutes} |`,
     `| 리뷰어 적중률 (BLOCKING/MAJOR를 찾은 리뷰) | ${Object.entries(m.reviewers ?? {}).map(([k, r]) => `${k} ${r.hits}/${r.reviews}`).join(', ') || '-'} |`, '',
     '## 잘한 점', ...(wins.length ? wins.map((w) => `- ${w}`) : ['- (지표에서 도출된 항목 없음)']), '',

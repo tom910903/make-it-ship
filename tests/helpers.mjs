@@ -95,5 +95,14 @@ export async function browserLock() {
   }
 }
 
+/** A directory to put first on PATH whose git appends each call's arguments to a log and runs the real git; with sleep, a git log
+ *  call sleeps that many seconds instead (a pre-push secret scan that does not finish). calls() reads the log. */
+export function gitShim(sleep = 0) {
+  const dir = mkdtempSync(join(tmpdir(), 'mis-git-shim-')), log = join(dir, 'calls.log');
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(dir, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n${sleep ? `[ "$1" = log ] && exec sleep ${sleep}\n` : ''}exec '${real}' "$@"\n`, { mode: 0o755 });
+  return { dir, calls: () => { try { return readFileSync(log, 'utf8').split('\n').filter(Boolean); } catch { return []; } } };
+}
+
 /** A passing code review for a test run: a body that names every file of the repo, so it cites whatever the run changed. */
 export const passingReview = (dir) => `VERDICT: SHIP\nBLOCKING: 0\nMAJOR: 0\n\nReviewed ${git(dir, 'ls-files', '-co', '--exclude-standard').split('\n').join(', ')}: no issues found.\n`;

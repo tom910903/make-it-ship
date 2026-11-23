@@ -133,6 +133,8 @@ test('Codex adapter: mis-based flow, honest about missing guard hooks, only real
   const t = read('adapters/codex/AGENTS.md');
   assert.match(t, /no PreToolUse|guard hooks? (do|does) not run|not enforced/i);
   assert.match(t, /mis approve plan/);
+  // G27 (run 20261120-1436-15e6): mis approve continue takes the task id (one more attempt for a task at its retry limit)
+  assert.match(t, /ask them to run `mis approve plan` \(or `mis approve continue <id>`\) themselves/);
   for (const m of t.matchAll(/`mis ([a-z-]+)/g)) assert.ok(commands[m[1]], `unknown mis command ${m[1]}`);
   for (const m of t.matchAll(/skills\/run\/phases\/([a-z-]+)\.md/g)) assert.ok(existsSync(join(ROOT, `skills/run/phases/${m[1]}.md`)), m[0]);
 });
@@ -504,13 +506,15 @@ test('after plan approval nothing waits: phases, loop, resume, team and the exec
     "a refusal names the gate to fix). By default `mis approve plan` shows the user the guard's dialog, even with the guard off; their confirmation is the approval (with the guard and plan approval both off it runs with no question).",
     '4. Whenever you stop (finished, BLOCKED, or waiting for plan approval), run `mis verdict`');
   has('skills/team/SKILL.md', "The retry limit is enforced by `mis`: at the limit the retry starts no attempt and the task stays FAILED while the run goes on; leave it out of the fix round (`mis approve continue <id>`, one more attempt before the report, is the user's call) and list it in the report.");
+  // run 20261120-1436-15e6 (T6): parallel work needs a committed tree; in a run nothing waits for the user to allow a commit of their work
+  has('skills/run/phases/parallel.md', '2. The main working tree must be committed (task worktrees start from `HEAD`). In a run, do not wait for the user: with uncommitted changes in the tree, implement sequentially instead of committing them.');
   // the old sentences: a retry limit stops the run for the user, a runtime limit needs mis approve continue, and with the guard off
   // mis approve plan runs with no question (without saying plan approval is off)
   const OLD = [/blocks the run when the retry limit/, /retry limit still stops the run/, /runtime limit is lifted with `mis approve continue`/, /a runtime-limit `mis approve continue`/,
     /a retry limit is lifted only by the user/, /the run is BLOCKED for the user/, /at a runtime limit \(run `mis approve continue`\)/, /guard off: it runs with no question/,
     /With it off nothing asks: after showing the plan/, /with it off, it runs with no question and is recorded with no guard question/, /with it off, only at a retry limit/,
     /use the debug phase or ask the user/, /Stop and ask the user after 5 fixes/, /scope change: tell the user/, /If `mis` blocks the run on a limit/, /with the guard on it would ask the user, who is away/,
-    /Accessibility Scanner\): ask the user to run it/, /system setting: ask the user to turn it on and off/];
+    /Accessibility Scanner\): ask the user to run it/, /system setting: ask the user to turn it on and off/, /Ask the user before committing their work\./];
   for (const f of [...readdirSync(join(ROOT, 'skills'), { recursive: true }).filter((x) => x.endsWith('.md')).map((x) => `skills/${x}`), ...readdirSync(join(ROOT, 'agents')).map((x) => `agents/${x}`)]) {
     for (const re of OLD) assert.doesNotMatch(read(f), re, f);
   }
