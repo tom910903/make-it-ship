@@ -139,7 +139,7 @@ export function android([sub, ...rest], cwd) {
   if (sub === 'daemon') return daemon(args);
   if (sub === 'mint') return relay.mint(args);
   if (sub === 'tokens') return relay.tokens(args);
-  if (!ON_DEVICE[sub]) return fail(USAGE);
+  if (!Object.hasOwn(ON_DEVICE, sub)) return fail(USAGE);
   const serial = pickSerial(flag(args, '--serial'));
   return ON_DEVICE[sub](args, cwd, serial);
 }

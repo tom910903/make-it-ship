@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { styleRules, normalizeStyle, STYLE_LEVELS } from '../../scripts/lib/style.mjs';
@@ -43,4 +43,19 @@ test('mis style: shows, sets the session level, and stores the default; bad leve
   assert.equal(mis(dir, ['style'], { env: { MIS_STATE_HOME: fresh } }).json.level, 'lite', 'no session level → configured default');
   writeFileSync(join(fresh, 'config.json'), '{not json');
   assert.equal(mis(dir, ['style'], { env: { MIS_STATE_HOME: fresh } }).json.level, 'full', 'broken config falls back to full');
+});
+
+// G29 (run 20261126-1452-c604): style aliases are looked up by own key. Before, mis style default constructor or __proto__ stored Object or
+// Object.prototype as the default, which erased the user's default from config.json (toString was safe: the level is lowercased first);
+// now each fails with the usage and config.json stays as it was.
+test('G29: mis style default toString, constructor and __proto__ fail like an unknown level and leave config.json as it was', () => {
+  const dir = makeRepo(), h = home(), env = { MIS_STATE_HOME: h }, file = join(h, 'config.json'), text = JSON.stringify({ style: { default: 'lite' } });
+  writeFileSync(file, text);
+  const unknown = mis(dir, ['style', 'default', 'nosuch'], { env });
+  assert.equal(unknown.code, 1); assert.match(unknown.err, /usage: mis style default </);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = mis(dir, ['style', 'default', name], { env });
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+    assert.equal(readFileSync(file, 'utf8'), text, name);
+  }
 });

@@ -50,6 +50,27 @@ test('bench of a failing command reports FAILED, undefined check is an error', (
   assert.notEqual(mis(dir, ['bench', 'nope']).code, 0);
 });
 
+// G29 (run 20261126-1452-c604): mis bench looks the check up by own key. Before, toString, constructor and __proto__ passed as checks and
+// failed with "Cannot read properties of undefined (reading '0')"; now each is an undefined check.
+test('G29: mis bench toString, constructor and __proto__ fail like an undefined check', () => {
+  const dir = makeRepo({ '.make-it-ship.json': CFG });
+  ok(mis(dir, ['start', '--input', 'x']));
+  const unknown = mis(dir, ['bench', 'nosuch']);
+  assert.deepEqual([unknown.code, unknown.err], [1, 'mis bench: check "nosuch" is not defined in .make-it-ship.json\n']);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = mis(dir, ['bench', name]);
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+  }
+});
+
+// G29, critic round 2 (run 20261126-1452-c604): without a .make-it-ship.json there is no check table, and looking a name up must not throw
+test('G29: without a .make-it-ship.json, mis bench x fails with check "x" is not defined', () => {
+  const dir = makeRepo();
+  ok(mis(dir, ['start', '--input', 'x']));
+  const r = mis(dir, ['bench', 'x']);
+  assert.deepEqual([r.code, r.out, r.err], [1, '', 'mis bench: check "x" is not defined in .make-it-ship.json\n']);
+});
+
 test('bench thresholds: +20% WARN, +50% REGRESSION, first measurement is the baseline, failures are FAILED', () => {
   assert.deepEqual(benchStatus(100, undefined), { deltaPct: null, status: 'BASELINE' });
   assert.deepEqual(benchStatus(115, 100), { deltaPct: 15, status: 'OK' });

@@ -81,7 +81,8 @@ export function relayFamily(family) {
   function mint(argv) {
     const args = [...argv];
     const ttl = duration(flag(args, '--ttl') ?? '24h', '--ttl'), [name] = args;
-    if (!/^[\w.-]+$/.test(name ?? '')) fail(`usage: mis ${family} mint <agent-name> [--ttl 24h]`);
+    // __proto__ is no key: assigning it sets the list's prototype, so the token would be shown and never stored
+    if (!/^[\w.-]+$/.test(name ?? '') || name === '__proto__') fail(`usage: mis ${family} mint <agent-name> [--ttl 24h]`);
     const token = randomBytes(24).toString('base64url'), list = readJson(allowlist(), {});
     list[name] = { hash: hash(token), expiresAt: new Date(Date.now() + ttl).toISOString() };
     writeFileSync(allowlist(), JSON.stringify(list, null, 2));
@@ -91,7 +92,7 @@ export function relayFamily(family) {
 
   function tokens([sub, name]) {
     const list = readJson(allowlist(), {});
-    if (sub === 'revoke') { if (!list[name]) fail(`no token for ${name}`); delete list[name]; writeFileSync(allowlist(), JSON.stringify(list, null, 2)); return { revoked: name }; }
+    if (sub === 'revoke') { if (!Object.hasOwn(list, name) || !list[name]) fail(`no token for ${name}`); delete list[name]; writeFileSync(allowlist(), JSON.stringify(list, null, 2)); return { revoked: name }; }
     return { tokens: Object.entries(list).map(([n, e]) => ({ name: n, expiresAt: e.expiresAt, expired: Date.parse(e.expiresAt) <= Date.now() })) };
   }
 

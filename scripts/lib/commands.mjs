@@ -277,7 +277,7 @@ function interview([sub, ...rest], cwd) {
   if (sub === 'add') {
     const q = readJsonArg(cwd, rest[0]);
     if (typeof q.question !== 'string' || !q.question.trim()) fail('interview item needs "question"');
-    if (!LEVEL_ORDER[q.impact]) fail('interview item needs "impact": HIGH|MED|LOW');
+    if (!Object.hasOwn(LEVEL_ORDER, q.impact)) fail('interview item needs "impact": HIGH|MED|LOW');
     if (q.qid !== undefined && !/^[a-z0-9][a-z0-9-]{1,63}$/.test(q.qid)) fail('"qid" must be kebab-case (a stable id for question preferences)');
     // plan-tune: a skip preference resolves non-HIGH items with their stated default; HIGH items are always asked.
     const skipped = filterQuestions([q], questionPrefs(cwd)).skip.length > 0;
@@ -495,7 +495,7 @@ async function check([name], cwd) {
   mkdirSync(join(dir, 'running'), { recursive: true });
   writeFileSync(`${marker}.tmp`, JSON.stringify({ pid: process.pid, id, check: name, startedAt: new Date().toISOString() }));
   renameSync(`${marker}.tmp`, marker);
-  const def = cfg.config?.checks[name];
+  const checks = cfg.config?.checks ?? {}, def = Object.hasOwn(checks, name) ? checks[name] : undefined;
   const rec = { id, check: name, argv: def?.argv ?? null, exitCode: null, status: 'BLOCKED', reason: null,
     treeHash: treeHash(root), configHash: cfg.configHash, log: `logs/${id}.log`, startedAt: new Date().toISOString(), endedAt: null };
   let output = '';
@@ -871,7 +871,7 @@ async function bench(args, cwd) {
   const [name] = args;
   if (!name || !Number.isInteger(runs) || runs < 1 || runs > 50) fail('usage: mis bench <check> [--runs 1-50]');
   const root = repoRoot(cwd);
-  const def = loadConfig(root).config?.checks[name];
+  const checks = loadConfig(root).config?.checks ?? {}, def = Object.hasOwn(checks, name) ? checks[name] : undefined;
   if (!def) fail(`check "${name}" is not defined in .make-it-ship.json`);
   const times = [];
   let failed = null;
@@ -895,7 +895,7 @@ async function bench(args, cwd) {
 }
 
 function ios([sub, ...rest], cwd) {
-  if (iosExtra[sub]) return iosExtra[sub](rest, cwd);
+  if (Object.hasOwn(iosExtra, sub)) return iosExtra[sub](rest, cwd);
   if (sub === 'bridge-scan') {
     const files = bridgeScan(repoRoot(cwd));
     return { files, clean: files.length === 0 };

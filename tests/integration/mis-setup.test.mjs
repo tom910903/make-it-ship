@@ -232,3 +232,22 @@ test('G21: config get planApproval returns the state the guard uses, also when c
     assert.equal(get(), want, config);
   }
 });
+
+// G29 (run 20261126-1452-c604): mcp-setup and config look names up by own key. Before, mcp-setup add toString (constructor, __proto__)
+// failed with "Cannot read properties of undefined (reading 'map')", mcp-setup list left servers registered under those names out of
+// other, config get toString and constructor printed on, config get __proto__ failed with "state is not a function" and config set
+// failed with "is not a function"; now each is an unknown name.
+test('G29: mcp-setup add and config get|set refuse toString, constructor and __proto__ like an unknown name; mcp-setup list counts servers registered under them as other', () => {
+  const h = fakeHome(), names = ['toString', 'constructor', '__proto__'];
+  // JSON text: in an object literal __proto__ sets the prototype instead of adding a key
+  const dir = makeRepo({ '.mcp.json': `{ "mcpServers": { ${['nosuch', ...names].map((n) => `"${n}": { "command": "x" }`).join(', ')} } }` });
+  assert.deepEqual(ok(mis(dir, ['mcp-setup', 'list'], { env: h.env })).other, ['nosuch', ...names]);
+  for (const args of [['mcp-setup', 'add', 'nosuch'], ['config', 'get', 'nosuch'], ['config', 'set', 'nosuch', '1']]) {
+    const unknown = mis(dir, args, { env: h.env });
+    assert.equal(unknown.code, 1, args.join(' '));
+    for (const name of names) {
+      const r = mis(dir, args.map((a) => (a === 'nosuch' ? name : a)), { env: h.env });
+      assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], `${args.join(' ')} with ${name}`);
+    }
+  }
+});

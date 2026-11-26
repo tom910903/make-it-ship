@@ -7,7 +7,7 @@ const ALIASES = { normal: 'off', stop: 'off', none: 'off', default: 'full', on: 
 
 export function normalizeStyle(v) {
   const s = String(v ?? '').trim().toLowerCase();
-  return STYLE_LEVELS.includes(s) ? s : ALIASES[s] ?? null;
+  return STYLE_LEVELS.includes(s) ? s : Object.hasOwn(ALIASES, s) ? ALIASES[s] : null;
 }
 
 const LEVEL_LINE = {

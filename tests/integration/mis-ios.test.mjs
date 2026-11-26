@@ -84,3 +84,14 @@ test('bridge-scan leaves out make-it-ship\'s own bridge tooling and tests only i
   assert.deepEqual(bridgeScan(other), ['App/Main.swift', 'scripts/lib/commands.mjs'], 'any other file of a make-it-ship repository');
   assert.deepEqual(bridgeScan(ROOT), [], 'this repository');
 });
+
+// G29 (run 20261126-1452-c604): mis ios looks its subcommands up by own key. Before, toString ran Object.prototype.toString (exit 0,
+// "[object Object]"), constructor ran Object (exit 0, "[]") and __proto__ failed with "is not a function"; now each prints the usage.
+test('G29: mis ios toString, constructor and __proto__ fail with the usage, like an unknown subcommand', () => {
+  const dir = makeRepo(), unknown = mis(dir, ['ios', 'nosuch']);
+  assert.equal(unknown.code, 1); assert.match(unknown.err, /^mis ios: usage: mis ios </);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = mis(dir, ['ios', name]);
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+  }
+});

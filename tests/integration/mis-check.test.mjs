@@ -55,6 +55,33 @@ test('cannot run: undefined check, missing binary, timeout → BLOCKED evidence'
   }
 });
 
+// G29 (run 20261126-1452-c604): mis check looks the check up by own key. Before, toString, constructor and __proto__ passed as checks: mis
+// check crashed after writing its running marker (runTree(undefined); for __proto__ the MIS_CHECK name check), recorded nothing, and mis
+// resume reported an interrupted check; now each records the BLOCKED evidence of an undefined check.
+test('G29: mis check toString, constructor and __proto__ record what mis check nosuch records, exit 0 and leave no interrupted check', () => {
+  const dir = setup(), unknown = mis(dir, ['check', 'nosuch']);
+  const rec = (out) => { const { id, log, startedAt, endedAt, ...rest } = JSON.parse(out); return rest; }; // what differs between any two checks
+  assert.equal(unknown.code, 0);
+  assert.deepEqual([unknown.json.status, unknown.json.reason], ['BLOCKED', 'check "nosuch" is not defined in .make-it-ship.json']);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = mis(dir, ['check', name]);
+    assert.deepEqual([r.code, r.err], [unknown.code, unknown.err], name);
+    assert.deepEqual(rec(r.out.replaceAll(name, 'nosuch')), rec(unknown.out), name);
+  }
+  assert.deepEqual(state(dir).evidence.map((e) => [e.check, e.status]), [['nosuch', 'BLOCKED'], ['toString', 'BLOCKED'], ['constructor', 'BLOCKED'], ['__proto__', 'BLOCKED']]);
+  assert.deepEqual(ok(mis(dir, ['resume'])).interruptedChecks, []);
+});
+
+// G29, critic round 2 (run 20261126-1452-c604): without a .make-it-ship.json there is no check table, and looking a name up must not throw
+test('G29: without a .make-it-ship.json, mis check x records BLOCKED "no .make-it-ship.json", exits 0 and leaves no interrupted check', () => {
+  const dir = makeRepo();
+  ok(mis(dir, ['start', '--input', 'x']));
+  const r = mis(dir, ['check', 'x']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(state(dir).evidence.map((e) => [e.check, e.status, e.reason]), [['x', 'BLOCKED', 'no .make-it-ship.json (run `mis init`)']]);
+  assert.deepEqual(ok(mis(dir, ['resume'])).interruptedChecks, []);
+});
+
 test('secrets are masked in stored logs', () => {
   const dir = setup();
   const r = mis(dir, ['check', 'leak'], { env: { MY_SECRET_TOKEN: 'sekrit-value-12345' } });

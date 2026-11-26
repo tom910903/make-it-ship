@@ -238,9 +238,9 @@ function mcpSetup([sub, name, ...rest], cwd) {
   const scopesOf = (n) => ['user', 'local', 'project'].filter((s) => reg[s].includes(n));
   if (sub === 'list' || sub === undefined) {
     return { servers: Object.entries(KNOWN_MCP).map(([n, s]) => ({ name: n, about: s.about, env: s.env ?? [], registered: scopesOf(n) })),
-      other: [...new Set([...reg.user, ...reg.local, ...reg.project])].filter((n) => !KNOWN_MCP[n]) };
+      other: [...new Set([...reg.user, ...reg.local, ...reg.project])].filter((n) => !Object.hasOwn(KNOWN_MCP, n)) };
   }
-  if (sub !== 'add' || !KNOWN_MCP[name]) fail(`usage: mis mcp-setup list | add <${Object.keys(KNOWN_MCP).join('|')}> [--scope user|local|project] [--dir <path>] [--write]`);
+  if (sub !== 'add' || !Object.hasOwn(KNOWN_MCP, name)) fail(`usage: mis mcp-setup list | add <${Object.keys(KNOWN_MCP).join('|')}> [--scope user|local|project] [--dir <path>] [--write]`);
   const s = KNOWN_MCP[name];
   const i = rest.indexOf('--scope'), scope = i >= 0 ? rest[i + 1] : 'user';
   if (!['user', 'local', 'project'].includes(scope)) fail('--scope must be user, local or project');
@@ -301,13 +301,13 @@ function config([sub, key, raw]) {
   if (sub === 'get' || sub === undefined) {
     const c = globalConfig();
     if (!key) return { config: c, keys: Object.keys(CONFIG_KEYS), docs: Object.fromEntries(Object.entries(CONFIG_KEYS).map(([k, s]) => [k, `${s.doc}${s.sensitive ? ' (changing it asks first when the guard is on; nothing asks when it is off)' : ''}`])) };
-    if (!CONFIG_KEYS[key]) fail(`unknown key ${key} (known: ${Object.keys(CONFIG_KEYS).join(', ')})`);
+    if (!Object.hasOwn(CONFIG_KEYS, key)) fail(`unknown key ${key} (known: ${Object.keys(CONFIG_KEYS).join(', ')})`);
     // G13, G21: the state the guard uses (on for a broken config.json), where the merged config would say nothing
-    const state = { guard: guardOn, planApproval: planApprovalOn }[key];
+    const states = { guard: guardOn, planApproval: planApprovalOn }, state = Object.hasOwn(states, key) ? states[key] : undefined;
     return { key, value: state ? (state() ? 'on' : 'off') : key.split('.').reduce((o, k) => o?.[k], c) ?? null };
   }
   if (sub !== 'set' || !key || raw === undefined) fail('usage: mis config get [key] | set <key> <value>');
-  if (!CONFIG_KEYS[key]) fail(`unknown key ${key} (known: ${Object.keys(CONFIG_KEYS).join(', ')})`);
+  if (!Object.hasOwn(CONFIG_KEYS, key)) fail(`unknown key ${key} (known: ${Object.keys(CONFIG_KEYS).join(', ')})`);
   let v; try { v = JSON.parse(raw); } catch { v = raw; }
   if (!CONFIG_KEYS[key].check(v)) fail(`invalid value for ${key}: ${raw} (${CONFIG_KEYS[key].doc})`);
   const c = readHome('config.json', {}) ?? {};

@@ -1,7 +1,8 @@
 // Global memory store (user decision 2026-11-10, like claude-mem): ~/.make-it-ship/memory/projects/<name>-<hash>/ holds one
 // project's observations, memories, summaries and cursor. The project key is the git remote (origin first; scheme, userinfo,
 // port and .git removed, lowercased) so every clone and worktree of one repository shares it; without a remote the main
-// worktree's path, outside git the folder's path. Credentials in a remote URL never reach the key, the name or meta.json.
+// worktree's path (in a bare repository its own directory), outside git the folder's path. Credentials in a remote URL never
+// reach the key, the name or meta.json.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,6 +16,14 @@ const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', st
 // git prints the common dir relative to the real directory, as stateRoot resolves it: from a link of another depth the
 // cwd's own path names another folder (G20, run 20261126-1302-1a3c)
 const commonDir = (cwd) => resolve(real(cwd), git(cwd, ['rev-parse', '--git-common-dir']));
+// The repository's folder: above the common dir, but in a bare repository (git prints ".") the repository itself, or
+// projectDir moves in and deletes the parent folder's own store (G28, run 20261126-1452-c604). Bare is the cwd's answer from
+// the same git call: a linked worktree of a bare repository keeps the folder above, so with a remote its first projectDir
+// still moves that folder's store (critic m4, later). The flag is the last line, since a path may hold a newline.
+const repoRoot = (cwd) => {
+  const out = git(cwd, ['rev-parse', '--git-common-dir', '--is-bare-repository']), nl = out.lastIndexOf('\n'), common = resolve(real(cwd), out.slice(0, nl));
+  return real(out.slice(nl + 1) === 'true' ? common : dirname(common));
+};
 
 /** git@host:o/r.git, https://u:tok@host/o/r.git, ssh://git@host:22/o/r → host/o/r */
 export function normalizeRemote(url) {
@@ -33,13 +42,12 @@ export function folderNames(cwd) {
 }
 
 export function projectKey(cwd) {
-  let common;
-  try { common = commonDir(cwd); } catch { const p = real(cwd); return { key: p, name: basename(p) || 'root' }; }
+  let root;
+  try { root = repoRoot(cwd); } catch { const p = real(cwd); return { key: p, name: basename(p) || 'root' }; }
   let remotes = [];
   try { remotes = git(cwd, ['config', '--get-regexp', '^remote\\..*\\.url$']).split('\n').filter(Boolean).map((l) => l.split(/\s+/)); } catch { /* no remote */ }
   const url = (remotes.find(([k]) => k === 'remote.origin.url') ?? remotes[0])?.[1];
   if (url) { const key = normalizeRemote(url); return { key, name: basename(key) || key }; }
-  const root = real(dirname(common));
   return { key: root, name: basename(root) };
 }
 
@@ -69,7 +77,7 @@ export function projectDir(cwd) {
     try { migrateLegacy(cwd, dir); } catch { /* best effort */ }
     // a remote added later: the memory kept under the repository's path moves along
     try {
-      const root = real(dirname(commonDir(cwd))), byPath = dirFor({ key: root, name: basename(root) });
+      const root = repoRoot(cwd), byPath = dirFor({ key: root, name: basename(root) });
       if (k.key !== root && existsSync(byPath)) { for (const f of FILES) if (existsSync(join(byPath, f)) && !existsSync(join(dir, f))) move(join(byPath, f), join(dir, f)); rmSync(byPath, { recursive: true, force: true }); }
     } catch { /* outside git */ }
     writeMeta(dir, { key: k.key, name: k.name, created: new Date().toISOString() });

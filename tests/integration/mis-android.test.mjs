@@ -207,3 +207,33 @@ test('reduced-motion: on sets the three animation scales to 0 and remembers them
   assert.equal(off.reduced, false);
   assert.match(mis(makeRepo(), ['android', 'reduced-motion', 'maybe'], { env: h.env }).err, /usage: mis android reduced-motion on\|off\|status/);
 });
+
+// G29 (run 20261126-1452-c604): mis android looks its device subcommands up by own key. Before, toString picked the device and ran
+// Object.prototype.toString (exit 0, "[object Object]"), constructor ran Object and __proto__ failed with "is not a function".
+test('G29: mis android toString, constructor and __proto__ fail with the usage, like an unknown subcommand', () => {
+  const a = androidHome('emulator-5554 device model:sdk'), dir = makeRepo(), unknown = mis(dir, ['android', 'nosuch'], { env: a.env });
+  assert.equal(unknown.code, 1); assert.match(unknown.err, /^mis android: usage: mis android </);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = mis(dir, ['android', name], { env: a.env });
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+  }
+});
+
+// G29 (run 20261126-1452-c604): token names are own keys of the allowlist (the iOS relay shares this code). Before, tokens revoke toString,
+// constructor or __proto__ reported { revoked } for a token that never existed, and mint __proto__ showed a token it never stored (the
+// assignment set the list's prototype); now revoke fails with "no token for <name>" and mint refuses __proto__ like an invalid name.
+test('G29: tokens revoke toString, constructor and __proto__ fail like an unknown token; mint __proto__ fails like an invalid name and stores nothing', () => {
+  const a = androidHome(''), dir = makeRepo(), run = (...args) => mis(dir, ['android', ...args], { env: a.env });
+  const invalid = run('mint', 'a b'), proto = run('mint', '__proto__');
+  assert.equal(invalid.code, 1); assert.match(invalid.err, /usage: mis android mint </);
+  assert.deepEqual([proto.code, proto.out, proto.err], [invalid.code, invalid.out, invalid.err]);
+  assert.deepEqual(ok(run('tokens')).tokens, []);
+  ok(run('mint', 'agent1'));
+  const unknown = run('tokens', 'revoke', 'nosuch');
+  assert.equal(unknown.code, 1); assert.match(unknown.err, /no token for nosuch/);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = run('tokens', 'revoke', name);
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+  }
+  assert.deepEqual(ok(run('tokens')).tokens.map((t) => t.name), ['agent1'], 'the minted token is still there');
+});

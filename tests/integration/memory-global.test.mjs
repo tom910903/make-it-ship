@@ -86,6 +86,43 @@ test('G20: the first use through such a link moves in the repository\'s own 0.6.
   assert.deepEqual(readObservations(linked(dir)).map((o) => o.title), ['Edited a']);
 }));
 
+// G28 (run 20261126-1452-c604): a bare repository p/mirror.git directly under a parent folder p. git prints "." as its common
+// dir, so the folder above it, p, was taken as the repository. For the next CHANGELOG: a bare repository without a remote
+// starts a new store keyed by itself (its earlier records stay under the parent folder's key, visible with mis memory
+// projects and search --all), and the claude-mem import matches its rows by the bare repository's name, no longer by the
+// parent folder's (claude-mem-import.mjs:46, :59). A container layout (a .git file pointing at a bare .bare) changes only for
+// the container directory itself when it has no remote: it gets the .bare directory's key, while its worktree (e.g.
+// proj/main) keeps the proj key.
+const bareIn = (p) => { const bare = join(p, 'mirror.git'); git(p, 'init', '-q', '--bare', bare); return bare; };
+
+test('G28: the first use in a bare repository with a remote leaves the parent folder\'s own store and its files where they are', () => withHome(() => {
+  const p = realpathSync(tmp('mis-parent-')), bare = bareIn(p);
+  git(bare, 'remote', 'add', 'origin', 'git@github.com:org/mirror.git'); // a remote: projectDir moves in the store kept under the repository's path
+  const own = projectDir(p);
+  writeFileSync(join(own, 'observations.jsonl'), JSON.stringify({ id: 'p', at: '2026-11-26T00:00:00Z', type: 'change', title: 'The parent folder\'s own' }) + '\n');
+  projectDir(bare);
+  assert.deepEqual([existsSync(join(own, 'meta.json')), existsSync(join(own, 'observations.jsonl')), readObservations(bare).map((o) => o.title)], [true, true, []]);
+}));
+
+test('G28: without a remote a bare repository is keyed by its own directory, not by the parent folder', () => withHome(() => {
+  const p = realpathSync(tmp('mis-parent-')), bare = bareIn(p);
+  assert.deepEqual(projectKey(bare), { key: bare, name: 'mirror.git' });
+  assert.notEqual(projectKey(bare).key, projectKey(p).key);
+}));
+
+// Without a remote, so the keys are paths. Bare is decided per cwd: git prints false in a linked worktree of the bare
+// repository, so the worktree keeps the parent folder's key and the bare directory and its worktree now use different keys
+// (unifying them is later work, critic F2).
+test('G28: a bare repository\'s folder name is its own and its subfolder shares its key, a .git folder shares its repository\'s key, a linked worktree of a bare repository keeps the parent folder\'s key', () => withHome(() => {
+  const p = realpathSync(tmp('mis-parent-')), bare = bareIn(p), dir = makeRepo();
+  assert.deepEqual(folderNames(bare), ['mirror.git']);
+  assert.deepEqual(projectKey(join(bare, 'refs')), projectKey(bare));
+  assert.deepEqual(projectKey(join(dir, '.git')), projectKey(dir));
+  git(dir, 'push', '-q', bare, 'main'); // a branch to check out: in an empty bare repository worktree add needs git 2.42
+  git(bare, 'worktree', 'add', '-q', join(p, 'wt'), 'main');
+  assert.equal(projectKey(join(p, 'wt')).key, p);
+}));
+
 // A claude-mem database built with node:sqlite, the same tables and columns as claude-mem 10.6.2.
 async function claudeMemDb() {
   const { DatabaseSync } = await import('node:sqlite');

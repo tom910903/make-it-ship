@@ -92,3 +92,17 @@ test('qa-a11y and qa-layout: required for a ui plan in Standard and Full; withou
   assert.deepEqual(requiredChecks(full, 'full'), ['unit', 'qa-a11y', 'qa-layout', 'qa-web'], 'required.full names them');
   assert.deepEqual(requiredChecks(full, 'standard'), ['unit', 'qa-web'], 'Standard does not read required.full');
 });
+
+// G29 (run 20261126-1452-c604): required check names are looked up by own key. Before, a required check named toString, constructor or
+// __proto__ counted as defined, so such a .make-it-ship.json was valid; now it is reported like any undefined check.
+test('G29: a required check named toString, constructor or __proto__ is reported like an undefined one', () => {
+  const errs = (name) => validateConfig({ ...ok, required: { quick: [name] } });
+  assert.deepEqual(errs('nosuch'), ['required.quick: check "nosuch" is not defined']);
+  for (const name of ['toString', 'constructor', '__proto__']) assert.deepEqual(errs(name).map((e) => e.replaceAll(name, 'nosuch')), errs('nosuch'), name);
+});
+
+// G29, critic round 2 (run 20261126-1452-c604): the own-key check keeps the value check, so a defined name whose check is null keeps both errors
+test('G29: a required check whose definition is null keeps both errors (must be an object, is not defined)', () => {
+  assert.deepEqual(validateConfig({ version: 1, checks: { unit: null }, required: { standard: ['unit'] } }),
+    ['checks.unit must be an object', 'required.standard: check "unit" is not defined']);
+});

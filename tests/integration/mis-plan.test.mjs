@@ -53,6 +53,21 @@ test('mis toString, constructor and __proto__ exit 2 with the usage line, like a
   }
 });
 
+// G29 (run 20261126-1452-c604): mis interview add looks the impact up by own key. Before, toString, constructor and __proto__ were stored
+// as impacts (exit 0); now each is refused like an unknown impact.
+test('G29: mis interview add with impact toString, constructor or __proto__ is refused like an unknown impact and stores nothing', () => {
+  const dir = setup();
+  ok(mis(dir, ['start', '--input', 'x']));
+  const add = (impact) => mis(dir, ['interview', 'add', JSON.stringify({ question: 'Which locale?', impact })]);
+  const unknown = add('nosuch');
+  assert.equal(unknown.code, 1); assert.match(unknown.err, /needs "impact": HIGH\|MED\|LOW/);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = add(name);
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+  }
+  assert.deepEqual(state(dir).interview, []);
+});
+
 test('plan set: schema errors are reported, valid plan stored', () => {
   const dir = setup();
   ok(mis(dir, ['start', '--input', 'x']));

@@ -87,3 +87,16 @@ test('mis interop splits one tmux window into Claude and Codex panes; without tm
   assert.match(log, /new-session -d -s pair1 .* echo L/);
   assert.match(log, /split-window -h -t pair1 .* echo R/);
 });
+
+// G29 (run 20261126-1452-c604): providers are looked up by own key. Before, mis ask toString (constructor, __proto__) passed the provider
+// check and failed with "BLOCKED: toString CLI is not on PATH", and benchmark-models listed those names as unavailable.
+test('G29: mis ask and benchmark-models treat toString, constructor and __proto__ as unknown providers, like nosuch', () => {
+  const h = stubs([]), dir = makeRepo(), unknown = mis(dir, ['ask', 'nosuch', 'q'], { env: h.env });
+  assert.equal(unknown.code, 1); assert.match(unknown.err, /unknown provider "nosuch"/);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = mis(dir, ['ask', name, 'q'], { env: h.env });
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+  }
+  const b = ok(mis(dir, ['benchmark-models', 'q', '--models', 'toString,constructor,__proto__,nosuch'], { env: h.env }));
+  assert.deepEqual(b.rows, ['toString', 'constructor', '__proto__', 'nosuch'].map((model) => ({ model, status: 'unknown provider' })));
+});

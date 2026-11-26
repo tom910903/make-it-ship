@@ -18,7 +18,7 @@ export const PROVIDERS = {
 const POLICY = 'Company policy may forbid sending repository content to this service; with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.';
 
 function providerOf(name) {
-  if (!PROVIDERS[name]) fail(`unknown provider "${name}" (known: ${Object.keys(PROVIDERS).join(', ')})`);
+  if (!Object.hasOwn(PROVIDERS, name)) fail(`unknown provider "${name}" (known: ${Object.keys(PROVIDERS).join(', ')})`);
   if (!which(name)) fail(`BLOCKED: ${name} CLI is not on PATH (install and log in to it first; mis second-opinion probe shows what is available)`);
   return PROVIDERS[name];
 }
@@ -71,7 +71,7 @@ function benchmarkModels(argv, cwd) {
   const models = (flag(args, '--models') ?? 'claude,codex,gemini').split(',').filter(Boolean);
   const text = prompt(args, cwd);
   const rows = models.map((m) => {
-    if (!PROVIDERS[m]) return { model: m, status: 'unknown provider' };
+    if (!Object.hasOwn(PROVIDERS, m)) return { model: m, status: 'unknown provider' };
     if (!which(m)) return { model: m, status: 'unavailable' };
     const r = runProvider(m, text, cwd, timeout);
     return { model: m, status: r.exit === 0 ? 'ok' : `failed (${r.exit})`, ms: r.ms, bytes: r.bytes, file: r.file };
