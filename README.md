@@ -4,7 +4,7 @@ English | [한국어](README.ko.md)
 
 **From an idea to verified code, with a verdict you can trust.**
 
-![version 1.1.0](https://img.shields.io/badge/version-1.1.0-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
+![version 1.2.0](https://img.shields.io/badge/version-1.2.0-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
 
 Make It Ship is a Claude Code plugin that takes an idea, a requirements `.md` or an issue in your git repository and runs it through planning, implementation, **real** verification and review. It ends with one of four verdicts: `VERIFIED`, `PARTIAL`, `BLOCKED` or `FAILED`. The model never picks the verdict. `mis check` runs your project's own test and build commands and records the exit code for the exact code state; `mis verdict` applies fixed rules to that evidence. By default Make It Ship asks you one thing: whether to approve the plan, before anything is built (`mis setup plan-approval off` turns that off too). Other confirmations (push, installs, deploys, sending data out, destructive commands) follow Claude Code's own permission settings, and `mis setup guard on` adds Make It Ship's own questions before them; its PreToolUse hook (the guard) denies a few careless mistakes either way. After approval nothing waits for you: only `mis block`, for something only you can provide, stops the run.
 

@@ -8,7 +8,7 @@ const STRICT = {
   check: (o) => (o?.status === 'PASS' ? 0 : o?.status === 'FAIL' ? 3 : /^timed out/.test(o?.reason ?? '') ? 5 : 4),
   verdict: (o) => ({ VERIFIED: 0, FAILED: 3, BLOCKED: 4 })[o?.verdict] ?? 6,
 };
-const cmd = commands[name];
+const cmd = Object.hasOwn(commands, name) ? commands[name] : undefined; // own keys: toString, constructor and the like are unknown
 if (!cmd) {
   console.error(`usage: mis <${Object.keys(commands).join('|')}> ...`);
   process.exit(2);

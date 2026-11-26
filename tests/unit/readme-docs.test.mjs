@@ -29,6 +29,27 @@ test('README.md and README.ko.md link to each other', () => {
   assert.match(readFileSync(join(ROOT, 'README.ko.md'), 'utf8'), /\]\(README\.md\)/);
 });
 
+// The manual checks have a Korean version: README.ko.md's docs line and release steps link it, README.md keeps the English file
+test('README.ko.md links docs/manual-checks.ko.md without calling it English, README.md links docs/manual-checks.md', () => {
+  const en = readFileSync(join(ROOT, 'README.md'), 'utf8'), ko = readFileSync(join(ROOT, 'README.ko.md'), 'utf8');
+  assert.match(ko, /^- \*\*문서:\*\* [^\n]*\[docs\/manual-checks\.ko\.md\]\(docs\/manual-checks\.ko\.md\)\(사람만 확인할 수 있는 항목: 확인 창, 화면의 상태 표시줄, 설치와 업데이트, 실기기, 다른 모델\)\.$/m);
+  assert.match(ko, /바뀐 부분에 해당하는 \[수동 확인\]\(docs\/manual-checks\.ko\.md\)을 한 뒤/);
+  assert.doesNotMatch(ko, /\(docs\/manual-checks\.md\)|다른 모델\. 영어\)/);
+  assert.match(en, /^- \*\*Docs:\*\* [^\n]*\[docs\/manual-checks\.md\]\(docs\/manual-checks\.md\) \(what only a person can check: dialogs, the status line on screen, install and update, devices, other models\)\.$/m);
+  assert.match(en, /go through the \[manual checks\]\(docs\/manual-checks\.md\) the change touches/);
+});
+
+// A release changes the version in four places together: both JSON files and the badge on line 7 of each README
+test('package.json, .claude-plugin/plugin.json and the line 7 badge of both READMEs give the same version', () => {
+  const [version, plugin] = ['package.json', '.claude-plugin/plugin.json'].map((f) => JSON.parse(readFileSync(join(ROOT, f), 'utf8')).version);
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  assert.equal(plugin, version, '.claude-plugin/plugin.json');
+  for (const f of ['README.md', 'README.ko.md']) {
+    const badge = readFileSync(join(ROOT, f), 'utf8').split('\n')[6].match(/^!\[version ([^\]]+)\]\(https:\/\/img\.shields\.io\/badge\/version-([^)]+)-blue\) /);
+    assert.deepEqual(badge?.slice(1), [version, version], `${f}:7`);
+  }
+});
+
 test('both READMEs give every PARTIAL reason, say rejecting approval stops the run, and match each other', () => {
   const en = readFileSync(join(ROOT, 'README.md'), 'utf8'), ko = readFileSync(join(ROOT, 'README.ko.md'), 'utf8');
   const row = (t) => t.split('\n').find((l) => l.startsWith('| `PARTIAL`'));

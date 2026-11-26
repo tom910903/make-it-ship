@@ -305,7 +305,8 @@ test('planning, review, design, docs, audit, release and memory features are ble
     review: [/ponytail-audit/, /cso/, /devex-review/, /mis redact scan --history/, /write no files/],
     verify: [/mis health/],
     ship: [/mis version-bump/, /mis next-version/, /mis diff-scope/, /mis repo-mode/, /release-rules\.md/, /mis redact scan/, /document-generate/, /without a run/],
-    retro: [/mis retro --git --since 7d/, /hit rate/, /mis learn search/, /mis learn distill/, /--yes/, /mis decision supersede/, /mis jsonl-merge install/],
+    retro: [/mis retro --git --since 7d/, /hit rate/, /mis learn search/, /mis learn distill/, /--yes/, /mis decision supersede/, /mis jsonl-merge install/,
+      /^1\. `mis retro \[--days N\]` aggregates every run's events into metrics \([^\n]*, retries, retry-limit hits \(one per run and task\), root causes,/m], // retro.mjs retryLimitHits
     parallel: [/baseline/],
   };
   for (const [p, res] of Object.entries(expect)) for (const re of res) assert.match(ph(p), re, `${p}: ${re}`);

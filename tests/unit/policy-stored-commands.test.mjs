@@ -193,19 +193,20 @@ test('G22: 50,000 top-level mis commands that read stored files, then a force pu
 });
 
 // T2 quality review: each mis approve proposal ran git apply on its change.patch (11 ms) to show what it changes, so 600 of them took 6 s
-// and 1,400 passed the hook's 15 s with no limit reached; a patch is read once per classify() call, and the ask shows the same changes
-test('G22: 600 times mis approve proposal, then a force push, return within 10 s and are denied; the approval keeps its ask', (t) => {
+// and 1,400 passed the hook's 15 s with no limit reached; a patch is read once per classify() call, and the ask shows the same changes.
+// 1,500 times, so that without that cache the bound fails (600 took under 6 s without it and passed)
+test('G22: 1,500 times mis approve proposal, then a force push, return within 10 s and are denied; the approval keeps its ask', (t) => {
   const r = repo({ 'x.md': 'a\n', '.make-it-ship/self-improve/proposals/p1/proposal.json': { id: 'p1', paths: ['x.md'] },
     '.make-it-ship/self-improve/proposals/p1/change.patch': 'diff --git a/x.md b/x.md\n--- a/x.md\n+++ b/x.md\n@@ -1 +1 @@\n-a\n+b\n' });
   const one = v(r, 'mis approve proposal p1');
   assert.deepEqual(one, { decision: 'ask', reason: 'make-it-ship: mis approve proposal applies a self-improve change to process or skill files [changes: x.md; patch sha256 c2df714baf31; preview: -a | +b] — needs your approval' });
   for (const x of [true, false]) {
-    const at = performance.now(), d = v(r, `${'mis approve proposal p1; '.repeat(600)}${PUSH}`, r, { activeRun: x }), ms = Math.round(performance.now() - at);
-    t.diagnostic(`600 times mis approve proposal${x ? '' : ' (no run)'}: ${ms} ms`);
+    const at = performance.now(), d = v(r, `${'mis approve proposal p1; '.repeat(1500)}${PUSH}`, r, { activeRun: x }), ms = Math.round(performance.now() - at);
+    t.diagnostic(`1,500 times mis approve proposal${x ? '' : ' (no run)'}: ${ms} ms`);
     assert.equal(d.decision, 'deny');
     assert.ok(ms < 10000, `${ms} ms`);
   }
-  assert.deepEqual(v(r, 'mis approve proposal p1; '.repeat(600)), one, 'repeated, the same ask');
+  assert.deepEqual(v(r, 'mis approve proposal p1; '.repeat(1500)), one, 'repeated, the same ask');
   rmSync(r, { recursive: true, force: true });
 });
 
