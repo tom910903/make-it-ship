@@ -1,11 +1,11 @@
 // Global memory store, cross-project search, claude-mem import (user decisions 2026-11-10).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, git, mis } from '../helpers.mjs';
-import { normalizeRemote, projectKey, projectDir, memoryRoot, readMeta } from '../../scripts/lib/memstore.mjs';
+import { normalizeRemote, folderNames, projectKey, projectDir, memoryRoot, readMeta } from '../../scripts/lib/memstore.mjs';
 import { obsFile, readObservations } from '../../scripts/lib/observe.mjs';
 import { importClaudeMem } from '../../scripts/lib/claude-mem-import.mjs';
 import { readMemories, readSummaries } from '../../scripts/lib/summarize.mjs';
@@ -54,6 +54,36 @@ test('projectDir: the 0.6.0 per-repository files move into the global folder onc
   assert.equal(readMemories(dir)[0].title, 'Old memory');
   assert.ok(!existsSync(join(old, 'observations.jsonl')));
   assert.ok(obsFile(dir).startsWith(memoryRoot()));
+}));
+
+// G20 (run 20261126-1302-1a3c): repo/lnk → repo/a/b, a link of another depth. git prints ../../.git there, relative to the
+// real a/b: resolved from lnk it names the folder above the repository.
+const linked = (dir) => { mkdirSync(join(dir, 'a', 'b'), { recursive: true }); symlinkSync(join('a', 'b'), join(dir, 'lnk')); return join(dir, 'lnk'); };
+
+test('G20: through an in-repository link of another depth the key, the store, its files and the folder names are the real directory\'s; without a remote a linked worktree shares the main worktree\'s key', () => withHome(() => {
+  const dir = makeRepo(), lnk = linked(dir), wt = `${dir}-wt`;
+  const view = (cwd) => [projectKey(cwd), projectDir(cwd), obsFile(cwd), folderNames(cwd)];
+  assert.deepEqual(view(lnk), view(join(dir, 'a', 'b')));
+  git(dir, 'worktree', 'add', '-q', wt);
+  assert.deepEqual(projectKey(wt), projectKey(dir));
+}));
+
+test('G20: the first use through such a link leaves a parent folder\'s own store and its files where they are', () => withHome(() => {
+  const parent = realpathSync(tmp('mis-parent-')), dir = join(parent, 'repo');
+  renameSync(makeRepo(), dir); // directly under the parent folder: ../../.git resolved from lnk names the parent's
+  git(dir, 'remote', 'add', 'origin', 'git@github.com:org/linked.git'); // a remote: projectDir moves in the store kept under the repository's path
+  const lnk = linked(dir), own = projectDir(parent);
+  writeFileSync(join(own, 'observations.jsonl'), JSON.stringify({ id: 'p', at: '2026-11-26T00:00:00Z', type: 'change', title: 'The parent folder\'s own' }) + '\n');
+  projectDir(lnk);
+  assert.deepEqual([existsSync(join(own, 'meta.json')), existsSync(join(own, 'observations.jsonl')), readObservations(lnk).map((o) => o.title)], [true, true, []]);
+}));
+
+test('G20: the first use through such a link moves in the repository\'s own 0.6.0 files', () => withHome(() => {
+  const dir = makeRepo(), old = join(dir, '.git', 'make-it-ship');
+  git(dir, 'remote', 'add', 'origin', 'git@github.com:org/legacy.git'); // a remote: the key was right before G20 too, so only the 0.6.0 lookup is under test
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, 'observations.jsonl'), JSON.stringify({ id: 'x', at: '2026-11-10T00:00:00Z', type: 'change', title: 'Edited a' }) + '\n');
+  assert.deepEqual(readObservations(linked(dir)).map((o) => o.title), ['Edited a']);
 }));
 
 // A claude-mem database built with node:sqlite, the same tables and columns as claude-mem 10.6.2.

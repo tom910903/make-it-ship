@@ -69,3 +69,18 @@ test('bridge-scan also finds a copied bridge package, a Package.swift dependency
   const docs = makeRepo({ 'docs/notes.md': 'We removed DebugBridge last week.\n' });
   assert.deepEqual(ok(mis(docs, ['ios', 'bridge-scan'])).files, [], 'prose in markdown is not code');
 });
+
+// interview Q1, critic round 1 m4/m5 (run 20261126-1302-1a3c): make-it-ship's own bridge tooling and its tests name DebugBridge, so only a
+// repository whose package.json is named make-it-ship leaves those files out; a missing, unnamed or unparseable package.json is another name
+test('bridge-scan leaves out make-it-ship\'s own bridge tooling and tests only in a repository named make-it-ship', async () => {
+  const { bridgeScan } = await import('../../scripts/lib/ios.mjs');
+  const own = ['scripts/lib/commands-ios.mjs', 'scripts/lib/ios.mjs', 'tests/integration/mis-ios-family.test.mjs', 'tests/integration/mis-ios.test.mjs'];
+  const files = Object.fromEntries(own.map((p) => [p, "spawnSync('git', ['grep', '-l', 'DebugBridge'])\n"]));
+  assert.deepEqual(bridgeScan(makeRepo({ ...files, 'package.json': { name: 'make-it-ship' } })), []);
+  for (const pkg of [{ 'package.json': { name: 'my-app' } }, { 'package.json': { version: '1.0.0' } }, {}, { 'package.json': '{ "name": "make-it-ship"' }, { 'package.json': 'null' }]) {
+    assert.deepEqual(bridgeScan(makeRepo({ ...files, ...pkg })), own, JSON.stringify(pkg));
+  }
+  const other = makeRepo({ ...files, 'package.json': { name: 'make-it-ship' }, 'App/Main.swift': 'import DebugBridge\n', 'scripts/lib/commands.mjs': '// DebugBridge\n' });
+  assert.deepEqual(bridgeScan(other), ['App/Main.swift', 'scripts/lib/commands.mjs'], 'any other file of a make-it-ship repository');
+  assert.deepEqual(bridgeScan(ROOT), [], 'this repository');
+});

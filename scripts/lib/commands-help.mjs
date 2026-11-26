@@ -66,7 +66,8 @@ const SECTIONS = {
 
 async function help([topic, ...rest], cwd) {
   if (topic === '--json') return catalog();
-  if (topic !== undefined && !SECTIONS[topic]) fail(`unknown topic "${topic}"; topics: ${TOPICS.join(', ')}`);
+  // own keys only (run 20261126-1302-1a3c): toString, constructor and __proto__ are not topics
+  if (topic !== undefined && !Object.hasOwn(SECTIONS, topic)) fail(`unknown topic "${topic}"; topics: ${TOPICS.join(', ')}`);
   if (rest.length) fail('usage: mis help [topic] | help --json');
   const c = await catalog();
   const body = (topic ? [topic] : TOPICS).flatMap((t) => [...SECTIONS[t](c), '']);

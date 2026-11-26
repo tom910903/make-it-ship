@@ -1,7 +1,7 @@
 // CLI side of the built-in browser: find or start the workspace daemon and send it commands over HTTP.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeDir } from '../home.mjs';
@@ -18,7 +18,8 @@ export function browseDir(cwd, env = process.env) {
   let dir;
   try {
     const git = (a) => execFileSync('git', ['rev-parse', a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    const top = git('--show-toplevel'), common = resolve(cwd, git('--git-common-dir'));
+    // git prints the common dir relative to the real directory, as stateRoot resolves it (G20, run 20261126-1302-1a3c)
+    const top = git('--show-toplevel'), common = resolve(realpathSync(cwd), git('--git-common-dir'));
     dir = join(common, 'make-it-ship', 'browse', createHash('sha256').update(top).digest('hex').slice(0, 12));
   } catch {
     dir = join(homeDir(), 'browse');

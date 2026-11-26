@@ -73,7 +73,7 @@ test('every `mis <command>` mentioned in skills and phases exists', () => {
   const files = [...SKILLS.map((s) => `skills/${s}/SKILL.md`), ...readdirSync(join(ROOT, 'agents')).map((f) => `agents/${f}`), ...readdirSync(join(ROOT, 'skills/run/phases')).map((f) => `skills/run/phases/${f}`)];
   for (const f of files) {
     for (const m of read(f).matchAll(/`mis ([a-z-]+)/g)) {
-      assert.ok(commands[m[1]], `${f}: unknown mis command "${m[1]}"`);
+      assert.ok(Object.hasOwn(commands, m[1]), `${f}: unknown mis command "${m[1]}"`);
     }
   }
 });
@@ -135,7 +135,7 @@ test('Codex adapter: mis-based flow, honest about missing guard hooks, only real
   assert.match(t, /mis approve plan/);
   // G27 (run 20261120-1436-15e6): mis approve continue takes the task id (one more attempt for a task at its retry limit)
   assert.match(t, /ask them to run `mis approve plan` \(or `mis approve continue <id>`\) themselves/);
-  for (const m of t.matchAll(/`mis ([a-z-]+)/g)) assert.ok(commands[m[1]], `unknown mis command ${m[1]}`);
+  for (const m of t.matchAll(/`mis ([a-z-]+)/g)) assert.ok(Object.hasOwn(commands, m[1]), `unknown mis command ${m[1]}`);
   for (const m of t.matchAll(/skills\/run\/phases\/([a-z-]+)\.md/g)) assert.ok(existsSync(join(ROOT, `skills/run/phases/${m[1]}.md`)), m[0]);
 });
 

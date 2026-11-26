@@ -267,6 +267,6 @@ docs/             사람용, 언어마다 한 파일: guide/x.md + guide/x.ko.md
   claude plugin validate .                         # 마켓플레이스 매니페스트
   node scripts/mis.mjs capabilities --write        # 명령, 스킬, 에이전트, MCP 도구, 훅을 추가한 뒤
   ```
-  릴리스할 때는 `.claude-plugin/plugin.json`과 `package.json`의 `version`을 올리고, `CHANGELOG.md`에 항목을 추가하고, 바뀐 부분에 해당하는 [수동 확인](docs/manual-checks.ko.md)을 한 뒤, 릴리스 커밋에 `v<버전>` 태그를 찍으세요. 실패하는 테스트를 먼저 쓰고, 통과시키려고 테스트를 약화·건너뛰기·삭제하지 말고, 실제로 실행한 검증만 기록하세요. 런타임 코드는 npm 의존성이 없습니다. 마켓플레이스 설치는 `npm install`을 실행하지 않기 때문입니다.
+  릴리스할 때는 `.claude-plugin/plugin.json`과 `package.json`의 `version`, `README.md`와 `README.ko.md` 7번째 줄의 버전 배지를 올리고, `CHANGELOG.md`에 항목을 추가하고, 바뀐 부분에 해당하는 [수동 확인](docs/manual-checks.ko.md)을 한 뒤, 릴리스 커밋에 `v<버전>` 태그를 찍으세요. 실패하는 테스트를 먼저 쓰고, 통과시키려고 테스트를 약화·건너뛰기·삭제하지 말고, 실제로 실행한 검증만 기록하세요. 런타임 코드는 npm 의존성이 없습니다. 마켓플레이스 설치는 `npm install`을 실행하지 않기 때문입니다.
 - **한계:** guard의 막는 규칙과 질문은 부주의한 실수를 막을 뿐, 일부러 꾸민 명령(guard를 빠져나가도록 만든 명령)까지 막지는 못합니다. 그런 보호는 Claude Code의 권한 설정과 샌드박스에 맡기세요. 플러그인은 토큰 사용량을 읽을 수 없어서 토큰 예산은 지원하지 않고, 대신 재시도 횟수를 제한합니다(상한에 닿은 작업은 실패로 남고 run은 계속됨). 실행 시간 한도를 넘긴 run은 스스로 연장합니다. 자리를 비운 동안 확인 없이 돌릴 run이면 무인 실행(`mis start --unattended`)을 요청하세요. 그러면 계획의 게이트를 통과했을 때 계획 승인을 묻지 않고 기록합니다. guard가 켜져 있으면 무엇을 미리 승인하는지 한 번 묻고, push, 설치와 그 밖의 모든 guard 질문은 여전히 물으며, headless 실행은 승인 단계에서 멈추고 이 질문에도 그곳에서는 답할 수 없습니다. 꺼져 있으면 아무것도 묻지 않고, 에이전트는 사용자가 대화에서 요청했을 때만 push와 설치를 합니다.
 - **라이선스:** 이 비공개 저장소에는 아직 라이선스 파일이 없습니다. 함께 들어 있는 외부 작업은 `THIRD_PARTY_NOTICES.md`에 있습니다.

@@ -3,11 +3,12 @@
 // browser surviving a check runs against the real Chrome where one exists, else that case asserts BLOCKED.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { browserLock, makeRepo, mis, MIS, write } from '../helpers.mjs';
+import { browserLock, git, makeRepo, mis, MIS, write } from '../helpers.mjs';
 import { browseDir } from '../../scripts/lib/browse/client.mjs';
 import { findChrome } from '../../scripts/lib/browse/chrome.mjs';
 import { validateConfig } from '../../scripts/lib/config.mjs';
@@ -81,6 +82,17 @@ test('with MIS_CLI, mis browse uses <session dir>-check-<MIS_CHECK> (-check with
     assert.equal(refused, invalid, name);
   }
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('G20 (run 20261126-1302-1a3c): browseDir through an in-repository link of another depth is the real directory\'s; a linked worktree keeps its own dir under the main common dir', () => {
+  const dir = makeRepo(), wt = `${dir}-wt`, hash = (top) => createHash('sha256').update(top).digest('hex').slice(0, 12);
+  mkdirSync(join(dir, 'a', 'b'), { recursive: true });
+  symlinkSync(join('a', 'b'), join(dir, 'lnk')); // git prints ../../.git there, relative to the real a/b: resolved from lnk it names the folder above the repository
+  try {
+    assert.equal(browseDir(join(dir, 'lnk'), {}), browseDir(join(dir, 'a', 'b'), {}));
+    git(dir, 'worktree', 'add', '-q', wt);
+    assert.equal(browseDir(wt, {}), join(dir, '.git', 'make-it-ship', 'browse', hash(wt)), 'the main common dir, the worktree top\'s hash');
+  } finally { for (const d of [dir, wt]) rmSync(d, { recursive: true, force: true }); }
 });
 
 test('mis check stops the check\'s daemon before and after its command, also after a timeout; the session daemon stays', () => {

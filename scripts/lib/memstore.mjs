@@ -12,6 +12,9 @@ export const memoryRoot = () => join(homeDir(), 'memory');
 const FILES = ['observations.jsonl', 'memories.jsonl', 'summaries.jsonl', 'memory-cursor.json'];
 const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+// git prints the common dir relative to the real directory, as stateRoot resolves it: from a link of another depth the
+// cwd's own path names another folder (G20, run 20261126-1302-1a3c)
+const commonDir = (cwd) => resolve(real(cwd), git(cwd, ['rev-parse', '--git-common-dir']));
 
 /** git@host:o/r.git, https://u:tok@host/o/r.git, ssh://git@host:22/o/r → host/o/r */
 export function normalizeRemote(url) {
@@ -25,18 +28,18 @@ export function normalizeRemote(url) {
 
 /** Folder names this project goes by locally (claude-mem labels projects by the session's folder name). */
 export function folderNames(cwd) {
-  try { return [...new Set([basename(git(cwd, ['rev-parse', '--show-toplevel'])), basename(real(dirname(resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir'])))))])]; }
+  try { return [...new Set([basename(git(cwd, ['rev-parse', '--show-toplevel'])), basename(real(dirname(commonDir(cwd))))])]; }
   catch { return [basename(real(cwd))]; }
 }
 
 export function projectKey(cwd) {
   let common;
-  try { common = git(cwd, ['rev-parse', '--git-common-dir']); } catch { const p = real(cwd); return { key: p, name: basename(p) || 'root' }; }
+  try { common = commonDir(cwd); } catch { const p = real(cwd); return { key: p, name: basename(p) || 'root' }; }
   let remotes = [];
   try { remotes = git(cwd, ['config', '--get-regexp', '^remote\\..*\\.url$']).split('\n').filter(Boolean).map((l) => l.split(/\s+/)); } catch { /* no remote */ }
   const url = (remotes.find(([k]) => k === 'remote.origin.url') ?? remotes[0])?.[1];
   if (url) { const key = normalizeRemote(url); return { key, name: basename(key) || key }; }
-  const root = real(dirname(resolve(cwd, common)));
+  const root = real(dirname(common));
   return { key: root, name: basename(root) };
 }
 
@@ -52,7 +55,7 @@ function move(from, to) {
 /** The 0.6.0 stores (<git-common-dir>/make-it-ship/*, home/observations/<hash>.jsonl) move into a project dir that has none. */
 function migrateLegacy(cwd, dir) {
   const found = [];
-  try { const old = join(resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir'])), 'make-it-ship'); for (const f of FILES) if (existsSync(join(old, f))) found.push([join(old, f), f]); } catch { /* outside git */ }
+  try { const old = join(commonDir(cwd), 'make-it-ship'); for (const f of FILES) if (existsSync(join(old, f))) found.push([join(old, f), f]); } catch { /* outside git */ }
   const oldNonGit = join(homeDir(), 'observations', `${createHash('sha256').update(resolve(cwd)).digest('hex').slice(0, 16)}.jsonl`);
   if (existsSync(oldNonGit)) found.push([oldNonGit, 'observations.jsonl']);
   for (const [from, f] of found) if (!existsSync(join(dir, f))) move(from, join(dir, f));
@@ -66,7 +69,7 @@ export function projectDir(cwd) {
     try { migrateLegacy(cwd, dir); } catch { /* best effort */ }
     // a remote added later: the memory kept under the repository's path moves along
     try {
-      const root = real(dirname(resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir'])))), byPath = dirFor({ key: root, name: basename(root) });
+      const root = real(dirname(commonDir(cwd))), byPath = dirFor({ key: root, name: basename(root) });
       if (k.key !== root && existsSync(byPath)) { for (const f of FILES) if (existsSync(join(byPath, f)) && !existsSync(join(dir, f))) move(join(byPath, f), join(dir, f)); rmSync(byPath, { recursive: true, force: true }); }
     } catch { /* outside git */ }
     writeMeta(dir, { key: k.key, name: k.name, created: new Date().toISOString() });

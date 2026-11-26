@@ -8,8 +8,13 @@ import { join } from 'node:path';
 export function bridgeScan(root) {
   // Any code or project file naming the bridge counts (imports, wiring, a copied package, Package.swift deps, pbxproj refs);
   // prose in Markdown does not.
+  // Run 20261126-1302-1a3c (interview Q1, critic round 1 m4): in make-it-ship itself, its bridge tooling and their tests name the bridge
+  // too; a missing, unnamed or unparseable package.json is another name.
+  let self = false;
+  try { self = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))?.name === 'make-it-ship'; } catch { /* another name */ }
+  const own = self ? [':(exclude)scripts/lib/ios.mjs', ':(exclude)scripts/lib/commands-ios.mjs', ':(exclude)tests/integration/mis-ios*.test.mjs'] : [];
   const r = spawnSync('git', ['grep', '--no-index', '--exclude-standard', '-l', 'DebugBridge',
-    '--', '.', ':(exclude)templates/ios-debug-bridge', ':(exclude)docs/make-it-ship', ':(exclude)*.md'], { cwd: root, encoding: 'utf8' });
+    '--', '.', ':(exclude)templates/ios-debug-bridge', ':(exclude)docs/make-it-ship', ':(exclude)*.md', ...own], { cwd: root, encoding: 'utf8' });
   return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : [];
 }
 

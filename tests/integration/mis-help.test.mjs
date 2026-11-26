@@ -50,6 +50,12 @@ test('mis help <topic> narrows the output; unknown topic exits 1 and names the t
   const bad = mis(repo, ['help', 'nope']);
   assert.equal(bad.code, 1);
   assert.match(bad.err, /commands.*skills.*agents.*keywords.*mcp.*hooks/);
+  // critic round 1 m3 (run 20261126-1302-1a3c): Object.prototype's names are unknown topics too (toString printed "[object Object]")
+  for (const t of ['toString', 'constructor', '__proto__']) {
+    const p = mis(repo, ['help', t]);
+    assert.equal(p.code, 1, `${t}: ${p.out}`);
+    assert.match(p.err, new RegExp(`unknown topic "${t}"; topics: commands, skills, agents, keywords, styles, mcp, hooks`), t);
+  }
 });
 
 test('a command added to the registry shows up in help and makes capabilities --check fail', async () => {

@@ -39,8 +39,9 @@ test('README.ko.md links docs/manual-checks.ko.md without calling it English, RE
   assert.match(en, /go through the \[manual checks\]\(docs\/manual-checks\.md\) the change touches/);
 });
 
-// A release changes the version in four places together: both JSON files and the badge on line 7 of each README
-test('package.json, .claude-plugin/plugin.json and the line 7 badge of both READMEs give the same version', () => {
+// A release changes the version in four places together: both JSON files and the badge on line 7 of each README. The release steps of
+// both READMEs name all four, and the newest CHANGELOG.md entry is that version (critic round 1 m6, run 20261126-1302-1a3c)
+test('package.json, .claude-plugin/plugin.json, the line 7 badge of both READMEs and the first CHANGELOG heading give the same version', () => {
   const [version, plugin] = ['package.json', '.claude-plugin/plugin.json'].map((f) => JSON.parse(readFileSync(join(ROOT, f), 'utf8')).version);
   assert.match(version, /^\d+\.\d+\.\d+$/);
   assert.equal(plugin, version, '.claude-plugin/plugin.json');
@@ -48,6 +49,11 @@ test('package.json, .claude-plugin/plugin.json and the line 7 badge of both READ
     const badge = readFileSync(join(ROOT, f), 'utf8').split('\n')[6].match(/^!\[version ([^\]]+)\]\(https:\/\/img\.shields\.io\/badge\/version-([^)]+)-blue\) /);
     assert.deepEqual(badge?.slice(1), [version, version], `${f}:7`);
   }
+  const heading = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8').split('\n').find((l) => l.startsWith('## '));
+  assert.ok(heading?.startsWith(`## ${version} — `), `CHANGELOG.md's first heading "${heading}" starts with "## ${version} — "`);
+  const steps = (f, start) => readFileSync(join(ROOT, f), 'utf8').split('\n').find((l) => l.startsWith(start)) ?? '';
+  assert.match(steps('README.md', '  To release,'), /^  To release, bump `version` in `\.claude-plugin\/plugin\.json` and `package\.json` and the version badge on line 7 of `README\.md` and `README\.ko\.md`, /, 'README.md release steps');
+  assert.match(steps('README.ko.md', '  릴리스할 때는'), /^  릴리스할 때는 `\.claude-plugin\/plugin\.json`과 `package\.json`의 `version`, `README\.md`와 `README\.ko\.md` 7번째 줄의 버전 배지를 올리고, /, 'README.ko.md release steps');
 });
 
 test('both READMEs give every PARTIAL reason, say rejecting approval stops the run, and match each other', () => {
