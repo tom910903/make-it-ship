@@ -67,13 +67,15 @@ test('state forgery outside heredoc data is denied', () => {
   }
 });
 
+// G12 (run 20261126-1721-6473): $'…' escapes out of range or cut short and line continuations are fuzzed too
 test('fuzz: the tokenizer and policy never throw and stay fast on arbitrary input', () => {
   const alphabet = [' ', '\t', '\n', ';', '&', '|', '(', ')', '{', '}', '$', '`', "'", '"', '\\', '<', '>', '<<', '<<-', '$(', 'EOF', '-',
-    'git', 'push', 'sh', '-c', 'eval', 'node', 'mis.mjs', 'approve', 'a', '=', '*', '#', '~', '.git/make-it-ship'];
+    'git', 'push', 'sh', '-c', 'eval', 'node', 'mis.mjs', 'approve', 'a', '=', '*', '#', '~', '.git/make-it-ship', "$'", '\\\n'];
   let seed = 42;
   const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
   const pathological = ['', '"', "'", '`', '$(', '$((', '((', '))', '<<', '<<-', "<<'", 'a<<', 'cat <<EOF', 'cat <<EOF\nx', '\\', '"\\',
-    "'$(", '$(\'', '"$(echo "', 'sh -c', 'bash -c "', 'eval', 'f(){', 'f() {', '}{', '((((((((((', ')))))))))'];
+    "'$(", '$(\'', '"$(echo "', 'sh -c', 'bash -c "', 'eval', 'f(){', 'f() {', '}{', '((((((((((', ')))))))))',
+    "$'\\U110000'", "$'\\UFFFFFFFF'", "$'\\x'", "$'\\u'", "$'\\c'", "$'\\777'", "$'\\0'", "$'\\uD800'"];
   const t0 = Date.now();
   for (const src of pathological) assert.doesNotThrow(() => decide(src), src);
   for (let i = 0; i < 4000; i++) {

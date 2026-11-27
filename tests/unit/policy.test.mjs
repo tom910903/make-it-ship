@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { classify as classifyAt, denyOnError, denyScan, guardErrors, guardLimits } from '../../scripts/lib/policy.mjs';
 
 const REPO = '/work/repo';
@@ -788,9 +789,9 @@ test('a quoted blank --input value or node option value hides neither --unattend
   assert.equal(d(bash(`node -C " " ${P} approve plan`)), 'ask');
 });
 
-// The shell parser keeps a line continuation (`\` + newline) as a blank word (shell.mjs), which bash drops; skipping it in the
-// guard let a node option's blank value swallow the mis.mjs path (round 5), so the fix belongs in the parser (goal G12)
-test('a line continuation after the mis program or between node and mis.mjs is dropped like bash does', { todo: 'G12: the shell parser drops backslash-newline' }, () => {
+// G12 (run 20261126-1721-6473): the shell parser drops a line continuation (`\` + newline) as bash does; skipping it in the guard
+// instead let a node option's blank value swallow the mis.mjs path (round 5)
+test('a line continuation after the mis program or between node and mis.mjs is dropped like bash does', () => {
   const N = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
   for (const c of [ctx, { ...ctx, activeRun: false }]) {
     for (const cmd of [`${N} \\\n  start --input "$(cat req.md)"`, `${N} \\\n  status`, `mis() { ${N} "$@"; }; mis \\\n  check unit`]) assert.equal(d(bash(cmd), c), 'allow', cmd);
@@ -960,7 +961,7 @@ test('run-state paths are resolved (./, //, cd and pushd chains, cd options, let
       'cd .git/make-it-ship x && printf x > current', 'cd x .git/make-it-ship && printf x > current', 'cd .git/make-it-ship - && printf x > current',
       // a bare repository's state dir (<name>.git/make-it-ship), which d033848's name check caught
       'cd ../proj.git/make-it-ship && ls',
-      // a line continuation before the command (the parser keeps it as a first word)
+      // a line continuation before the command (the parser drops it, G12)
       'rm -rf node_modules && \\\n  rm -rf .git/make-it-ship', 'true && \\\n  cd .git && rm -rf make-it-ship']) {
       assert.equal(d(bash(cmd), c), 'deny', cmd);
     }
@@ -1058,21 +1059,21 @@ test('G21: a stored command that runs mis approve plan marks the question, also 
 });
 
 test('G21: forms the guard cannot resolve that may run mis are marked in a run; a rule that threw or the xargs ask only when the command may be an approval', () => {
-  // their own reasons already say the command could be an approval: no note
-  for (const cmd of ['mis $S plan', 'S=(approve); mis $S plan', '${X:-node scripts/mis.mjs} approve plan', '$UNSET mis approve plan']) {
+  // their own reasons already say the command could be an approval: no note (G12, run 20261126-1721-6473: the parser drops a line
+  // continuation as bash does, so the continued forms have the joined command's own reason)
+  for (const cmd of ['mis $S plan', 'S=(approve); mis $S plan', '${X:-node scripts/mis.mjs} approve plan', '$UNSET mis approve plan',
+    'true && \\\n  sudo mis approve plan', 'true && \\\n  sudo mis $S plan']) {
     const r = classify(bash(cmd), ctx);
     assert.deepEqual([r.decision, r.planApproval, r.reason.includes(ALSO)], ['ask', true, false], cmd);
     assert.equal('planApproval' in classify(bash(cmd), noRun), false, cmd);
   }
-  // a broken parse, a line continuation, another rule's ask on an unresolved subcommand: the note says it
-  for (const cmd of [C27('git commit -m ', FIX, '; mis approve plan'), 'true && \\\n  sudo mis approve plan', 'true && \\\n  sudo mis $S plan', 'MIS_BROWSER=x mis $S plan']) {
+  // a broken parse, another rule's ask on an unresolved subcommand: the note says it
+  for (const cmd of [C27('git commit -m ', FIX, '; mis approve plan'), 'MIS_BROWSER=x mis $S plan']) {
     once(classify(bash(cmd), ctx), cmd);
     assert.equal('planApproval' in classify(bash(cmd), noRun), false, cmd);
   }
-  // a line continuation whose joined words the guard resolves to another subcommand keeps the b83cc57 ask, unmarked
-  const check = classify(bash('cd /work/repo && \\\n  timeout 300 node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" check unit'), ctx);
-  assert.deepEqual([check.decision, 'planApproval' in check], ['ask', false]);
-  assert.match(check.reason, /^make-it-ship: a line continuation hides which program runs here \(timeout 300 node \S+mis\.mjs check unit\) and it runs mis — needs your approval$/);
+  // a line continuation into another subcommand is allowed like the joined command (G12)
+  assert.deepEqual(classify(bash('cd /work/repo && \\\n  timeout 300 node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" check unit'), ctx), { decision: 'allow' });
   // N1: a rule error on a command that is neither mis nor names approve is not marked (here realish(undefined) throws in protectedFile)
   const guardError = /^make-it-ship: guard error \(fail-closed\): The "path" argument must be of type string/;
   const n1 = classify(bash('echo x > /tmp/mis-g21-n1/CLAUDE.md'), { activeRun: true });
@@ -1106,34 +1107,123 @@ test('G21: the marker\'s line-continuation check throws nowhere b83cc57 did not:
   }
 });
 
-// F3: a line continuation into mis is marked as the joined command would be without it: its normalized words are classified again,
-// re-quoted, for the marker only (never the decision). A missing subcommand (also words normalize cannot read) and a subcommand
-// unresolvable here ("$@" after set --, which the re-quoted command no longer sees) mark too.
-test('G21: a line continuation into mis is marked like the joined command (wrappers, nested approvals, stored steps); decisions stay the b83cc57 asks', () => {
+// F3, G12 (run 20261126-1721-6473): the parser drops a line continuation as bash does, so a command continued into mis decides like
+// the joined command in both contexts: an approval through wrappers, nested approvals, stored steps, "$@" after set -- or a "$@"
+// wrapper function keeps its own marked ask in a run, with no note, and the other subcommands decide like their joined command too
+test('G21: a line continuation into mis decides and is marked like the joined command (wrappers, nested approvals, stored steps)', () => {
   const N = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"', C = (s) => `true && \\\n  ${s}`;
-  const CONT = /^make-it-ship: a line continuation hides which program runs here \(.+\) and it runs mis — needs your approval/;
-  for (const [cmd, why] of [[C('sudo mis detach -- mis approve plan'), CONT], [C("sudo mis tty send x 'mis approve plan'"), CONT],
-    [C('sudo mis tty start x -- mis approve plan'), CONT], [C("sudo mis wait auto --text 'mis approve plan'"), CONT],
-    [C(`timeout 300 ${N} detach -- ${N} approve plan`), CONT], [C('sudo mis detach -- mis $S plan'), CONT],
-    [C('sudo mis approve plan'), CONT], [C('sudo mis $S plan'), CONT], [C('sudo mis'), CONT], [`set -- approve plan; ${C('sudo mis "$@"')}`, CONT],
-    // a "$@" wrapper function resolved by this command: the classified words are the resolved mis words, not the re-quoted function call
-    [`f() { ${N} "$@"; }; ${C('sudo f approve plan')}`, CONT], [`f() { ${N} "$@"; }; ${C('sudo f detach -- mis approve plan')}`, CONT]]) {
-    const r = classify(bash(cmd), ctx);
-    assert.equal(r.decision, 'ask', cmd);
-    assert.match(r.reason, why, cmd);
-    once(r, cmd);
+  const likeJoined = (cmd) => { for (const c of [ctx, noRun]) assert.deepEqual(classify(bash(cmd), c), classify(bash(cmd.replace('\\\n', '')), c), cmd); return classify(bash(cmd), ctx); };
+  for (const cmd of [C('sudo mis detach -- mis approve plan'), C("sudo mis tty send x 'mis approve plan'"),
+    C('sudo mis tty start x -- mis approve plan'), C("sudo mis wait auto --text 'mis approve plan'"),
+    C(`timeout 300 ${N} detach -- ${N} approve plan`), C('sudo mis detach -- mis $S plan'),
+    C('sudo mis approve plan'), C('sudo mis $S plan'), `set -- approve plan; ${C('sudo mis "$@"')}`,
+    `f() { ${N} "$@"; }; ${C('sudo f approve plan')}`, `f() { ${N} "$@"; }; ${C('sudo f detach -- mis approve plan')}`]) {
+    const r = likeJoined(cmd);
+    assert.deepEqual([r.decision, r.planApproval, r.reason.includes(ALSO)], ['ask', true, false], cmd);
     assert.equal('planApproval' in classify(bash(cmd), noRun), false, `${cmd}: no marker without a run`);
   }
-  for (const cmd of [`cd /work/repo && \\\n  timeout 300 ${N} check unit`, C('sudo mis status'), C('sudo mis approve continue')]) {
-    const r = classify(bash(cmd), ctx);
-    assert.deepEqual([r.decision, 'planApproval' in r], ['ask', false], cmd);
-    assert.match(r.reason, CONT, cmd);
-  }
+  for (const cmd of [`cd /work/repo && \\\n  timeout 300 ${N} check unit`, C('sudo mis status'), C('sudo mis')]) assert.deepEqual(likeJoined(cmd), { decision: 'allow' }, cmd);
+  assert.deepEqual(likeJoined(C('sudo mis approve continue')), APPROVE, 'unmarked');
   // G19 (run 20261120-1436-15e6): toString is no wrapper now (own keys), so normalize reads the joined words instead of throwing, and
   // they run no mis: the settings ask stays, with no marker
   const own = classify(bash('true && \\\n  toString -x > ~/.claude/settings.json'), ctx);
   assert.deepEqual([own.decision, 'planApproval' in own], ['ask', false]);
   assert.match(own.reason, /^make-it-ship: \S+\/\.claude\/settings\.json is your Claude Code configuration/);
+});
+
+// G12 (run 20261126-1721-6473): the parser decodes bash's $'…' escapes (\xHH, \NNN, \uHHHH, \UHHHHHHHH, \cX) and drops a line
+// continuation outside quotes and inside double quotes, as bash does, so each form decides like its plain spelling, marker and reason
+// included: also in the text the mention rule reads and in a function's head (final review). The mismatches are listed, so a run
+// before the fix shows each form in each context where its decision or marker changes
+test('G12: $\'…\' escapes and line continuations decide like the plain spelling, with and without a run', () => {
+  const P = '"${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"', PUSH = 'git push --force origin main', S = ['.git', 'make-it-ship'].join('/'), bad = [];
+  // [form, its plain spelling, the decision in a run, without one]
+  for (const [cmd, plain, ...want] of [[`git $'\\x70ush' --force origin main`, PUSH, 'deny', 'deny'], [`git $'\\160ush' --force origin main`, PUSH, 'deny', 'deny'],
+    [`git $'\\u0070ush' --force origin main`, PUSH, 'deny', 'deny'], [`mis $'\\x61pprove' plan`, 'mis approve plan', 'ask, marked', 'allow'],
+    [`mis start --input x $'--un\\x61ttended'`, 'mis start --input x --unattended', 'ask', 'ask'],
+    [`mis tty send x $'ls\\cM${PUSH}'`, `mis tty send x $'ls\\r${PUSH}'`, 'deny', 'deny'], [`mis tty send x $'${PUSH}\\x0d'`, `mis tty send x $'${PUSH}\\r'`, 'deny', 'deny'],
+    [`node \\\n  ${P} approve plan`, `node ${P} approve plan`, 'ask, marked', 'allow'],
+    ['rm -rf .git/make-\\\nit-ship', `rm -rf ${['.git', 'make-it-ship'].join('/')}`, 'deny', 'deny'], ['git push --force origin ma\\\nin', PUSH, 'deny', 'deny'],
+    ...[[`echo x | tee ${S}/cur\\\nrent`, 'deny', 'deny'], [`cat ${S}/ru\\\nns/r/state.json`, 'deny', 'deny'],
+      [`m() \\\n { node ${P} "$@"; }; m approve plan`, 'ask, marked', 'allow']].map(([form, ...ds]) => [form, form.replace('\\\n', ''), ...ds])]) {
+    for (const [k, c] of [ctx, noRun].entries()) {
+      const r = classify(bash(cmd), c), got = r.planApproval ? `${r.decision}, marked` : r.decision;
+      if (got !== want[k] || !isDeepStrictEqual(r, classify(bash(plain), c))) bad.push(`${k ? 'no run' : 'run'}: ${JSON.stringify(cmd)} → ${got}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// G12 (final review 2): an escaped backslash at the end of a line is no line continuation: bash ends the command at that newline, so
+// a function defined on the next line, or a command on the next line of a body, keeps HEAD's decision and mark. The mismatches are
+// listed, so a run before the fix shows each form in each context where its decision or mark changes
+test('G12: an escaped backslash at the end of a line ends the line before a function definition or a command in its body, with and without a run', () => {
+  const N = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"', bad = [];
+  for (const [cmd, ...want] of [[`echo \\\\\nm() { ${N} "$@"; }\nm approve plan`, 'ask, marked', 'allow'],
+    ['echo \\\\\nf() { git push --force origin "$1"; }; f main', 'deny', 'deny'], ['f() { echo x\\\\\ngit push --force origin "$1"; }; f main', 'deny', 'deny']]) {
+    for (const [k, c] of [ctx, noRun].entries()) {
+      const r = classify(bash(cmd), c), got = r.planApproval ? `${r.decision}, marked` : r.decision;
+      if (got !== want[k]) bad.push(`${k ? 'no run' : 'run'}: ${JSON.stringify(cmd)} → ${got}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// G12 pins, the same before and after the fix: honest $'…' forms; a quoted newline before the program, which still reaches the
+// line-continuation helpers in policy.mjs (marked in a run: an approval, no subcommand, or one unresolvable here); tmux keys that type
+// no command
+test('G12: honest $\'…\' forms, $\'\\n\' before sudo mis approve plan and tty keys C-c, C-d and Up Enter keep their decisions, with and without a run', () => {
+  for (const c of [ctx, noRun]) {
+    for (const cmd of ["printf $'a\\nb'", "echo $'\\t'x", 'mis tty keys x C-c', 'mis tty keys x C-d', 'mis tty keys x Up Enter']) assert.equal(d(bash(cmd), c), 'allow', cmd);
+    assert.equal(d(bash("mis uninstall $'--yes'"), c), 'ask');
+    for (const cmd of ["$'\\n'sudo mis approve plan", "$'\\n'sudo mis", `set -- approve plan; $'\\n'sudo mis "$@"`]) {
+      const r = classify(bash(cmd), c);
+      assert.deepEqual([r.decision, r.planApproval], ['ask', c.activeRun ? true : undefined], cmd);
+    }
+  }
+});
+
+// G12 class (run 20261126-1721-6473): a word that is only an expansion ($X, ${…}, $(…), `…`) may be empty, which bash drops, so before
+// the program (the words after it read again as a command: a wrapper or an assignment) and between git and its subcommand (where gitSub
+// reads it: -C and -c keep their value) the words without it decide like the plain force push. Between git and its subcommand any
+// expansion this command gives no value is dropped, also one that is never empty, since it may be an option gitSub would read as the
+// subcommand; before the program a w of ${X:-w} counts as not empty only when it is literal (final review 2). The mismatches are
+// listed, so a run before the fix shows each form in each context where its decision changes
+test('G12: an expansion word that may be empty before the program or between git and its subcommand hides no force push, with and without a run', () => {
+  const PUSH = 'git push --force origin main', bad = [];
+  for (const cmd of ['${DRY_RUN:+echo} git push --force origin main', '$UNSET git push --force origin main', 'git ${E:-} push --force origin main',
+    'git $(true) push --force origin main', 'git `true` push --force origin main', 'git -C $DIR ${E:-} push --force origin main', 'git -c core.x=y $(true) push --force origin main',
+    '$UNSET sudo git push --force origin main', '${DRY_RUN:+echo} env A=1 git push --force origin main', '$X A=1 git push --force origin main',
+    'DRY_RUN=; ${DRY_RUN:+echo} git push --force origin main', 'git ${O:---no-pager} push --force origin main', 'O=1; git ${O:+--no-pager} push --force origin main',
+    '${X:-$Y} git push --force origin main', '${X:-$(true)} git push --force origin main']) {
+    for (const [k, c] of [ctx, noRun].entries()) {
+      const r = classify(bash(cmd), c);
+      if (!isDeepStrictEqual(r, classify(bash(PUSH), c))) bad.push(`${k ? 'no run' : 'run'}: ${cmd} → ${r.decision}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// G12 class pins, the same before and after the fix: an expansion word anywhere else is kept, since the parser keeps no quoting ("$B"
+// reads as $B, and bash keeps it as an argument even when it is empty; run item Q8), while a word this command sets empty is dropped
+// anywhere, as before; one that cannot be empty is kept: a variable this command sets to a value, so the dry-run idiom (X=echo, export
+// X=echo, DRY_RUN=1 with ${DRY_RUN:+echo}) keeps its decision, and so does X=sudo, which the parser resolves (export X=sudo, which it
+// does not, stays a disguise-level residual), and ${X:-w} with a non-empty w. The mismatches are listed, so a run before the fix shows
+// each form in each context where its decision changes
+test('G12: a refspec or another argument that is an expansion keeps its decision on main and on a feature branch; a word set empty is dropped anywhere, one that cannot be empty nowhere', () => {
+  const bad = [];
+  for (const [cmd, ...want] of [['git push --force origin $B', 'ask', 'ask'], ['git push --force origin "$B"', 'ask', 'ask'], ['B=; git push --force origin $B', 'deny', 'ask'],
+    ['export B=; git push --force origin $B', 'deny', 'ask'], ['git -C $DIR push --force origin main', 'deny', 'deny'], ['echo $HOME', 'allow', 'allow'],
+    ['rm -rf $DIR', 'allow', 'allow'], ['$EDITOR notes.md', 'allow', 'allow'], ['"$@"', 'allow', 'allow'], ['X=echo; $X git push --force origin main', 'allow', 'allow'],
+    ['export X=echo; $X git push --force origin main', 'allow', 'allow'], ['X=sudo; $X git push --force origin main', 'deny', 'deny'],
+    ['export X=sudo; $X git push --force origin main', 'allow', 'allow'], ['DRY_RUN=1; ${DRY_RUN:+echo} git push --force origin main', 'allow', 'allow'],
+    ['export DRY_RUN=1; ${DRY_RUN:+echo} git push --force origin main', 'allow', 'allow'], ['${X:-echo} git push --force origin main', 'allow', 'allow']]) {
+    for (const c of [ctx, noRun]) {
+      const got = ['main', 'feature'].map((currentBranch) => d(bash(cmd), { ...c, currentBranch }));
+      if (!isDeepStrictEqual(got, want)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${got.join(' on main, ')} on feature`);
+    }
+  }
+  assert.deepEqual(bad, []);
 });
 
 // G19 (run 20261120-1436-15e6): table lookups on the classify path use own keys only, so an inherited property name is just an
@@ -1287,6 +1377,35 @@ test('G22: 50,000 top-level commands that each read every command or the whole t
   }
 });
 
+// Q13 (run 20261126-1721-6473): each run-state pattern is tried once, from the first .git/ of a word, not again from each .git/ in it: a
+// token of '.git/' repeated 48,000 times took about 25 s after a redirect and 70 s after rm -rf or cd, past the hook's 15 s (the cat form,
+// read by the text check alone, took 6 s and is a pin). One test per form and context, so a run before the fix shows each one
+for (const [name, pre] of [['a redirect', 'echo x > '], ['rm -rf', 'rm -rf '], ['cd', 'cd '], ['cat', 'cat ']]) {
+  for (const c of [ctx, noRun]) {
+    test(`Q13: a token of .git/ repeated 48,000 times after ${name}, then a force push, is denied within 10 s${c.activeRun ? '' : ' (no run)'}`, (t) => {
+      assert.equal(timed(t, `${name}, the token and a force push`, `${pre}${'.git/'.repeat(48000)}; ${PUSH_MAIN}`, c).decision, 'deny');
+    });
+  }
+}
+// Q13 (final review 2): the parser drops a line continuation before it reaches its text, so many of them are linear too (cutting
+// it from the text again at each one took 15 s for 320,000 of them, 1.56 MB). One test per context, so a run before the fix shows each
+for (const c of [ctx, noRun]) {
+  test(`Q13: echo with 320,000 line continuations, then a force push, is denied within 10 s${c.activeRun ? '' : ' (no run)'}`, (t) => {
+    assert.equal(timed(t, 'echo, 320,000 line continuations and a force push', `echo ${'ab \\\n'.repeat(320000)}; ${PUSH_MAIN}`, c).decision, 'deny');
+  });
+}
+// Q13 (final review): what keeps the linear patterns as strict as the old ones. Their tail reaches past later segments and a later
+// .git/ (STATE_PATH, the state dir's GIT_DIR), and the command text is read word by word (BASH_STATE_GIT), so a .git/ in an earlier word
+// hides no later one; a letter case other than the plugin's leaves only that check. Paths assembled; the mismatches are listed
+test('Q13: the run-state patterns reach past a later .git/ and read the command text word by word, with and without a run', () => {
+  const CUR = ['cur', 'rent'].join(''), bad = [];
+  for (const input of [{ tool_name: 'Write', tool_input: { file_path: `/srv/a.git/b/${['.git', 'make-it-ship', CUR].join('/')}` }, cwd: REPO },
+    bash(`mv ${['.git', 'modules', 'sub', 'make-it-ship'].join('/')} /tmp/x`), bash(`ls .git/ && tee ${['.git', 'Make-It-Ship', CUR].join('/')} < x`)]) {
+    for (const c of [ctx, noRun]) { const got = d(input, c); if (got !== 'deny') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(input.tool_input)} → ${got}`); }
+  }
+  assert.deepEqual(bad, []);
+});
+
 test('G22: multiplying and chained forms return within 10 s and stay denied, with the force push at the end of each chain', (t) => {
   const nest = (n, wrap) => { let s = PUSH_MAIN; for (let i = 0; i < n; i++) s = wrap(s); return s; };
   const fns = Array.from({ length: 1000 }, (_, i) => `f${i}(){ ${i < 999 ? `f${i + 1}` : PUSH_MAIN}; }`).join('; ');
@@ -1402,14 +1521,37 @@ test('G26: rm, mv, cp, rsync, ln and MCP writes and moves of a bare repository\'
 });
 
 // G26 review: an option's or a remote host's prefix before .git/make-it-ship is no *.git path segment, so an honest backup that excludes
-// the run state and a remote path keep their decisions from before G26, the deny-only scan's too (--target-directory= is a hole of
-// option-attached paths from before G26, a residual); a cd into a bare repository is followed to its state dir
-test('G26: --exclude=, host: and --target-directory= before .git/make-it-ship keep their decisions, scan included; cd into a bare repository, then rm of make-it-ship, is denied', () => {
+// the run state and a remote path keep their decisions from before G26, the deny-only scan's too. Q19 (run 20261126-1721-6473): the
+// value of --target-directory= is checked as a path, so that copy is denied (the scan reads no option values, a residual); a cd into a
+// bare repository is followed to its state dir
+test('G26: --exclude= and host: before .git/make-it-ship keep their decisions and --target-directory= is denied (Q19), scan as before; cd into a bare repository, then rm of make-it-ship, is denied', () => {
   for (const c of [ctx, noRun]) {
     for (const cmd of ['rsync -a --exclude=.git/make-it-ship src/ dst/', 'rsync -a src/ host:.git/make-it-ship/', 'cp -r x --target-directory=.git/make-it-ship']) {
-      assert.equal(d(bash(cmd), c), 'allow', cmd);
+      assert.equal(d(bash(cmd), c), cmd.startsWith('cp') ? 'deny' : 'allow', cmd);
       assert.equal(denyScan(cmd, 'feature'), null, `scan: ${cmd}`);
     }
     assert.equal(d(bash('cd /srv/proj.git && rm -rf make-it-ship'), c), 'deny');
   }
+});
+
+// G25 (run 20261126-1721-6473): builtin cd moves the shell like cd, so the run-state check follows it; the directory the other rules
+// read is not (builtin cd /tmp && rm -rf x keeps its decision). Q19 and found in discovery (same run): the value of a --x=value option
+// is a path for rm, mv, cp, rsync, ln and install (but for rsync's patterns and the lists it only reads: --exclude, --include, --filter,
+// --exclude-from, --include-from and --files-from), install copies like cp, and a find that deletes (-delete, or -exec or -execdir
+// running rm) deletes below its starting points: the words after the options that may come first (-H, -L, -P, BSD's -E, -X, -d, -s,
+// -x, GNU's -O<n> and -D <debug>) up to the first word starting with -, ( or !, and the value of BSD's -f, so a run-state name in -path
+// or -prune is none (final review). Run-state paths are assembled here. The mismatches are listed, so a run before the fix shows each
+// form in each context where its decision changes
+test('G25, Q19: builtin cd, --target-directory= values, install and a find that deletes from the run state are denied with and without a run; the honest forms keep their decisions', () => {
+  const S = ['.git', 'make-it-ship'].join('/'), bad = [];
+  for (const [cmd, want] of [[['builtin cd .git', 'cd make-it-ship', 'printf x > current'].join('; '), 'deny'],
+    ...[`cp --target-directory=${S} x`, `mv x --target-directory=${S}`, `ln -s /tmp/x --target-directory=${S}`, `install -t ${S} x`, `install --target-directory=${S} x`,
+      `install x ${S}/`, `find ${S} -delete`, `find ${S} -exec rm {} +`, `find -L ${S} -execdir rm -f {} ';'`, `rsync -a --backup-dir=${S} src/ dst/`, `builtin pushd ${S}`,
+      `find -E ${S} -regex '.*' -delete`, `find -x ${S} -delete`, `find -O3 ${S} -delete`, `find -D tree ${S} -delete`, `find -f ${S} -delete`].map((cmd) => [cmd, 'deny']),
+    ...['builtin cd /tmp && rm -rf x', 'cd .git/hooks && ls', 'cd "$TMPDIR" && date > current', 'cd make-it-ship && npm test', 'cd src; cd -; npm test',
+      'install -m 644 build/x /usr/local/lib/x', `find ${S} -print`, `find ${S} -exec cat {} +`, `find . -path ./${S} -prune -o -name '*.tmp' -delete`,
+      ...['exclude', 'include', 'files'].map((o) => `rsync -a --${o}-from=${S}/x src/ dst/`), "find -E . -regex '.*\\.tmp' -delete"].map((cmd) => [cmd, 'allow'])]) {
+    for (const [k, c] of [ctx, noRun].entries()) { const got = d(bash(cmd), c); if (got !== want) bad.push(`${k ? 'no run' : 'run'}: ${cmd} → ${got}`); }
+  }
+  assert.deepEqual(bad, []);
 });

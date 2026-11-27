@@ -11,7 +11,8 @@ const REDIR = Symbol('redirect');
  */
 export function parseShell(src, depth = 0) {
   const commands = [];
-  const functions = functionDefs(src);
+  // G12 (run 20261126-1721-6473): f() \⏎ { … } is f() { … }; backslashes pair as the loop below reads them, so \\⏎ ends a line
+  const functions = functionDefs(src.replace(/\\[^]/g, (m) => (m === '\\\n' ? '' : m)));
   let text = '';
   let argv = [];
   let word = null; // null = no word started
@@ -74,6 +75,7 @@ export function parseShell(src, depth = 0) {
       i = (nl < 0 ? src.length : nl) - 1;
       continue;
     }
+    if (c === '\\' && src[i + 1] === '\n') { i++; continue; } // G12 (run 20261126-1721-6473): a line continuation, which bash drops, from text too
     text += c;
     if (c === ' ' || c === '\t') { endWord(); continue; }
     if (c === '\\') { word = (word ?? '') + (src[i + 1] ?? ''); quoted = true; text += src[i + 1] ?? ''; i++; continue; }
@@ -81,8 +83,12 @@ export function parseShell(src, depth = 0) {
     if (c === '$' && src[i + 1] === "'") { // $'…' (ANSI-C): \' does not end it
       let j = i + 2;
       while (j < src.length && src[j] !== "'") j += src[j] === '\\' ? 2 : 1;
-      const esc = { n: '\n', t: '\t', r: '\r', e: '\x1b', a: '\x07', b: '\b', f: '\f', v: '\v' };
-      word = (word ?? '') + src.slice(i + 2, j).replace(/\\(.)/g, (_, x) => esc[x] ?? x);
+      // G12 (run 20261126-1721-6473): bash's \xHH, \NNN, \uHHHH, \UHHHHHHHH and \cX too, a code point capped at 0x10FFFF so that
+      // nothing throws; the decoded text ends at a NUL, as bash's C string does
+      const esc = { n: '\n', t: '\t', r: '\r', e: '\x1b', E: '\x1b', a: '\x07', b: '\b', f: '\f', v: '\v' };
+      const code = (x) => (x[0] === 'c' ? x.charCodeAt(1) & 31 : /^\d/.test(x) ? parseInt(x, 8) & 255 : parseInt(x.slice(1), 16));
+      word = (word ?? '') + src.slice(i + 2, j).replace(/\\(?:(x[\dA-Fa-f]{1,2}|u[\dA-Fa-f]{1,4}|U[\dA-Fa-f]{1,8}|[0-7]{1,3}|c[^])|(.))/g,
+        (_, n, x) => (n ? String.fromCodePoint(Math.min(code(n), 0x10ffff)) : esc[x] ?? x)).split('\0')[0];
       quoted = true;
       text += src.slice(i + 1, j + 1);
       i = j;
@@ -101,7 +107,7 @@ export function parseShell(src, depth = 0) {
       const end = skipDouble(i);
       const body = src.slice(i + 1, end);
       for (const m of body.matchAll(/\$\(([^]*?)\)|`([^`]*)`/g)) nested(m[1] ?? m[2]);
-      word = (word ?? '') + body.replace(/\\(["\\$`])/g, '$1');
+      word = (word ?? '') + body.replace(/\\\n|\\(["\\$`])/g, (_, x) => x ?? ''); // a line continuation is dropped here too (G12)
       quoted = true;
       text += src.slice(i + 1, end + 1);
       i = end;

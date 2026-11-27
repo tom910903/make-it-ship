@@ -11,15 +11,24 @@ const ask = (reason) => ({ decision: 'ask', reason: `${R}: ${reason}` });
 const deny = (reason) => ({ decision: 'deny', reason: `${R}: ${reason}` });
 
 // The run-state patterns anchored on .git/ ignore case, as STORED_FILE does: on APFS/NTFS .git/Make-It-Ship/current is the same file.
-const STATE_PATH = /\.git\/(?:.*\/)?make-it-ship\/(?:runs\/|current$)/i;
-// The state directory itself or anything in it: what rm/mv/cp/rsync/ln of it and MCP file writers (G13) may not touch. G26 (run
-// 20261120-1436-15e6): a bare repository's <name>.git/make-it-ship too, but only directly below the *.git segment, so docs/make-it-ship
-// of a working tree named *.git is no state (its top-level make-it-ship/ is taken for one: the residual the plan names). The <name> holds
-// no = or :, since words are tested as written: --exclude=.git/make-it-ship and host:.git/make-it-ship are an option and a remote path
-const STATE_DIR = /(^|\/)\.git\/(?:[^/]+\/)*make-it-ship(?:\/|$)|(^|\/)[^/=:]+\.git\/make-it-ship(?:\/|$)/i;
+// Q13 (run 20261126-1721-6473): each is tried once, from the first .git/ of the text, whose tail reaches every later .git/ too (also past
+// a line break or an empty segment, which only denies more), not again from each .git/: a token of '.git/' repeated 48,000 times took
+// 70 s after rm -rf or cd, past the hook's 15 s. A command text is checked word by word (BASH_STATE_GIT), because the path of a later
+// word cannot be reached across a space from the first .git/ of an earlier one
+const fromFirst = (head, tail) => ({ test: (s) => { const m = head.exec(s); return m !== null && tail.test(s.slice(m.index)); } });
+const STATE_PATH = fromFirst(/\.git\//i, /^\.git\/(?:[^]*\/)?make-it-ship\/(?:runs\/|current$)/i);
+// The state directory itself or anything in it: what rm/mv/cp/rsync/ln/install of it, a find deleting from it and MCP file writers
+// (G13) may not touch. G26 (run 20261120-1436-15e6): a bare repository's <name>.git/make-it-ship too, but only directly below the *.git
+// segment, so docs/make-it-ship of a working tree named *.git is no state (its top-level make-it-ship/ is taken for one: the residual the
+// plan names). The <name> holds no = or :, since words are tested as written: --exclude=.git/make-it-ship and host:.git/make-it-ship are
+// an option and a remote path
+const GIT_DIR = fromFirst(/(?:^|\/)\.git\//i, /^\/?\.git\/(?:[^/]*\/)*make-it-ship(?:\/|$)/i), BARE_DIR = /(^|\/)[^/=:]+\.git\/make-it-ship(?:\/|$)/i;
+const STATE_DIR = { test: (s) => GIT_DIR.test(s) || BARE_DIR.test(s) };
+const GIT_NAMED = fromFirst(/\.git\//i, /^\.git\/(?:[^/]*\/)*make-it-ship/i); // a cd target by name below a .git/ (d033848)
 // Any mention of the state dir in a shell command is denied: mis.mjs never takes state paths as arguments.
 const BASH_STATE = /make-it-ship\/(?:runs|current)\b/; // §7: state paths; `cd` into the state dir is checked separately
-const BASH_STATE_GIT = /\.git\/(?:\S*\/)?make-it-ship\/(?:runs|current)\b/i; // in any letter case only under .git/ (~/Make-It-Ship/x is no state)
+const GIT_WORD = fromFirst(/\.git\//i, /^\.git\/(?:\S*\/)?make-it-ship\/(?:runs|current)\b/i);
+const BASH_STATE_GIT = { test: (s) => s.split(/\s+/).some((w) => GIT_WORD.test(w)) }; // in any letter case only under .git/ (~/Make-It-Ship/x is no state)
 const bashState = (s) => BASH_STATE.test(s) || BASH_STATE_GIT.test(s);
 const MCP_WRITE = /create|update|delete|send|push|merge|upload|transition|edit|write/i;
 const CONFIG = '.make-it-ship.json';
@@ -97,6 +106,29 @@ function gitSub(ws) {
   let i = 1;
   while (i < ws.length && ws[i].startsWith('-')) i += ws[i] === '-C' || ws[i] === '-c' ? 2 : 1;
   return { sub: ws[i], rest: ws.slice(i + 1) };
+}
+
+// G12 (run 20261126-1721-6473): a word that is only an expansion ($X, ${…}, $(…), `…`), which may be empty: bash drops it then
+const EXPANSION = /^(?:\$(?:\w+|\{[^}]*\})|\$\(…\)|`…`)$/;
+/** The words without the expansion words before the program (the words after them read again as a command, so that a wrapper or an
+ *  assignment there is undone) and between git and its subcommand, where gitSub reads it (-C and -c keep their value); null when there
+ *  is none. Never a refspec or another argument: the parser keeps no quoting, and bash keeps an empty "$B" (run item Q8). Nor a
+ *  variable this command sets to a value (fromVar), which cannot be empty; before the program neither a word that cannot be empty
+ *  otherwise: ${X:+w} once this command sets X to a value, and ${X:-w}, ${X:=w} or ${X:?w} with a literal w (the dry-run idiom:
+ *  export X=echo; $X git push …, DRY_RUN=1; ${DRY_RUN:+echo} git push …). Between git and its subcommand such a word is dropped all
+ *  the same (final review 2): it may be an option (${O:---no-pager}) that gitSub would read as the subcommand */
+function unexpanded(ws, fromVar) {
+  const unknown = (w) => EXPANSION.test(w) && !fromVar(w);
+  const empty = (w) => { const [, x, op] = /^\$\{(\w+):([-=?+])[^$`]+\}$/.exec(w) ?? []; return unknown(w) && !(op && (op !== '+' || fromVar(`$${x}`))); };
+  let k = 0;
+  while (k < ws.length && empty(ws[k])) k++;
+  const xs = k ? normalize(ws.slice(k), new Map()).argv : ws, drop = new Set();
+  for (let i = 1; xs[0] === 'git' && i < xs.length;) {
+    if (xs[i].startsWith('-')) i += xs[i] === '-C' || xs[i] === '-c' ? 2 : 1;
+    else if (unknown(xs[i])) drop.add(i++);
+    else break;
+  }
+  return k || drop.size ? xs.filter((_, i) => !drop.has(i)) : null;
 }
 
 /** gh [-R o/r | --repo o/r | --repo=o/r]... <sub> <verb>: the global repo flag may come before the subcommand (review 2026-11-10). */
@@ -204,9 +236,8 @@ const pick = (rules) => { const rs = rules.map(attempt), r = rs.find((x) => x.de
 // shell splits them (GIT_SSH_COMMAND="ssh -v" git push …). A part is checked from its start and again after each standalone -- or
 // --text word (what mis detach, tty start and wait run later), past assignments, keywords, wrappers with their option values and mis
 // tty send|keys <pane>. Stricter than classification: quoted text and heredoc bodies count. Its walk is linear: once the words it
-// examined after -- or --text reach 8 times the text's words plus 64, which only crafted text does, it denies. shortcut: the state
-// patterns it reuses (bashState, STATE_PATH, STATE_DIR) still backtrack on one crafted token, as they do in classification; make them
-// linear with G22's hook-time work.
+// examined after -- or --text reach 8 times the text's words plus 64, which only crafted text does, it denies. The state patterns it
+// reuses are linear too (Q13, run 20261126-1721-6473).
 const SCAN_SEP = /\$\(|[;&|\n\r(){}`]/;
 const SHELL_WORDS = /(?:[^\s'"]+|'[^']*'?|"[^"]*"?)+/g;
 const stateWord = (w) => STATE_PATH.test(w) || STATE_DIR.test(w);
@@ -292,6 +323,27 @@ function stopped(cmd, ctx, why, r = allow) {
   return a;
 }
 
+// Q19 (run 20261126-1721-6473): the paths a word of rm, mv, cp, rsync, ln or install names: the word unless it is an option, and the
+// value of a --x=value option but for rsync's patterns and the lists it only reads (--exclude, --include, --filter, --exclude-from,
+// --include-from, --files-from)
+const argPaths = (a) => (!a.startsWith('-') ? [a]
+  : /^--(?!(?:exclude|include|filter|exclude-from|include-from|files-from)=)[\w-]+=([^]*)$/.exec(a)?.slice(1) ?? []);
+/** Found in discovery (same run): what a find deletes (-delete, or -exec or -execdir running rm) is below its starting points, the words
+ *  after the options that may come first (-H, -L, -P, BSD's -E, -X, -d, -s and -x, GNU's -O<n> and -D <debug>, final review) up to
+ *  the first word starting with -, ( or !, and the value of BSD's -f, which names one, so a name in -path or -prune is none; [] for
+ *  other finds */
+function deletesFrom(args) {
+  if (!args.includes('-delete') && !args.some((a, i) => /^-exec(?:dir)?$/.test(a) && /(?:^|\/)rm$/.test(args[i + 1] ?? ''))) return [];
+  const starts = [];
+  let i = 0;
+  while (/^-(?:[HLPEXdsx]|O\d+|D|f)$/.test(args[i] ?? '')) {
+    if (args[i] === '-f' && i + 1 < args.length) starts.push(args[i + 1]);
+    i += args[i] === '-D' || args[i] === '-f' ? 2 : 1;
+  }
+  const end = args.findIndex((a, k) => k >= i && /^[-(!]/.test(a));
+  return [...starts, ...args.slice(i, end < 0 ? args.length : end)];
+}
+
 function classifyCommands(cmd, ctx, cwd) {
   const { commands, text, functions } = commandsOf(cmd, work);
   if (work.left < 0) limit('work budget'); // G22: expansion stopped; every command parsed is still classified below
@@ -299,17 +351,20 @@ function classifyCommands(cmd, ctx, cwd) {
   if (bashState(text)) return deny('run state is written only by mis.mjs; use `mis status` to read it');
   for (const c of commands) if (c.redirects.some(bashState)) return deny('run state is written only by mis.mjs');
   let dir = cwd;
-  // Run state reached by a path (G18): the shell's directory is followed through cd and pushd with a literal target (null once it
-  // cannot be: $X, a backtick, cd -, popd), and each cd/pushd target, redirect target and rm/mv/cp/rsync/ln path is checked as
-  // written, resolved against it (./ and // gone) and through links. A redirect writes one file, so only the run state itself
-  // (runs/, current) counts for it, as for Write and Edit
+  // Run state reached by a path (G18): the shell's directory is followed through cd (builtin cd too, G25) and pushd with a literal
+  // target (null once it cannot be: $X, a backtick, cd -, popd), and each cd/pushd target, redirect target, rm/mv/cp/rsync/ln/install
+  // path (a --x=value option's value too, Q19) and starting point of a find that deletes is checked as written, resolved against it
+  // (./ and // gone) and through links. A redirect writes one file, so only the run state itself (runs/, current) counts for it, as for
+  // Write and Edit
   let at = cwd;
   const resolved = (p) => { const h = expandHome(p); return at !== null || isAbsolute(h) ? resolve(at ?? sep, h) : null; };
   const forms = (p) => { const a = resolved(p); return [p, ...(a ? [a, real(a)] : [])]; };
   const inState = (p) => forms(p).some((x) => STATE_PATH.test(x) || STATE_DIR.test(x));
   for (const { argv: raw, redirects } of commands) {
-    const [n, ...args] = joined(raw).argv; // a line continuation before the command is a word of its own (shell.mjs)
-    if (['rm', 'mv', 'cp', 'rsync', 'ln'].includes(n) && args.some((a) => STATE_DIR.test(a) || (!a.startsWith('-') && inState(a)))) {
+    // a quoted newline before the command ($'\n'…) is a word of its own (shell.mjs); builtin cd is cd (G25, run 20261126-1721-6473)
+    const ws = joined(raw).argv, [n, ...args] = ws[0] === 'builtin' ? ws.slice(1) : ws;
+    if ((['rm', 'mv', 'cp', 'rsync', 'ln', 'install'].includes(n) && args.some((a) => STATE_DIR.test(a) || argPaths(a).some(inState)))
+        || (n === 'find' && deletesFrom(args).some(inState))) {
       return deny('run state is managed only by mis.mjs (deleting or moving it destroys the run history)');
     }
     if (redirects.some((t) => forms(t).some((x) => STATE_PATH.test(x)))) return deny('run state is written only by mis.mjs');
@@ -317,7 +372,7 @@ function classifyCommands(cmd, ctx, cwd) {
     const ts = n === 'popd' ? [] : args.filter((w) => w === '-' || !w.startsWith('-'));
     // every target is checked (bash's cd takes the first, zsh's two-word cd substitutes) before the directory becomes unknown, also
     // by name below a .git/ as d033848 did (an expansion glued to it, a bare repository's <name>.git/make-it-ship)
-    if (ts.some((t) => inState(t) || /\.git\/(?:[^/]*\/)*make-it-ship/i.test(t))) return deny('run state is written only by mis.mjs');
+    if (ts.some((t) => inState(t) || GIT_NAMED.test(t))) return deny('run state is written only by mis.mjs');
     const t = n === 'popd' || ts.length > 1 ? '-' : ts[0] ?? (n === 'cd' ? '~' : '-');
     if (t === '-' || /[$`]/.test(t)) { at = null; continue; }
     at = resolved(t);
@@ -326,12 +381,13 @@ function classifyCommands(cmd, ctx, cwd) {
   // Final review 1A: an ask, not a return, so a deny later in the command (a force push to main) still wins.
   const configAsk = ctx.activeRun && (commands.some((c) => c.redirects.some((t) => t.endsWith(CONFIG))) ||
       (text.includes(CONFIG) && /\b(sed\s+-i|tee|mv|cp|rm)\b/.test(text))) ? ask('changing .make-it-ship.json invalidates existing evidence') : null;
-  // G10 rounds 7-9, until the parser is fixed (G12): a `"` inside "$( … )" ends the word early and the rest of the command falls into
-  // one program word that starts with the separator the parser lost (whitespace, ; & |), or with a character glued to the closing
-  // quote and then holds a mis word (`)"x mis start …`); a real program name never does, so the parse is broken: ask. Checked on the
-  // raw parse too, since normalize cuts a program word holding a `/` to its basename (shell.mjs); the mis-word test only there, since
-  // normalize puts a variable's value in one word (`M="node …/mis.mjs"; $M status`). Only for a command that names mis: what this
-  // hides is a mis approval or an unattended start, and nested quotes in valid code (`"$(python3 -c "…" "$2")"`) misparse the same way.
+  // G10 rounds 7-9, for a parser limit left as a residual of run 20261126-1721-6473: a `"` inside "$( … )" ends the word early and the
+  // rest of the command falls into one program word that starts with the separator the parser lost (whitespace, ; & |), or with a
+  // character glued to the closing quote and then holds a mis word (`)"x mis start …`); a real program name never does, so the parse
+  // is broken: ask. Checked on the raw parse too, since normalize cuts a program word holding a `/` to its basename (shell.mjs); the
+  // mis-word test only there, since normalize puts a variable's value in one word (`M="node …/mis.mjs"; $M status`). Only for a command
+  // that names mis: what this hides is a mis approval or an unattended start, and nested quotes in valid code (`"$(python3 -c "…"
+  // "$2")"`) misparse the same way.
   const edge = (w) => /^[\s;&|]|\s$/.test(w);
   const broken = !/\bmis\b|mis\.mjs/.test(cmd) ? undefined : commands.map((c) => programWord(c.argv)).find(edge) ??
     parseShell(cmd).commands.map((c) => programWord(c.argv)).find((w) => edge(w) || (/\s/.test(w) && w.split(/\s+/).some((t) => /^(?:mis|\S*mis\.mjs)$/.test(t))));
@@ -353,7 +409,8 @@ function classifyCommands(cmd, ctx, cwd) {
       if (ws[0] === 'cd' && ws[1] && ws[1] !== '-' && !/[$`]/.test(ws[1])) dir = resolve(dir, ws[1].replace(/^~/, homedir())); else lost = true;
       continue;
     }
-    // G10 round 6, until the parser follows `X=(…)` (G12): `M=(node …/mis.mjs); $M approve plan` reaches it as an empty program
+    // G10 round 6, for a parser limit left as a residual of run 20261126-1721-6473 (it does not follow `X=(…)`):
+    // `M=(node …/mis.mjs); $M approve plan` reaches it as an empty program
     // (an unclosed quote at the end of a heredoc commit also leaves an empty word: only an empty-valued X= marks the array case)
     if (ws[0] === '') {
       // bash and zsh drop an empty unquoted expansion, so the words after it run as a command: only its deny counts here (G18)
@@ -375,14 +432,17 @@ function classifyCommands(cmd, ctx, cwd) {
       () => storedMis(m, ctx, dir, openai, env, lost || chdir || (dir !== cwd && !existsSync(dir))), () => externalMis(m, dir, openai, env), () => unresolvedSub(m, positional, ctx.activeRun),
       () => hiddenUnattended(m, fromVar, attended), () => outsideRepoMis(misSub(ws, functions)), () => lastingChange(ws, misSub(ws, functions), xargs, redirects, dir, ctx),
       () => (ctx.activeRun ? runOnly(ws, ctx, functions) : allow)]);
-    // bash and zsh drop an empty unquoted expansion ('' here, or $X that this command sets empty): a careful rule's deny on the words
-    // without it wins (G18); the other rules keep the empty words (mis $S plan with S=(approve) still asks as before)
+    // bash and zsh drop an empty unquoted expansion: '' here or $X that this command sets empty anywhere, and before the program or
+    // between git and its subcommand also a word that may be empty (unexpanded, G12). A careful rule's deny on the words without them
+    // wins (G18); the other rules keep the words (mis $S plan with S=(approve) still asks as before)
     const blank = (w) => { const x = /^\$\{?(\w+)\}?$/.exec(w)?.[1]; return w === '' || (x !== undefined && (env.includes(`${x}=`) || fromVar(w) === '')); };
-    if (r.decision !== 'deny' && ws.some(blank)) { const x = attempt(() => careful(ws.filter((w) => !blank(w)), ctx, dir, functions)); if (x.decision === 'deny') r = x; }
-    // G10 rounds 8-9, until G12: a program the guard cannot follow that may still run mis. After a dropped line continuation,
-    // normalize never saw the real program (`\⏎ sudo mis approve plan`), so it runs again on the joined words. An unresolved
-    // program word can be mis when a mis word follows it ($UNSET mis …, ${X:-node scripts/mis.mjs} …) or this command gives its
-    // variable a value naming mis.mjs (M=(…), typeset -a M=(…), M+=(…)); other program words ($!, "$@", a template) pass.
+    const kept = ws.filter((w) => !blank(w)), bare = unexpanded(kept, fromVar);
+    if (r.decision !== 'deny' && (bare || kept.length < ws.length)) { const x = attempt(() => careful(bare ?? kept, ctx, dir, functions)); if (x.decision === 'deny') r = x; }
+    // G10 rounds 8-9: a program the guard cannot follow that may still run mis. After a dropped quoted newline before the program
+    // ($'\n'sudo mis approve plan; the parser drops a line continuation itself since G12), normalize never saw the real program, so it
+    // runs again on the joined words. An unresolved program word can be mis when a mis word follows it ($UNSET mis …, ${X:-node
+    // scripts/mis.mjs} …) or this command gives its variable a value naming mis.mjs (M=(…), typeset -a M=(…), M+=(…)); other program
+    // words ($!, "$@", a template) pass.
     // G21 (b) reads this condition for the marker of an ask in a run too, where a throw of normalize (an inherited name such as
     // toString -x threw until G19) counts as may-run-mis: b83cc57 never read it there, and a throw would drop a later command's deny
     const joinedMis = () => misSub(normalize(ws, new Map()).argv, functions);
@@ -396,9 +456,9 @@ function classifyCommands(cmd, ctx, cwd) {
     if (stored && r.decision !== 'deny') r = r.planApproval ? also(storedWrite(stored)) : storedWrite(stored);
     // G21: in a run one condition per command marks its result, whatever its own decision: (a) a plan approval and (b) an unresolvable
     // subcommand mark their rules' asks (runOnly, unresolvedSub), kept by pick() and above; (b) the other forms the guard cannot resolve
-    // that may run mis: an unresolved program word, or a line continuation into a mis command that is marked as the joined command
+    // that may run mis: an unresolved program word, or a quoted newline before a mis command that is marked as the joined command
     // would be without it (its resolved mis words, wrappers and functions already undone, classified again as `mis …`, re-quoted as
-    // misInner does, for the marker only, never the decision: nested approvals, stored steps; `\⏎ timeout 300 node …/mis.mjs check
+    // misInner does, for the marker only, never the decision: nested approvals, stored steps; `$'\n'timeout 300 node …/mis.mjs check
     // unit` is not) or that has no subcommand (or words normalize cannot read) or one unresolvable here ("$@" after set --, which the
     // re-quoted command no longer sees); (c) a command that may be an approval (its words hold approve, or it runs mis with no
     // subcommand) and that got an ask from a rule that threw or the xargs ask
@@ -417,9 +477,10 @@ function classifyCommands(cmd, ctx, cwd) {
   return verdict.planApproval ? also(deep) : deep;
 }
 
-/** shell.mjs keeps a line continuation (`\` + newline) as a word "\n" or glues it to the next word ("\ndone"); bash drops it. Until
- *  the parser drops it (G12): leading "\n" words go, and argv[0] loses a leading newline when no space follows in it ("\nmis approve
- *  plan" stays: that is the rest of a command an unclosed quote swallowed). Nowhere else: a blank word inside is a real argument. */
+/** shell.mjs drops a line continuation (`\` + newline) as bash does (G12, run 20261126-1721-6473), but a quoted newline is a word "\n"
+ *  of its own ($'\n') or glued to the next word ($'\n'sudo): leading "\n" words go, and argv[0] loses a leading newline when no space
+ *  follows in it ("\nmis approve plan" stays: that is the rest of a command an unclosed quote swallowed). Nowhere else: a blank word
+ *  inside is a real argument. */
 function joined(argv) {
   let i = 0;
   while (argv[i] === '\n') i++;
@@ -427,7 +488,7 @@ function joined(argv) {
   if (/^\n\S+$/.test(ws[0] ?? '')) ws[0] = ws[0].slice(1);
   return { argv: ws, dropped: i > 0 || ws[0] !== argv[0] };
 }
-/** The program word of a parsed command, past leading assignments (the raw parse keeps `IFS=' ' read …` in argv) and continuations. */
+/** The program word of a parsed command, past leading assignments (the raw parse keeps `IFS=' ' read …` in argv) and quoted newlines. */
 function programWord(argv) {
   let i = 0;
   while (/^[A-Za-z_]\w*=/.test(argv[i] ?? '')) i++;
@@ -606,7 +667,8 @@ const holdsFlag = (w) => w.split(/\s+/).includes('--unattended'); // as one of t
 /** G10 fix B1, round 3 (fail closed): a subcommand word that still holds any expansion after the shell parser resolved what
  *  it can ($VAR, $(…), a backtick, braces, a glob, or whitespace that bash splits) hides which mis command runs and with what
  *  (an approval, an unattended start), so any mis command with one asks. Only the wrapper forms above pass. Round 6: so does
- *  an empty subcommand, which the parser makes of an array it cannot follow (`S=(approve); mis $S plan`; G12 fixes the parser).
+ *  an empty subcommand, which the parser makes of an array it cannot follow (`S=(approve); mis $S plan`; a parser limit left as a
+ *  residual of run 20261126-1721-6473).
  *  In a run its ask carries the plan-approval marker (G21 (b), which reads the same condition). */
 const unresolvable = (mis, positional) => { const w = mis?.[0] ?? ''; return (mis?.length > 0 && w === '') || /[$`{*?[\s]/.test(positional ? w : w.replace(PARAM, '')); };
 function unresolvedSub(mis, positional, run) {
@@ -618,11 +680,12 @@ function unresolvedSub(mis, positional, run) {
 }
 
 /** G10 B4: what a first --input/--plan value stands for when a variable set earlier in the same command gives it: `$X` set by
- *  export, declare, typeset, readonly or local (the parser does not resolve those), or a word the parser resolved from X=…; null
- *  otherwise (`"$REQ"` from outside the command, a quoted "$(cat req.md)"). */
+ *  export, declare, typeset, readonly or local (the parser does not resolve those) or by a bare X=… (the parser resolves its $X but
+ *  not ${X:+w}, which unexpanded reads: G12, run 20261126-1721-6473), or a word the parser resolved from X=…; null otherwise
+ *  (`"$REQ"` from outside the command, a quoted "$(cat req.md)"). */
 function sameCommandVars(commands) {
-  const named = new Map(commands.flatMap(({ argv: [b, ...a] }) => (DECLARE.includes(b) ? a : [])).filter((w) => /^[A-Za-z_]\w*=/.test(w))
-    .map((w) => [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)]));
+  const named = new Map(commands.flatMap(({ argv: [b, ...a], env = [] }) => (DECLARE.includes(b) ? a : b === ':' && !a.length ? env : []))
+    .filter((w) => /^[A-Za-z_]\w*=/.test(w)).map((w) => [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)]));
   const resolved = new Set(commands.flatMap(({ env = [] }) => env).map((e) => e.slice(e.indexOf('=') + 1)));
   return (w) => { const n = /^\$\{?(\w+)\}?$/.exec(w)?.[1]; return n !== undefined && named.has(n) ? named.get(n) : resolved.has(w) ? w : null; };
 }
@@ -635,9 +698,9 @@ function sameCommandVars(commands) {
  * the same command (export/declare/typeset/readonly/local X=…, or X=… which the parser resolved) holding --unattended or an
  * expansion; a word holding --unattended among whitespace-separated words; an empty word. Quoted values (`--input "$REQ"`,
  * `--input "$(cat req.md)"`) pass: the shell parser marks only unquoted substitutions `$(…)`.
- * Round 6, until the parser is fixed (G12): it reads `X=(…)` as a separator, splits `${X:-a b}` at the space, leaves $IFS and
- * ends "$( … )" at a `"` inside it, so a start whose command text mentions "unattended" asks too (the text is the whole command,
- * heredocs included: a request that only mentions the word asks as well).
+ * Round 6, for the parser limits left as residuals of run 20261126-1721-6473: it reads `X=(…)` as a separator, splits `${X:-a b}` at
+ * the space, leaves $IFS and ends "$( … )" at a `"` inside it, so a start whose command text mentions "unattended" asks too (the text
+ * is the whole command, heredocs included: a request that only mentions the word asks as well).
  */
 function hiddenUnattended(mis, fromVar, attended) {
   const unresolved = /[$`]/.test(mis?.[0] ?? '');

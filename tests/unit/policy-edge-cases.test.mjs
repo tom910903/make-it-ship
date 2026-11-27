@@ -40,7 +40,7 @@ const decide = (input, ctxs = both) => {
 const expectAll = (want, cmds) => { for (const c of cmds) assert.equal(decide(typeof c === 'string' ? bash(c) : c), want, typeof c === 'string' ? c : JSON.stringify(c)); };
 const cmds = (src) => commandsOf(src).commands.map((c) => ({ argv: c.argv, redirects: c.redirects }));
 
-test('quoted, escaped and ANSI-C quoted operators are literal words; only unquoted text is an operator', () => {
+test('quoted, escaped and ANSI-C quoted operators are literal words; only unquoted text is an operator; escapes and line continuations read as in bash', () => {
   const table = [
     [`echo '>' f`, [{ argv: ['echo', '>', 'f'], redirects: [] }]],
     [`echo ">" f`, [{ argv: ['echo', '>', 'f'], redirects: [] }]],
@@ -66,6 +66,14 @@ test('quoted, escaped and ANSI-C quoted operators are literal words; only unquot
     [`echo x < in`, [{ argv: ['echo', 'x'], redirects: ['in'] }]],
     [`mis uninstall $'--yes'`, [{ argv: ['mis', 'uninstall', '--yes'], redirects: [] }]],
     [`mis uninstall $"--yes"`, [{ argv: ['mis', 'uninstall', '--yes'], redirects: [] }]],
+    // G12 (run 20261126-1721-6473): bash's \xHH, \NNN, \uHHHH, \UHHHHHHHH and \cX, a code point capped at 0x10FFFF, a $'…' text ending
+    // at a NUL (bash's C string), and a line continuation dropped outside quotes and inside double quotes (other quotes keep it)
+    ...["$'\\x70ush'", "$'\\160ush'", "$'\\u0070ush'", "$'\\U00000070ush'", 'pu\\\nsh', '"pu\\\nsh"'].map((w) => [`git ${w} --force`, [{ argv: ['git', 'push', '--force'], redirects: [] }]]),
+    [`mis $'\\x61pprove' plan`, [{ argv: ['mis', 'approve', 'plan'], redirects: [] }]],
+    [`mis start --input x $'--un\\x61ttended'`, [{ argv: ['mis', 'start', '--input', 'x', '--unattended'], redirects: [] }]],
+    [`echo $'ls\\cMgit\\x0d' $'\\e\\E\\x701' $'\\777\\uD800\\U110000\\UFFFFFFFF' $'a\\0b'c`, [{ argv: ['echo', 'ls\rgit\r', '\x1b\x1bp1', '\xff\uD800\u{10FFFF}\u{10FFFF}', 'ac'], redirects: [] }]],
+    [`node \\\n  "x/mis.mjs" approve plan`, [{ argv: ['node', 'x/mis.mjs', 'approve', 'plan'], redirects: [] }]],
+    [`echo 'a\\\nb' $'a\\\nb'`, [{ argv: ['echo', 'a\\\nb', 'a\\\nb'], redirects: [] }]],
   ];
   for (const [src, want] of table) assert.deepEqual(cmds(src), want, src);
   // a redirect without a command still writes its target
