@@ -1,24 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, mis, git, write, ROOT } from '../helpers.mjs';
 import { stateRoot, loadRun } from '../../scripts/lib/state.mjs';
 import { tools } from '../../scripts/mcp/tools/knowledge.mjs';
 import { disciplineText } from '../../scripts/lib/discipline.mjs';
-import { directiveCandidates, missingDeliverables, mergeHotPaths } from '../../scripts/lib/tracking.mjs';
+import { directiveCandidates, missingDeliverables, mergeHotPaths, DRIFT_MAX } from '../../scripts/lib/tracking.mjs';
 import { ONE_ROW_ITEMS } from '../../scripts/lib/hud-items.mjs';
 import { sessionKind } from '../../scripts/lib/timeline.mjs';
 
 const HOOKS = join(ROOT, 'scripts', 'hooks.mjs');
 const home = () => mkdtempSync(join(tmpdir(), 'mis-home-'));
 const CC = mkdtempSync(join(tmpdir(), 'mis-cc-')); // CLAUDE_CONFIG_DIR: never the real ~/.claude
+const hookEnv = (env) => { const e = { ...process.env, CLAUDE_CONFIG_DIR: CC }; delete e.CLAUDE_CODE_SESSION_ID; delete e.MIS_TEAM_ID; delete e.CI; delete e.GITHUB_ACTIONS; Object.assign(e, env); delete e.NODE_TEST_CONTEXT; return e; };
 const hook = (event, input, env = {}) => {
-  const e = { ...process.env, CLAUDE_CONFIG_DIR: CC }; delete e.CLAUDE_CODE_SESSION_ID; delete e.MIS_TEAM_ID; delete e.CI; delete e.GITHUB_ACTIONS; Object.assign(e, env); delete e.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, [HOOKS, event], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: e });
+  const r = spawnSync(process.execPath, [HOOKS, event], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: hookEnv(env) });
   let json = null; try { json = JSON.parse(r.stdout); } catch { /* none */ }
   return { code: r.status, out: r.stdout, err: r.stderr, json, ctx: json?.hookSpecificOutput?.additionalContext ?? '' };
 };
@@ -132,6 +134,33 @@ test('Stop blocks an EXECUTING run with no check on the current code, with a rea
   assert.equal(hook('Stop', { session_id: 'S', cwd: dir, stop_hook_active: true }, E).json?.decision, undefined, 'stops after the limit');
   assert.equal(mis(dir, ['check', 'ok']).code, 0);
   assert.equal(hook('Stop', { session_id: 'S', cwd: dir }, E).json?.decision, undefined, 'current evidence: no block');
+});
+
+// G32 (run 20261127-1221-9b6d): Before, a PostToolUse that read the session before a Stop saved drift n=2 wrote its whole copy back
+// (n=1), so the next Stop blocked again with the 2/2 reminder; now it replays only its own changes on a fresh read. No timers: the
+// hook reads a second repository's .github/copilot-instructions.md, a FIFO, after its session read and waits there for the test.
+test('G32: a PostToolUse that read the session before a Stop saved drift keeps that drift, so the reminder ends after DRIFT_MAX', { timeout: 60000 }, async () => {
+  const dir = executingRun(), h = home(), E = { MIS_STATE_HOME: h };
+  const session = () => JSON.parse(readFileSync(join(h, 'sessions', 'S.json'), 'utf8'));
+  edit(dir, E);
+  assert.equal(hook('Stop', { session_id: 'S', cwd: dir }, E).json?.decision, 'block');
+  assert.equal(session().drift.n, 1);
+  const other = makeRepo(), fifo = join(other, '.github', 'copilot-instructions.md'), input = join(mkdtempSync(join(tmpdir(), 'mis-g32-')), 'post.json');
+  mkdirSync(join(other, '.github')); execFileSync('mkfifo', [fifo]);
+  writeFileSync(input, JSON.stringify({ session_id: 'S', cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(other, 'README.md') } }));
+  const fd = openSync(input, 'r'), post = spawn(process.execPath, [HOOKS, 'PostToolUse'], { stdio: [fd, 'ignore', 'ignore'], env: hookEnv(E), timeout: 20000 });
+  closeSync(fd);
+  const exited = once(post, 'exit');
+  post.once('exit', () => closeSync(openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK))); // frees the open below if the hook exits first
+  const w = await open(fifo, 'w'); // resolves when the hook opens the FIFO: it has read the session and waits in matchingRules
+  const stop = hook('Stop', { session_id: 'S', cwd: dir }, E); // checked once the FIFO is closed, so a failure never leaves the hook waiting
+  edit(dir, E); // a concurrent edit: the waiting hook's own edit is replayed as an increment on top of it, not as its stale count
+  await w.write('Be brief.\n'); await w.close();
+  await exited;
+  assert.match(stop.json?.reason ?? '', /\(2\/2;/, 'the Stop saved drift n=2 while PostToolUse waited');
+  const s = session();
+  assert.deepEqual([s.drift?.n, s.edits], [DRIFT_MAX, 3], 'PostToolUse kept the drift and added its own edit to the concurrent one');
+  assert.equal(hook('Stop', { session_id: 'S', cwd: dir }, E).json?.decision, undefined, 'the reminder ends after DRIFT_MAX');
 });
 
 test('stop precedence: an active loop owns the stop; drift beats the simplifier; simplifier is opt-in and once per file set', () => {

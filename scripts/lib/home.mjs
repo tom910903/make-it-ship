@@ -77,5 +77,9 @@ export const homeExists = () => existsSync(homeDir());
 const sid = (id) => `sessions/${String(id || 'default').replace(/[^\w.-]/g, '_')}.json`;
 export const readSession = (id) => readHome(sid(id), {}) ?? {};
 export const writeSession = (id, s) => writeHome(sid(id), s);
+// G32 (run 20261127-1221-9b6d): Before, a hook wrote back the whole session it read on entry, so a field another hook wrote in between
+// went back (a Stop's drift n=2 returned to 1 and its reminder repeated); now a hook applies only its own changes to a fresh read.
+// shortcut: no lock, so a write that lands between this fresh read and writeHome's rename is still lost; add a lock file if that matters.
+export const updateSession = (id, change) => { const s = readSession(id); change(s); writeSession(id, s); return s; };
 /** The session a CLI call runs in (Claude Code sets it for Bash tool commands). */
 export const envSession = () => process.env.CLAUDE_CODE_SESSION_ID || null;

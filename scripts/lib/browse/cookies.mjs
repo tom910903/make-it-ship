@@ -38,7 +38,7 @@ export const browserDataDirs = () => [...new Set([...Object.values(BROWSERS).map
 
 /** The cookie DB of a profile: <profile>/Network/Cookies (Chrome 96+) or <profile>/Cookies. */
 export function cookieDbPath({ browser = 'chrome', profile = 'Default', profileDir } = {}) {
-  const b = BROWSERS[browser];
+  const b = Object.hasOwn(BROWSERS, browser) ? BROWSERS[browser] : undefined; // own keys (G30, run 20261127-1221-9b6d): toString is no browser
   if (!b) throw new Error(`unknown browser "${browser}" (${Object.keys(BROWSERS).join(', ')})`);
   let dir = profileDir;
   if (!dir) {

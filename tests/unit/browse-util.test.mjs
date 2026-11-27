@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isLocalOrigin, lineDiff, toInches, toUrl } from '../../scripts/lib/browse/util.mjs';
 import { findChrome, chromeArgs } from '../../scripts/lib/browse/chrome.mjs';
+import { cookieDbPath } from '../../scripts/lib/browse/cookies.mjs';
 import { markdownToHtml } from '../../scripts/lib/markdown.mjs';
 
 test('local origins are file and loopback only; opaque/unknown origins (about:, data:, blob:, "://", "null") and real sites are not local', () => {
@@ -75,4 +76,17 @@ test('extra Chrome flags are an allow list (fail closed); host-resolver-rules ma
     '--browser-subprocess-path=/tmp/w', '--gpu-launcher=/tmp/w', '--enable-features=X', '--LANG=ko', '--some-future-flag']) {
     assert.throws(() => chromeArgs(bad), /MIS_BROWSE_CHROME_ARGS[\s\S]*not allowed/, bad);
   }
+});
+
+// G30 (run 20261127-1221-9b6d): cookie-import-browser looks the browser up by own key. Before, toString, constructor and __proto__
+// passed as browsers and failed with "BLOCKED: importing toString (Object, undefined) cookies is supported on macOS and Linux only";
+// now each is an unknown browser.
+test('G30: cookie import from the browser toString, constructor or __proto__ fails like an unknown browser', () => {
+  const thrown = (browser) => { try { cookieDbPath({ browser }); } catch (e) { return e.message.replaceAll(browser, 'nosuch'); } return 'no error'; };
+  assert.equal(thrown('nosuch'), 'unknown browser "nosuch" (chrome, chromium, edge, brave, arc)');
+  for (const name of ['toString', 'constructor', '__proto__']) assert.equal(thrown(name), thrown('nosuch'), name);
+  const profileDir = mkdtempSync(join(tmpdir(), 'mis-profile-'));
+  writeFileSync(join(profileDir, 'Cookies'), '');
+  const { db, browser } = cookieDbPath({ browser: 'chrome', profileDir });
+  assert.deepEqual([db, browser.name], [join(profileDir, 'Cookies'), 'Chrome']);
 });

@@ -98,7 +98,7 @@ export function search(query, { domain, stack, limit = 3, full = false } = {}) {
     if (!stacks().includes(stack)) throw new Error(`unknown stack "${stack}"; stacks: ${stacks().join(', ')}`);
     file = `stacks/${stack}.csv`; cfg = STACK;
   } else {
-    cfg = DOMAINS[domain];
+    cfg = Object.hasOwn(DOMAINS, domain) ? DOMAINS[domain] : undefined; // own keys (G30, run 20261127-1221-9b6d): toString is no domain
     if (!cfg) throw new Error(`unknown domain "${domain}"; domains: ${Object.keys(DOMAINS).join(', ')}`);
     file = cfg.file;
   }

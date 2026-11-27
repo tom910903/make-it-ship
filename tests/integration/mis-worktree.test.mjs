@@ -77,6 +77,34 @@ test('guard in a task worktree: edits outside the task\'s files ask', () => {
   assert.equal(g('b.txt'), 'ask', 'owned by T2');
 });
 
+// G30: nosuch is a task in the same plan with the same status and files, and no worktree
+const NAMED = ['nosuch', 'toString', 'constructor'].map((id) => ({ id, title: id, acceptance: ['a'], files: ['a.txt'] }));
+
+// G30 (run 20261127-1221-9b6d): mis worktree looks a task's worktree up by own key. Before, add toString or constructor failed with
+// "task toString already has a worktree: undefined"; now each gets its worktree, like add nosuch. (mis plan set refuses __proto__.)
+test('G30: worktree add toString and constructor create a worktree, like add of a task without one', () => {
+  const dir = setup(NAMED), unknown = mis(dir, ['worktree', 'add', 'nosuch']);
+  assert.ok(existsSync(ok(unknown).path));
+  for (const name of ['toString', 'constructor']) {
+    const r = mis(dir, ['worktree', 'add', name]);
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+    assert.ok(existsSync(r.json.path), name);
+  }
+});
+
+// G30 (run 20261127-1221-9b6d): Before, merge of a DONE toString or constructor that never had a worktree ran git with an undefined path
+// and branch and exited 0 with "resolve in undefined"; now it fails with "has no worktree", like merge nosuch.
+test('G30: worktree merge of a DONE toString or constructor without a worktree fails with "has no worktree", like any such task', () => {
+  const dir = setup(NAMED);
+  for (const { id } of NAMED) { ok(mis(dir, ['task', id, 'start'])); ok(mis(dir, ['task', id, 'done'])); }
+  const unknown = mis(dir, ['worktree', 'merge', 'nosuch']);
+  assert.deepEqual([unknown.code, unknown.out, unknown.err], [1, '', 'mis worktree: task nosuch has no worktree\n']);
+  for (const name of ['toString', 'constructor']) {
+    const r = mis(dir, ['worktree', 'merge', name]);
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+  }
+});
+
 test('worktree add requires a clean main tree and a startable task', () => {
   const dir = setup([{ id: 'T1', title: 'a', acceptance: ['a'], files: ['a.txt'] }]);
   write(dir, { 'dirty.txt': 'x' });

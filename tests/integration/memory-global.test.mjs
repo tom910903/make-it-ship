@@ -1,11 +1,11 @@
 // Global memory store, cross-project search, claude-mem import (user decisions 2026-11-10).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { makeRepo, git, mis } from '../helpers.mjs';
-import { normalizeRemote, folderNames, projectKey, projectDir, memoryRoot, readMeta } from '../../scripts/lib/memstore.mjs';
+import { normalizeRemote, folderNames, projectKey, projectDir, memoryRoot, readMeta, dirFor, writeMeta, listProjects } from '../../scripts/lib/memstore.mjs';
 import { obsFile, readObservations } from '../../scripts/lib/observe.mjs';
 import { importClaudeMem } from '../../scripts/lib/claude-mem-import.mjs';
 import { readMemories, readSummaries } from '../../scripts/lib/summarize.mjs';
@@ -121,6 +121,62 @@ test('G28: a bare repository\'s folder name is its own and its subfolder shares 
   git(dir, 'push', '-q', bare, 'main'); // a branch to check out: in an empty bare repository worktree add needs git 2.42
   git(bare, 'worktree', 'add', '-q', join(p, 'wt'), 'main');
   assert.equal(projectKey(join(p, 'wt')).key, p);
+}));
+
+// G31 (run 20261127-1221-9b6d): submodules a and b of one superproject, without a remote. Their common dirs are
+// <super>/.git/modules/a and /b, so the folder above, <super>/.git/modules, keyed both: they shared one store, folderNames(a) was
+// ['a', 'modules'], and the first use of a after it got a remote moved b's records along and deleted the shared store. Now a
+// submodule is keyed by its own checkout, which git records as core.worktree. For the next CHANGELOG: a submodule without a
+// remote starts a new store keyed by its checkout (the earlier records stay under the shared modules key, visible with mis memory
+// projects and search --all), and the claude-mem import no longer matches rows labeled modules.
+const submodules = () => {
+  const sup = makeRepo();
+  for (const s of ['a', 'b']) { git(sup, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', makeRepo(), s); git(join(sup, s), 'remote', 'remove', 'origin'); }
+  return [sup, join(sup, 'a'), join(sup, 'b')];
+};
+
+test('G31: submodules without a remote are keyed by their own checkouts, a subfolder and a linked worktree of one share its key, and its folder names are its own', () => withHome(() => {
+  const [sup, a, b] = submodules(), wt = `${sup}-a-wt`, own = { key: a, name: 'a' };
+  mkdirSync(join(a, 'sub'));
+  git(a, 'worktree', 'add', '-q', '--detach', wt);
+  assert.deepEqual([projectKey(a), projectKey(b), projectKey(join(a, 'sub')), projectKey(wt), folderNames(a)], [own, { key: b, name: 'b' }, own, own, ['a']]);
+}));
+
+// A submodule of a separate-git-dir superproject: its common dir is <p>/store/sup.git/modules/c, with no .git folder in the path,
+// so the modules segment (not a .git/modules path) is what finds it.
+test('G31: a submodule of a separate-git-dir superproject is keyed by its own checkout', () => withHome(() => {
+  const p = realpathSync(tmp('mis-parent-')), wt = join(p, 'wt'), c = join(wt, 'c');
+  mkdirSync(wt); mkdirSync(join(p, 'store')); git(wt, 'init', '-q', '-b', 'main', '--separate-git-dir', join(p, 'store', 'sup.git'));
+  git(wt, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'root');
+  git(wt, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', makeRepo(), 'c'); git(c, 'remote', 'remove', 'origin');
+  assert.deepEqual([projectKey(c), folderNames(c)], [{ key: c, name: 'c' }, ['c']]);
+}));
+
+test('G31: the first use of a submodule after it gets a remote moves only its own records, the other submodule\'s and the shared .git/modules store\'s stay', () => withHome(() => {
+  const [sup, a, b] = submodules(), key = join(sup, '.git', 'modules'), shared = dirFor({ key, name: 'modules' });
+  const rec = (title) => JSON.stringify({ id: title, at: '2026-11-27T00:00:00Z', type: 'change', title }) + '\n', titles = (cwd) => readObservations(cwd).map((o) => o.title);
+  mkdirSync(shared, { recursive: true }); // the store both submodules used before G31: the fixed code never creates it
+  writeMeta(shared, { key, name: 'modules' });
+  writeFileSync(join(shared, 'observations.jsonl'), rec('The shared store\'s'));
+  appendFileSync(obsFile(a), rec('a\'s')); appendFileSync(obsFile(b), rec('b\'s'));
+  git(a, 'remote', 'add', 'origin', 'git@github.com:org/a.git'); // a remote: projectDir moves in the store kept under the repository's path
+  projectDir(a);
+  assert.deepEqual([existsSync(join(shared, 'observations.jsonl')), listProjects().some((p) => p.dir === shared), titles(a), titles(b)], [true, true, ['a\'s'], ['b\'s']]);
+}));
+
+// Regression pins, passing before and after G31: these common dirs' paths have no modules segment, so the keys and folder names
+// stay (no remote, so the keys are paths). The separate-git-dir repository is keyed by the folder that holds its git dir, which
+// G34 will change.
+test('G31: a normal repository, its linked worktree, a bare repository, a superproject and its linked worktree, the container .bare layout and a separate-git-dir repository keep their keys and folder names', () => withHome(() => {
+  const [sup] = submodules(), dir = makeRepo(), p = realpathSync(tmp('mis-parent-')), bare = bareIn(p), proj = join(p, 'proj'), sep = join(p, 'sep');
+  git(dir, 'worktree', 'add', '-q', `${dir}-wt`);
+  git(sup, 'worktree', 'add', '-q', '--detach', `${sup}-wt`);
+  mkdirSync(proj); git(proj, 'init', '-q', '--bare', '.bare'); git(dir, 'push', '-q', join(proj, '.bare'), 'main'); // the container layout: proj/.git is a file pointing at a bare .bare
+  writeFileSync(join(proj, '.git'), 'gitdir: ./.bare\n'); git(proj, 'worktree', 'add', '-q', join(proj, 'main'), 'main');
+  mkdirSync(sep); mkdirSync(join(p, 'store')); git(sep, 'init', '-q', '--separate-git-dir', join(p, 'store', 'sep.git'));
+  const k = (key) => ({ key, name: basename(key) }), view = (cwd) => [projectKey(cwd), folderNames(cwd)];
+  assert.deepEqual([dir, `${dir}-wt`, bare, sup, `${sup}-wt`, proj, join(proj, 'main'), sep].map(view), [[k(dir), [basename(dir)]], [k(dir), [`${basename(dir)}-wt`, basename(dir)]],
+    [k(bare), ['mirror.git']], [k(sup), [basename(sup)]], [k(sup), [`${basename(sup)}-wt`, basename(sup)]], [k(join(proj, '.bare')), ['proj']], [k(proj), ['main', 'proj']], [k(join(p, 'store')), ['sep', 'store']]]);
 }));
 
 // A claude-mem database built with node:sqlite, the same tables and columns as claude-mem 10.6.2.

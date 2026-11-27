@@ -212,7 +212,8 @@ async function capture(b, tab, { viewport, clip, target }) {
 const PAPER = { letter: [8.5, 11], a4: [8.27, 11.69], legal: [8.5, 14] };
 /** printToPDF with page size, margins and optional header/footer templates; shared by `pdf` and `mis pdf`. */
 export async function printPdf(b, tab, o = {}) {
-  const [w, h] = PAPER[o.format ?? 'letter'] ?? (() => { throw new Error(`unknown page format ${o.format} (letter|a4|legal)`); })();
+  const format = o.format ?? 'letter'; // own keys (G30, run 20261127-1221-9b6d): --page-size toString is an unknown format
+  const [w, h] = Object.hasOwn(PAPER, format) ? PAPER[format] : (() => { throw new Error(`unknown page format ${o.format} (letter|a4|legal)`); })();
   const m = o.margins !== undefined ? toInches(o.margins) : 0.4;
   const { data } = await b.send(tab, 'Page.printToPDF', {
     paperWidth: w, paperHeight: h, landscape: !!o.landscape, printBackground: true, preferCSSPageSize: !!o.preferCSSPageSize, // mis slides: the deck's @page size wins
@@ -229,8 +230,9 @@ const MODS = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Cmd: 4, Shift: 8 };
 function keyEvent(spec) {
   const parts = spec.split('+'), key = parts.pop() || '+';
   let modifiers = 0;
-  for (const m of parts) { if (!MODS[m]) throw new Error(`unknown modifier ${m} (Alt, Control, Meta, Shift)`); modifiers |= MODS[m]; }
-  const named = KEYS[key];
+  // own keys (G30, run 20261127-1221-9b6d): toString is an unknown modifier or key, not one sent with no key code
+  for (const m of parts) { if (!Object.hasOwn(MODS, m)) throw new Error(`unknown modifier ${m} (Alt, Control, Meta, Shift)`); modifiers |= MODS[m]; }
+  const named = Object.hasOwn(KEYS, key) ? KEYS[key] : undefined;
   if (!named && key.length !== 1) throw new Error(`unknown key ${key} (e.g. Enter, Tab, Escape, ArrowDown, a, Shift+Tab)`);
   const vk = named ? named[0] : key.toUpperCase().charCodeAt(0);
   const code = named ? (key === 'Space' ? 'Space' : key) : /[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : /\d/.test(key) ? `Digit${key}` : '';
@@ -447,7 +449,8 @@ async function cursorScan(b, tab) {
   return lines;
 }
 
-const HEAT = { green: '#16a34a', yellow: '#eab308', red: '#dc2626', blue: '#2563eb', orange: '#ea580c', gray: '#6b7280' };
+// No prototype, so only own keys are colors (G30, run 20261127-1221-9b6d): snapshot -H '{"@e1":"toString"}' drew a box without a color
+const HEAT = { __proto__: null, green: '#16a34a', yellow: '#eab308', red: '#dc2626', blue: '#2563eb', orange: '#ea580c', gray: '#6b7280' };
 const backendOf = (tab, ref) => (ref[1] === 'c' ? tab.crefs : tab.refs).get(ref);
 
 const HANDLERS = {
@@ -1200,7 +1203,7 @@ const NOT_IN_SKILLS = new Set(['history', 'url', 'tabs', 'console', 'network', '
 
 export async function runCommand(b, cmd, args, ctx) {
   if (cmd === 'chain') return chain(b, args[0], ctx);
-  const h = HANDLERS[cmd];
+  const h = Object.hasOwn(HANDLERS, cmd) ? HANDLERS[cmd] : undefined; // own keys (G30, run 20261127-1221-9b6d): constructor returned the browser itself
   if (!h) throw new Error(`unknown browse command "${cmd}". Commands: ${Object.keys(HANDLERS).join(', ')}, chain, status, stop, restart`);
   if (cmd === 'cdp' && ctx.inChain) throw new Error(`cdp is not allowed inside chain; run \`mis browse cdp ...\` on its own ${GUARD_STATES}`);
   // M9-E: the guard asks for these every time, and it cannot see inside chain files, tab-each or browser skills

@@ -756,9 +756,9 @@ function worktree([sub, id], cwd) {
     const s = run.state;
     const t = s.plan?.tasks.find((x) => x.id === id);
     if (!t) fail(`no task ${id} in plan`);
-    s.worktrees ??= {};
+    s.worktrees ??= {}; // own keys (G30, run 20261127-1221-9b6d): a task named toString or constructor has no worktree until add
     if (sub === 'add') {
-      if (s.worktrees[id]) fail(`task ${id} already has a worktree: ${s.worktrees[id].path}`);
+      if (Object.hasOwn(s.worktrees, id)) fail(`task ${id} already has a worktree: ${s.worktrees[id].path}`);
       if (t.status !== 'TODO') fail(`task ${id} is ${t.status}`);
       beginExecution(run, cwd);
       excludeWorktrees(root);
@@ -769,7 +769,7 @@ function worktree([sub, id], cwd) {
       s.worktrees[id] = { path, branch, base, merged: false, conflicts: null };
       return { event: { type: 'worktree-add', task: id, branch }, result: { task: id, path, branch, files: t.files ?? [] } };
     }
-    const w = s.worktrees[id];
+    const w = Object.hasOwn(s.worktrees, id) ? s.worktrees[id] : undefined;
     if (!w) fail(`task ${id} has no worktree`);
     if (w.merged) fail(`task ${id} is already merged`);
     if (t.status !== 'DONE') fail(`task ${id} is ${t.status}; finish it (mis task ${id} done) before merging`);

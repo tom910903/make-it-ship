@@ -298,6 +298,15 @@ test('diagram: renderDiagram covers flowchart subgraphs, sequence, class, ER and
     assert.throws(() => renderDiagram(`${head}\nA`), /unsupported diagram type/, head);
 });
 
+// G30 (run 20261127-1221-9b6d): renderDiagram looks the diagram type up by own key. Before, a first line toString or constructor failed
+// with "function is not iterable" and __proto__ with "object is not iterable" (mis diagram, and mermaid blocks in mis doc, pdf and slides);
+// now each is an unsupported diagram type.
+test('G30: a diagram whose first line is toString, constructor or __proto__ is an unsupported diagram type, like nosuch', () => {
+  const thrown = (head) => { try { renderDiagram(`${head}\nA`); } catch (e) { return e.message.replaceAll(head, 'nosuch'); } return 'no error'; };
+  assert.match(thrown('nosuch'), /^unsupported diagram type: nosuch \(supported: flowchart, /);
+  for (const name of ['toString', 'constructor', '__proto__']) assert.equal(thrown(name), thrown('nosuch'), name);
+});
+
 test('JSONL union merge and decision supersede view', () => {
   assert.equal(mergeJsonl('{"a":1}\n{"b":2}\n', '{"a":1}\n{"c":3}\n'), '{"a":1}\n{"b":2}\n{"c":3}\n');
   const ev = [{ type: 'decide', id: 'D1', decision: 'x' }, { type: 'decide', id: 'D2', decision: 'y' }, { type: 'supersede', id: 'D1', by: 'D2' }];

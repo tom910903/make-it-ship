@@ -1,12 +1,13 @@
 // Global memory store (user decision 2026-11-10, like claude-mem): ~/.make-it-ship/memory/projects/<name>-<hash>/ holds one
 // project's observations, memories, summaries and cursor. The project key is the git remote (origin first; scheme, userinfo,
 // port and .git removed, lowercased) so every clone and worktree of one repository shares it; without a remote the main
-// worktree's path (in a bare repository its own directory), outside git the folder's path. Credentials in a remote URL never
-// reach the key, the name or meta.json.
+// worktree's path (in a bare repository its own directory; in a submodule its own checkout: the core.worktree git reports when
+// the common dir's path has a modules segment, resolved against the common dir), outside git the folder's path. Credentials in
+// a remote URL never reach the key, the name or meta.json.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { homeDir } from './home.mjs';
 
 export const memoryRoot = () => join(homeDir(), 'memory');
@@ -20,9 +21,17 @@ const commonDir = (cwd) => resolve(real(cwd), git(cwd, ['rev-parse', '--git-comm
 // projectDir moves in and deletes the parent folder's own store (G28, run 20261126-1452-c604). Bare is the cwd's answer from
 // the same git call: a linked worktree of a bare repository keeps the folder above, so with a remote its first projectDir
 // still moves that folder's store (critic m4, later). The flag is the last line, since a path may hold a newline.
+// G31 (run 20261127-1221-9b6d): Before, a submodule (common dir <super>/.git/modules/a) got the folder above, one store for every
+// submodule without a remote, moved and deleted by the first use of one with a remote; now its own checkout, which git records as
+// core.worktree relative to the common dir (its linked worktrees read the same value). Read only under a modules segment (also
+// nested: .git/modules/a/modules/n), so other repositories keep one git call; unset (also in a linked worktree of a submodule whose
+// core.worktree moved to config.worktree with extensions.worktreeConfig) keeps the folder above, as before.
 const repoRoot = (cwd) => {
   const out = git(cwd, ['rev-parse', '--git-common-dir', '--is-bare-repository']), nl = out.lastIndexOf('\n'), common = resolve(real(cwd), out.slice(0, nl));
-  return real(out.slice(nl + 1) === 'true' ? common : dirname(common));
+  if (out.slice(nl + 1) === 'true') return real(common);
+  let wt = '';
+  if (common.split(sep).includes('modules')) { try { wt = git(cwd, ['config', '--get', 'core.worktree']); } catch { /* unset */ } }
+  return real(wt ? resolve(common, wt) : dirname(common));
 };
 
 /** git@host:o/r.git, https://u:tok@host/o/r.git, ssh://git@host:22/o/r → host/o/r */
@@ -37,7 +46,7 @@ export function normalizeRemote(url) {
 
 /** Folder names this project goes by locally (claude-mem labels projects by the session's folder name). */
 export function folderNames(cwd) {
-  try { return [...new Set([basename(git(cwd, ['rev-parse', '--show-toplevel'])), basename(real(dirname(commonDir(cwd))))])]; }
+  try { return [...new Set([basename(git(cwd, ['rev-parse', '--show-toplevel'])), basename(repoRoot(cwd))])]; } // G31: the same root as the key
   catch { return [basename(real(cwd))]; }
 }
 

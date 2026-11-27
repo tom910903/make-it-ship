@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { styleRules, currentStyle } from './lib/style.mjs';
 import { globalConfig, guardOn } from './lib/home.mjs';
 import { contextPercent } from './lib/context.mjs';
-import { readSession, writeSession } from './lib/home.mjs';
+import { readSession, updateSession } from './lib/home.mjs';
 import { timelineLog, sessionKind } from './lib/timeline.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -28,7 +28,8 @@ function lastAssistantText(path) {
   return '';
 }
 
-/** claude-mem-style observation of one tool use (config memory.observe, default on); the same record twice in a row is kept once. */
+/** claude-mem-style observation of one tool use (config memory.observe, default on); the same record twice in a row is kept once.
+ *  Returns the key it recorded: the caller saves it as lastObs (G32: observe never writes to sess). */
 async function observe(input, sess) {
   if (!input.cwd || globalConfig().memory?.observe === false) return;
   try {
@@ -39,8 +40,8 @@ async function observe(input, sess) {
     const o = observation(input, root);
     const key = o && `${o.type} ${o.title}`;
     if (!o || sess.lastObs === key) return;
-    sess.lastObs = key;
     recordObservation(input.cwd, { session: input.session_id, ...o });
+    return key;
   } catch { /* fail-open */ }
 }
 
@@ -173,12 +174,12 @@ const handlers = {
       const run = loadRun(cwd);
       if (run?.state.state === 'EXECUTING' && sess.files?.length) {
         const d = T.driftDecision(run, (await import('./lib/commands.mjs')).verdictContext(run, cwd), sess);
-        if (d?.reset && sess.drift) { delete sess.drift; writeSession(input.session_id, sess); }
-        if (d?.reason) { sess.drift = d.save; writeSession(input.session_id, sess); return { decision: 'block', reason: d.reason }; }
+        if (d?.reset && sess.drift) updateSession(input.session_id, (x) => { delete x.drift; });
+        if (d?.reason) { updateSession(input.session_id, (x) => { x.drift = d.save; }); return { decision: 'block', reason: d.reason }; }
       }
     } catch { /* not a repo or no run */ }
     const s = input.stop_hook_active === true ? null : T.simplifyDecision(globalConfig(), sess);
-    if (s) { sess.simplified = s.key; writeSession(input.session_id, sess); return { decision: 'block', reason: s.reason }; }
+    if (s) { updateSession(input.session_id, (x) => { x.simplified = s.key; }); return { decision: 'block', reason: s.reason }; }
     const pct = contextPercent(input.transcript_path);
     return pct >= 75 ? { systemMessage: `Context is about ${pct}% full. Consider /compact or a fresh session; run state is kept (mis status / /make-it-ship:resume).` } : null;
   },
@@ -186,6 +187,9 @@ const handlers = {
     const { matchingRules, isTestCommand, EDIT_REMINDER_EVERY } = await import('./lib/posttool.mjs');
     const T = await import('./lib/tracking.mjs');
     const sess = readSession(input.session_id);
+    // G32 (run 20261127-1221-9b6d): a change applies to this entry copy, which the decisions below read, and is replayed on a fresh read
+    // at the end, so fields another hook wrote meanwhile stay: counters add, lists append, the resets, todos and lastObs are the last write.
+    const changes = [], change = (f) => { f(sess); changes.push(f); };
     const ti = input.tool_input ?? {};
     const out = [];
     const file = ti.file_path ?? ti.notebook_path ?? ti.path;
@@ -193,28 +197,28 @@ const handlers = {
     if (file) {
       const { resolve } = await import('node:path');
       const abs = resolve(input.cwd || process.cwd(), String(file));
-      if (isEdit) T.noteEdit(sess, abs);
-      if (input.tool_name === 'Read') T.noteRead(sess, abs);
+      if (isEdit) change((s) => T.noteEdit(s, abs));
+      if (input.tool_name === 'Read') change((s) => T.noteRead(s, abs));
       try {
         const { repoRoot } = await import('./lib/tree-hash.mjs');
         const root = repoRoot(dirname(abs));
         const seen = new Set(sess.rules ?? []);
         const fresh = matchingRules(root, abs).filter((r) => !seen.has(r.hash));
-        for (const r of fresh) { seen.add(r.hash); out.push(`Project rule (${r.path}):\n${r.body}`); }
-        sess.rules = [...seen];
+        for (const r of fresh) out.push(`Project rule (${r.path}):\n${r.body}`);
+        change((s) => { s.rules = [...new Set([...(s.rules ?? []), ...fresh.map((r) => r.hash)])]; });
       } catch { /* outside a repo or unreadable rules */ }
     }
-    if (input.tool_name === 'TodoWrite') sess.todos = T.todosFrom(ti) ?? sess.todos;
+    if (input.tool_name === 'TodoWrite') change((s) => { s.todos = T.todosFrom(ti) ?? s.todos; });
     if (input.tool_name === 'Skill' && ti.skill) {
-      sess.skills = [...new Set([...(sess.skills ?? []), String(ti.skill)])].slice(-30);
+      change((s) => { s.skills = [...new Set([...(s.skills ?? []), String(ti.skill)])].slice(-30); });
       if (input.cwd) timelineLog(input.cwd, { event: 'skill', skill: String(ti.skill), session: input.session_id });
     }
     if (isEdit) {
-      sess.edits = (sess.edits ?? 0) + 1;
+      change((s) => { s.edits = (s.edits ?? 0) + 1; });
       if (sess.edits % EDIT_REMINDER_EVERY === 0) out.push(`${sess.edits} edits since the last test run: run the tests (or mis check) and read the output before claiming progress.`);
     }
     if (input.tool_name === 'Bash' && isTestCommand(ti.command)) {
-      sess.edits = 0; sess.failures = {};
+      change((s) => { s.edits = 0; s.failures = {}; });
       try { (await import('./lib/memory.mjs')).learnTestCommand(input.cwd || process.cwd(), ti.command); } catch { /* best effort */ }
     }
     // <remember> tags count only in subagent results (the model's own words), never in files or command output it read.
@@ -223,18 +227,18 @@ const handlers = {
       const text = typeof r === 'string' ? r : Array.isArray(r?.content) ? r.content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : typeof r?.result === 'string' ? r.result : '';
       try { (await import('./lib/memory.mjs')).extractRemember(text, input.cwd || process.cwd()); } catch { /* best effort */ }
     }
-    await observe(input, sess);
+    const obs = await observe(input, sess);
+    if (obs) change((s) => { s.lastObs = obs; });
     // M9-D telemetry: a no-op unless the user turned it on (mis telemetry on); local file only.
     if (input.tool_name === 'Skill') (await import('./lib/telemetry.mjs')).logEvent({ event: 'skill_run', skill: String(ti.skill ?? ti.command ?? ''), outcome: 'invoked' });
-    try { writeSession(input.session_id, sess); } catch { /* unwritable home */ }
+    try { updateSession(input.session_id, (s) => changes.forEach((f) => f(s))); } catch { /* unwritable home */ }
     return context('PostToolUse', out.join('\n\n'));
   },
   async PostToolUseFailure(input) {
-    const sess = readSession(input.session_id);
-    await observe(input, sess);
+    const obs = await observe(input, readSession(input.session_id));
     const key = `${input.tool_name}:${String(input.tool_input?.command ?? input.tool_input?.file_path ?? '').slice(0, 200)}`;
-    sess.failures = { ...sess.failures, [key]: (sess.failures?.[key] ?? 0) + 1 };
-    writeSession(input.session_id, sess);
+    // unguarded, as before: an unwritable session file is traced as this hook's error (mis doctor session)
+    const sess = updateSession(input.session_id, (s) => { if (obs) s.lastObs = obs; s.failures = { ...s.failures, [key]: (s.failures?.[key] ?? 0) + 1 }; });
     const n = sess.failures[key];
     return n >= 3 && n % 3 === 0
       ? context('PostToolUseFailure', `This exact ${input.tool_name} call has failed ${n} times. Stop retrying it: find the root cause first (reproduce, read the full error, test one hypothesis at a time; /make-it-ship:debug).`)
@@ -298,7 +302,7 @@ const handlers = {
       const sess = readSession(input.session_id);
       if (!sess.deliverHint) {
         out.push('Name the exact files the subagent must create and ask it to list them in its report; the files it reports are checked when it stops.');
-        sess.deliverHint = true; writeSession(input.session_id, sess);
+        updateSession(input.session_id, (s) => { s.deliverHint = true; });
       }
     }
     if (input.tool_name === 'Bash' && /\bgit\s+commit\b/.test(String(input.tool_input?.command ?? ''))) {
