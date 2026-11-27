@@ -4,7 +4,7 @@
 
 **아이디어에서 검증된 코드까지, 믿을 수 있는 판정과 함께.**
 
-![version 1.2.0](https://img.shields.io/badge/version-1.2.0-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
+![version 1.3.0](https://img.shields.io/badge/version-1.3.0-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
 
 Make It Ship은 git 저장소의 아이디어, 요구사항 `.md`, 이슈를 받아 계획 → 구현 → **실제** 검증 → 리뷰까지 진행하는 Claude Code 플러그인입니다. 결과는 항상 `VERIFIED`, `PARTIAL`, `BLOCKED`, `FAILED` 네 가지 판정 중 하나입니다. 판정은 모델이 정하지 않습니다. `mis check`가 프로젝트의 테스트·빌드 명령을 직접 실행해 그 코드 상태의 종료 코드를 기록하고, `mis verdict`가 그 증거에 고정된 규칙을 적용합니다. Make It Ship이 기본으로 묻는 것은 구현을 시작하기 전의 계획 승인 하나뿐입니다(`mis setup plan-approval off`로 이것도 끕니다). 그 밖의 확인(push, 설치, 배포, 외부로 데이터 보내기, 파괴적 명령)은 Claude Code 자체 권한 설정을 따르고, `mis setup guard on`을 켜면 그 앞에서 Make It Ship도 묻습니다. PreToolUse 훅(guard)은 어느 쪽이든 몇 가지 부주의한 실수를 막습니다. 승인한 뒤에는 아무것도 사용자를 기다리지 않으며, 사용자만 줄 수 있는 것이 필요할 때 `mis block`만 run을 멈춥니다.
 

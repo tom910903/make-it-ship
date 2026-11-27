@@ -2,6 +2,60 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head).
 
+## 1.3.0 — 2026-11-27
+- The guard reads `$'…'` escapes, line continuations and expansions that may be empty as bash does.
+  - It decodes `\xHH`, `\NNN`, `\uHHHH`, `\UHHHHHHHH` and `\cX` in `$'…'` (a NUL ends the word), and it joins a backslash-newline outside quotes or inside double quotes.
+  - So `git $'\x70ush' --force origin main` is denied like its plain spelling, and so is a `git push --force origin main` split inside a word by a line continuation.
+  - In a run, `mis $'\x61pprove' plan` and a `node …/mis.mjs approve plan` split by a line continuation ask for plan approval, even with the guard off.
+  - A continued command now decides like the joined command, so a few continued forms that asked before are allowed like their plain spelling: a `cd … &&` followed by a line continuation and `timeout 300 node …/mis.mjs check unit`, and continued approval forms outside a run.
+- When the guard looks for a force push to `main` or `master`, it drops an expansion that may be empty in two places: before the program, and between `git` and its subcommand.
+  - So `${DRY_RUN:+echo} git push --force origin main`, `$UNSET git push --force origin main`, `git ${E:-} push --force origin main` and `git $(true) push --force origin main` are denied.
+  - It never drops a refspec, and dry-run idioms such as `X=echo; $X git push …`, `DRY_RUN=1; ${DRY_RUN:+echo} git push …` and `${X:-echo} git push …` stay allowed.
+- The run-state deny also covers:
+  - `builtin cd` and `builtin pushd` into the state directory;
+  - the value of an option word `--x=value` of `cp`, `mv`, `ln`, `rsync` or `install`, such as `cp --target-directory=…`, except rsync's `--exclude`, `--include`, `--filter`, `--exclude-from`, `--include-from` and `--files-from`;
+  - `install`;
+  - `find` with `-delete`, `-exec rm` or `-execdir rm` from a starting point in the run state, also after `-E`, `-x`, `-O3`, `-D` or `-f`.
+- The guard's denies stop careless mistakes, not deliberate disguises. These stay out of scope: tmux editing keys and shell history in `mis tty`, decoy `cd` sequences, `cd -`, `CDPATH` or `HOME` tricks, and array contents.
+- New memory store keys for repositories without a remote:
+  - A bare repository is keyed by its own directory. A container layout's root, whose `.git` file points at a bare `.bare`, is keyed by the `.bare` directory and takes its name.
+  - A submodule is keyed by its own checkout (git's `core.worktree`).
+  - Each of these starts a new store. Records made before stay under the earlier key (the parent folder's, or the shared `modules` folder's), and `mis memory projects` and `mis memory search <words> --all` show them.
+  - Where claude-mem's database exists, SessionStart runs the claude-mem import once more in each repository or submodule whose key changed, unless `memory.importClaudeMem` is false. The import matches rows by the repository's own folder names.
+- Left for later:
+  - A linked worktree of a bare repository without a remote keeps the parent folder's key, so the two use different stores.
+  - With a remote, the first memory use in a linked worktree of a bare repository still moves the parent folder's store.
+- Fixed: a crafted run-state path of a few hundred KB no longer runs the guard past the hook's 15 s limit. It decides in milliseconds; before, it took 25–74 s.
+- Fixed: from a cwd reached through a directory link inside a repository, memory and `mis browse` use the repository's own store and browser daemon, as from the real directory.
+  - Without a remote, memory used the store of the folder above the repository.
+  - Memories recorded that way with 1.2.0 or earlier stay under that folder's key, and `mis memory search <words> --all` finds them.
+- Fixed: with a remote, the first memory use no longer moves another folder's store into its own and deletes it.
+  - A bare repository took the parent folder's store.
+  - A submodule took the other submodules' records.
+  - A cwd reached through a directory link took the store of the folder above the repository.
+  - Records already moved that way stay in the store they were moved to.
+- Fixed: names every JavaScript object inherits (`toString`, `constructor`, `__proto__`) are unknown names to these commands:
+  - `mis help`;
+  - `mis ios` and `mis android`, with their `mint` and `tokens revoke`;
+  - `mis ask` and `mis benchmark-models`;
+  - `mis check`, which crashed and left a running marker;
+  - `mis bench`;
+  - `mis config get|set`;
+  - `mis style default`, which erased the default style;
+  - `mis mcp-setup add`, while `mis mcp-setup list` shows servers registered under those names;
+  - `mis interview add` impacts;
+  - required checks in `.make-it-ship.json`;
+  - `mis worktree add|merge`, where merge ran git on an undefined path;
+  - `mis browse` commands, where `mis browse constructor` returned the browser object;
+  - `press` keys and modifiers, `snapshot -H` colors and `cookie-import-browser`;
+  - `mis pdf --page-size`;
+  - `mis design search --domain`;
+  - the first line of a diagram in `mis diagram`, `mis doc`, `mis pdf` and `mis slides`.
+- Fixed: a hook's session write no longer undoes a field another hook wrote in between.
+  - The Stop reminder for a run with no current check ends after its second time, even while background agents run tools.
+  - Concurrent hooks no longer lose each other's edit, read and failure counts.
+  - Without a lock, a write that lands between a hook's fresh read and its rename can still be lost.
+
 ## 1.2.0 — 2026-11-26
 - Screens get a light design step: in Standard, a plan that builds or changes screens (`ui: true`, which a `## UI` section in a plan document sets) is approved only after a design note for the current plan gives the brief from `mis design search`, the platform rules (`--stack`) and the 3D decision as `BRIEF:`, `STACK:` and `3D:` lines (`mis note design -`). In Standard and Full, screen tasks go to the `designer` agent, and a prompt with a UI word gets a short hint.
 - UI runs must pass the accessibility and layout checks: in Standard and Full, a plan with `ui: true` requires `qa-a11y` and `qa-layout` when they are defined, and on a web surface even before (`mis qa detect` proposes them, and `mis ship` lists them until they pass). `mis browse a11y` exits 1 on a violation at that level or worse (`--fail-on <level>`, serious by default) and `mis browse layout-check` on horizontal overflow or cut-off text (small targets, small text and `--stress` results are only listed), and `mis verdict` and `mis report` warn when UI files change under a plan without `ui: true`.

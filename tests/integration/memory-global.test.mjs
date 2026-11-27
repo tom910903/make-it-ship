@@ -147,7 +147,6 @@ test('G31: submodules without a remote are keyed by their own checkouts, a subfo
 test('G31: a submodule of a separate-git-dir superproject is keyed by its own checkout', () => withHome(() => {
   const p = realpathSync(tmp('mis-parent-')), wt = join(p, 'wt'), c = join(wt, 'c');
   mkdirSync(wt); mkdirSync(join(p, 'store')); git(wt, 'init', '-q', '-b', 'main', '--separate-git-dir', join(p, 'store', 'sup.git'));
-  git(wt, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'root');
   git(wt, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', makeRepo(), 'c'); git(c, 'remote', 'remove', 'origin');
   assert.deepEqual([projectKey(c), folderNames(c)], [{ key: c, name: 'c' }, ['c']]);
 }));
