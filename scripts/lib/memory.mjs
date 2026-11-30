@@ -71,7 +71,8 @@ export function pruneNotepad(cwd, daysOld = WORKING_DAYS, now = new Date()) {
 const stamp = (at) => at.slice(0, 16).replace('T', ' ');
 const entries = (list) => list.map((e) => `### ${stamp(e.at)}\n${e.text}`).join('\n\n');
 export function formatNotepad(n, section = 'all') {
-  const parts = {
+  // No prototype, so only own keys are sections (G33, run 20261130-0828-2d4c): notepad_read toString returned "## undefined" as a success
+  const parts = { __proto__: null,
     priority: ['Priority Context', n.priority?.text ?? ''],
     working: ['Working Memory', entries(n.working)],
     manual: ['MANUAL', entries(n.manual)],
@@ -103,7 +104,9 @@ export const projectSave = (cwd, m) => writeMemoryFile(cwd, 'project.json', m);
 export const projectEnsure = (cwd) => projectRead(cwd) ?? projectSave(cwd, detectProject(cwd));
 
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
-const ARRAY_KEYS = { customNotes: (n) => `${n.category}::${n.content}`, userDirectives: (d) => String(d.directive).toLowerCase() };
+// No prototype, so only own keys pick a dedupe key (G33, run 20261130-0828-2d4c): a toString field deduplicated by Object.prototype.toString,
+// "[object Undefined]" for every element, so a merge kept one element and project_memory_write saved only that
+const ARRAY_KEYS = { __proto__: null, customNotes: (n) => `${n.category}::${n.content}`, userDirectives: (d) => String(d.directive).toLowerCase() };
 export function mergeMemory(base, inc) {
   const out = { ...base };
   for (const [k, v] of Object.entries(inc)) {

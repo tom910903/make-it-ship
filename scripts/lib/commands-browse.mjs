@@ -147,7 +147,8 @@ async function pdf(argv, cwd) {
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
 
-const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', avif: 'image/avif' };
+// No prototype, so only own keys are image types (G33, run 20261130-0828-2d4c): a.constructor was inlined as data:function Object() …
+const MIME = { __proto__: null, png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', avif: 'image/avif' };
 /** Local image href (relative to the markdown) → data: URI when it resolves (symlinks too) inside the repository, else null (a blocked box). */
 const images = (cwd, md) => (href) => {
   const path = decodeURI(href.replace(/[?#].*$/, '')), type = MIME[path.match(/\.(\w+)$/)?.[1].toLowerCase()];

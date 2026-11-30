@@ -84,3 +84,12 @@ test('renderRecent: records out of file order (imported, migrated) are shown by 
   assert.match(out, /\*\*Next Steps\*\*: open a PR/);
 });
 
+// G33 (run 20261130-0828-2d4c): Before, a stored type toString, constructor or __proto__ (a claude-mem import keeps any type) printed
+// "function toString() { [native code] }", "function Object() { [native code] }" or "[object Object]" in place of the icon; now each
+// gets the default icon, like nosuch.
+test('G33: renderRecent shows the default icon for the stored types toString, constructor and __proto__, like nosuch', () => {
+  const render = (type) => renderRecent({ project: 'p', now, memories: [{ id: 1, at: '2026-11-04T04:51:10Z', type, title: 'T' }] });
+  assert.match(render('nosuch'), /^1 1:51p 🔵 T$/m);
+  for (const name of ['toString', 'constructor', '__proto__']) assert.equal(render(name), render('nosuch'), name);
+});
+

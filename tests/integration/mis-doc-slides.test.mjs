@@ -93,6 +93,20 @@ test('mis doc: local images inside the repository are inlined as data: URIs, out
   assert.ok(!h.includes(outside));
 });
 
+// G33 (run 20261130-0828-2d4c): Before, the local images a.constructor and a.__proto__ were inlined with the type "function Object()
+// { [native code] }" or "[object Object]"; now each is a blocked box, like a.nosuch. (The extension is lowercased first, so a.toString
+// never reached the type table.)
+test('G33: mis doc: local images a.constructor and a.__proto__ are a blocked box, like a.nosuch', () => {
+  const doc = (name) => {
+    write(dir, { 'img/g33.md': `# I\n\n![p](a.${name})\n`, [`img/a.${name}`]: 'x' });
+    const r = mis(dir, ['doc', 'img/g33.md']);
+    return [r.code, r.out, r.err, readFileSync(join(dir, 'img/g33.html'), 'utf8').match(/<img [^>]*>|<span class="blocked">[^<]*<\/span>/g)];
+  };
+  const unknown = doc('nosuch');
+  assert.match(String(unknown[3]), /^<span class="blocked">\[local image blocked: p\]/);
+  for (const name of ['constructor', '__proto__']) assert.deepEqual(doc(name), unknown, name);
+});
+
 test('mis slides: Marp deck → one HTML with a section per slide; --pdf without Chrome is BLOCKED and the HTML stays', () => {
   write(dir, { 'talk/deck.md': `---\nmarp: true\ntitle: Talk\npaginate: true\n---\n\n# One\n\n<!-- note -->\n\n---\n\n## Two\n\n${FLOW}\n---\n\n## Three\n` });
   const r = ok(mis(dir, ['slides', 'talk/deck.md', '--pdf'], { env: NOCHROME }));

@@ -163,10 +163,11 @@ test('G31: the first use of a submodule after it gets a remote moves only its ow
   assert.deepEqual([existsSync(join(shared, 'observations.jsonl')), listProjects().some((p) => p.dir === shared), titles(a), titles(b)], [true, true, ['a\'s'], ['b\'s']]);
 }));
 
-// Regression pins, passing before and after G31: these common dirs' paths have no modules segment, so the keys and folder names
-// stay (no remote, so the keys are paths). The separate-git-dir repository is keyed by the folder that holds its git dir, which
-// G34 will change.
-test('G31: a normal repository, its linked worktree, a bare repository, a superproject and its linked worktree, the container .bare layout and a separate-git-dir repository keep their keys and folder names', () => withHome(() => {
+// Regression pins, passing before and after G31 and G34: these common dirs' paths have no modules segment, and each is named .git
+// or a bare repository's (core.bare true), so the keys and folder names stay (no remote, so the keys are paths). G34 (run
+// 20261130-0828-2d4c): the separate-git-dir repository, keyed before by the folder that holds its git dir (p/store, folder names
+// ['sep', 'store']), is keyed by its working tree.
+test('G31, G34: a normal repository, its linked worktree, a bare repository, a superproject and its linked worktree and the container .bare layout keep their keys and folder names; a separate-git-dir repository is keyed by its working tree', () => withHome(() => {
   const [sup] = submodules(), dir = makeRepo(), p = realpathSync(tmp('mis-parent-')), bare = bareIn(p), proj = join(p, 'proj'), sep = join(p, 'sep');
   git(dir, 'worktree', 'add', '-q', `${dir}-wt`);
   git(sup, 'worktree', 'add', '-q', '--detach', `${sup}-wt`);
@@ -175,7 +176,53 @@ test('G31: a normal repository, its linked worktree, a bare repository, a superp
   mkdirSync(sep); mkdirSync(join(p, 'store')); git(sep, 'init', '-q', '--separate-git-dir', join(p, 'store', 'sep.git'));
   const k = (key) => ({ key, name: basename(key) }), view = (cwd) => [projectKey(cwd), folderNames(cwd)];
   assert.deepEqual([dir, `${dir}-wt`, bare, sup, `${sup}-wt`, proj, join(proj, 'main'), sep].map(view), [[k(dir), [basename(dir)]], [k(dir), [`${basename(dir)}-wt`, basename(dir)]],
-    [k(bare), ['mirror.git']], [k(sup), [basename(sup)]], [k(sup), [`${basename(sup)}-wt`, basename(sup)]], [k(join(proj, '.bare')), ['proj']], [k(proj), ['main', 'proj']], [k(join(p, 'store')), ['sep', 'store']]]);
+    [k(bare), ['mirror.git']], [k(sup), [basename(sup)]], [k(sup), [`${basename(sup)}-wt`, basename(sup)]], [k(join(proj, '.bare')), ['proj']], [k(proj), ['main', 'proj']], [k(sep), ['sep']]]);
+}));
+
+// Regression pins, passing before and after G34 (no remote, so the keys are paths): a linked worktree of a bare repository whose
+// core.bare moved to config.worktree (extensions.worktreeConfig) reads core.bare unset and keeps the folder above, and a repository
+// whose .git is a symlink to its git dir has a common dir named .git.
+test('G34: a bare repository whose core.bare moved to config.worktree, its linked worktree, and a repository whose .git is a symlink, from its top and a subfolder, keep their keys and folder names', () => withHome(() => {
+  const sym = makeRepo(), p = realpathSync(tmp('mis-parent-')), bare = bareIn(p), wt = join(p, 'wt');
+  git(sym, 'push', '-q', bare, 'main'); // a branch to check out
+  git(bare, 'config', 'extensions.worktreeConfig', 'true'); git(bare, 'config', '--unset', 'core.bare'); git(bare, 'config', '--worktree', 'core.bare', 'true');
+  git(bare, 'worktree', 'add', '-q', wt, 'main');
+  renameSync(join(sym, '.git'), `${sym}.git`); symlinkSync(`${sym}.git`, join(sym, '.git')); mkdirSync(join(sym, 'sub'));
+  const k = (key) => ({ key, name: basename(key) }), view = (cwd) => [projectKey(cwd), folderNames(cwd)];
+  assert.deepEqual([bare, wt, sym, join(sym, 'sub')].map(view), [[k(bare), ['mirror.git']], [k(p), ['wt', basename(p)]], [k(sym), [basename(sym)]], [k(sym), [basename(sym)]]]);
+}));
+
+// G34 (run 20261130-0828-2d4c): a separate-git-dir repository p/sep whose git dir is p/store/sep.git. git records no working tree
+// for it, so the folder holding its git dir, p/store, keyed it: one store with every repository whose git dir is kept there and
+// with a session in p/store itself, moved and deleted by the first use after the repository got a remote. Now its working tree
+// keys it, a linked worktree its own path (git does not record the main working tree's path). For the next CHANGELOG: without a
+// remote a separate-git-dir repository starts a new store keyed by its working tree (a linked worktree by its own path), earlier
+// records stay under the holder folder's key (mis memory projects, mis memory search <words> --all), and the claude-mem import
+// runs once more without the holder's name.
+const separate = () => {
+  const p = realpathSync(tmp('mis-parent-')), holder = join(p, 'store'), [sep, two, wt] = ['sep', 'two', 'sep-wt'].map((n) => join(p, n));
+  mkdirSync(holder);
+  for (const w of [sep, two]) git(p, 'init', '-q', '-b', 'main', '--separate-git-dir', join(holder, `${basename(w)}.git`), w);
+  git(sep, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'init'); // a commit for the linked worktree; -c, so a global signing setting cannot fail it
+  git(sep, 'worktree', 'add', '-q', '--detach', wt);
+  return { holder, sep, two, wt };
+};
+
+test('G34: without a remote a separate-git-dir repository, its subfolder and a second one whose git dir sits in the same folder are keyed by their own working trees with their own folder names, a linked worktree by its own path', () => withHome(() => {
+  const { sep, two, wt } = separate(), own = { key: sep, name: 'sep' }, view = (cwd) => [projectKey(cwd), folderNames(cwd)];
+  mkdirSync(join(sep, 'sub'));
+  assert.deepEqual([sep, join(sep, 'sub'), two, wt].map(view), [[own, ['sep']], [own, ['sep']], [{ key: two, name: 'two' }, ['two']], [{ key: wt, name: 'sep-wt' }, ['sep-wt']]]);
+}));
+
+// The holder folder's own store, as a session in p/store outside git makes it. Each test has its own home, so its projectDir is
+// the first for the remote key and reaches the move block.
+for (const from of ['main working tree', 'linked worktree']) test(`G34: the first use from a separate-git-dir repository's ${from} after it gets a remote leaves the holder folder's own store in place and listed`, () => withHome(() => {
+  const { holder, sep, wt } = separate(), cwd = from === 'linked worktree' ? wt : sep, own = dirFor({ key: holder, name: 'store' });
+  mkdirSync(own, { recursive: true }); writeMeta(own, { key: holder, name: 'store' });
+  writeFileSync(join(own, 'observations.jsonl'), JSON.stringify({ id: 'h', at: '2026-11-30T00:00:00Z', type: 'change', title: 'The holder folder\'s own' }) + '\n');
+  git(sep, 'remote', 'add', 'origin', 'git@github.com:org/sep.git'); // a remote: projectDir moves in the store kept under the repository's path
+  projectDir(cwd);
+  assert.deepEqual([existsSync(join(own, 'meta.json')), existsSync(join(own, 'observations.jsonl')), listProjects().some((p) => p.dir === own), readObservations(cwd).map((o) => o.title)], [true, true, true, []]);
 }));
 
 // A claude-mem database built with node:sqlite, the same tables and columns as claude-mem 10.6.2.

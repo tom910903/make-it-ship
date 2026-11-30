@@ -1,6 +1,7 @@
 // Session-start recall in claude-mem's layout (user decision 2026-11-10, item 3): the latest summarized memories and turn
 // summaries (summarize.mjs), or the raw observations (observe.mjs) when nothing has been summarized yet. Pure; local time.
-const ICON = { session: '🎯', bugfix: '🔴', feature: '🟣', refactor: '🔄', change: '✅', discovery: '🔵', decision: '⚖️',
+// No prototype, so only own keys are types (G33, run 20261130-0828-2d4c): a stored type toString printed its function source as the icon
+const ICON = { __proto__: null, session: '🎯', bugfix: '🔴', feature: '🟣', refactor: '🔄', change: '✅', discovery: '🔵', decision: '⚖️',
   failure: '🔴', commit: '✅', test: '✅', command: '🔵', agent: '🔵', skill: '🔵' };
 const LEGEND = 'Legend: 🎯session 🔴bugfix 🟣feature 🔄refactor ✅change 🔵discovery ⚖️decision';
 const FETCH = 'mis memory get <IDs>';

@@ -21,7 +21,8 @@ const EDGE = /\s*(?:(-->|---|-\.->|-\.-|==>|===)|(--|-\.|==)\s*("[^"]*"|[^\s|"-]
 const STYLING = /^(classDef|class|style|linkStyle)\s/;
 const LINK = { '---': { end: null }, '-.->': { dashed: true }, '-.-': { dashed: true, end: null }, '==>': { thick: true }, '===': { thick: true, end: null } }; // how GitHub draws each link type
 const cannot = (line) => new Error(`cannot parse: ${line}`);
-const ENTITY = { quot: '"', amp: '&', lt: '<', gt: '>', apos: "'", nbsp: ' ' };
+// No prototype, so only own keys are entity codes (G33, run 20261130-0828-2d4c): #constructor; decoded to "function Object() { [native code] }"
+const ENTITY = { __proto__: null, quot: '"', amp: '&', lt: '<', gt: '>', apos: "'", nbsp: ' ' };
 /** Label text as mermaid shows it: quotes stripped by the caller, <br> → line break, #quot; / #35; entity codes decoded. Markdown strings are refused. */
 const decode = (s, line) => {
   if (s.startsWith('`')) throw cannot(line); // shortcut: markdown strings ("`**bold**`") are not drawn
@@ -195,11 +196,13 @@ export function layout(g, W = 180, H = 60) {
   const dag = g.edges.filter((e) => e.from !== e.to && !back.has(e));
   for (let i = 0; i < g.nodes.length; i++) for (const e of dag) level.set(e.to, Math.max(level.get(e.to), level.get(e.from) + 1));
   const GX = 60, GY = 70, horizontal = g.direction === 'LR' || g.direction === 'RL', top = g.groups?.length ? 40 : 0; // room for frame titles
-  const slot = {}, used = {}, width = {}, offset = {};
+  // No prototype, so a subgraph or node id toString, constructor or __proto__ is an own key (G33, run 20261130-0828-2d4c): it read an
+  // inherited value and the drawing got NaN coordinates. The keys of `used` always hold a `|`.
+  const slot = { __proto__: null }, used = {}, width = { __proto__: null }, offset = { __proto__: null };
   for (const n of g.nodes) { const b = n.group ?? '', k = `${b}|${level.get(n.id)}`; slot[n.id] = used[k] = (used[k] ?? -1) + 1; width[b] = Math.max(width[b] ?? 0, slot[n.id] + 1); }
   let acc = 0;
   for (const b of Object.keys(width)) { offset[b] = acc; acc += width[b]; }
-  const pos = {};
+  const pos = { __proto__: null };
   for (const n of g.nodes) {
     const lv = level.get(n.id), i = offset[n.group ?? ''] + slot[n.id];
     pos[n.id] = horizontal ? { x: 20 + lv * (W + GX), y: 20 + top + i * (H + GY) } : { x: 20 + i * (W + GX), y: 20 + top + lv * (H + GY) };

@@ -335,7 +335,9 @@ export function approveProposal(id, cwd, argv = []) {
 const EMPTY = (name, genre) => ({ version: '1.0', project: { name, genre: genre ?? null, created: now(), lastModified: now() },
   characters: {}, world: { setting: '', rules: [], atmosphere: '', constraints: [], history: '' }, relationships: [], scenes: [], themes: [], synopsis: {} });
 const wmFile = (cwd) => join(projectDir(cwd, 'writer-memory'), 'memory.json');
-function wmLoad(cwd) { const m = readJson(wmFile(cwd)); if (!m) fail('no writer memory (mis writer-memory init <project-name>)'); return m; }
+// Characters without a prototype, so only own keys are characters (G33, run 20261130-0828-2d4c): char toString printed {} and rel add
+// stored a relationship between characters that did not exist. A stored "__proto__" stays an own key through the spread.
+function wmLoad(cwd) { const m = readJson(wmFile(cwd)); if (!m) fail('no writer memory (mis writer-memory init <project-name>)'); m.characters = { __proto__: null, ...m.characters }; return m; }
 function wmSave(cwd, m) {
   const dir = projectDir(cwd, 'writer-memory', 'backups');
   if (existsSync(wmFile(cwd))) copyFileSync(wmFile(cwd), join(dir, `memory-${stamp()}.json`));

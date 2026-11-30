@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, write, git, mis } from '../helpers.mjs';
 import { mcpSession } from '../helpers-mcp.mjs';
-import { memorySessionContext, extractRemember, preCompactContext, notepadRead, writeMemoryFile } from '../../scripts/lib/memory.mjs';
+import { memorySessionContext, extractRemember, preCompactContext, notepadRead, writeMemoryFile, mergeMemory } from '../../scripts/lib/memory.mjs';
 import { stateRoot } from '../../scripts/lib/state.mjs';
 import { writeLoop } from '../../scripts/lib/loop.mjs';
 const SAVED_HOME = process.env.MIS_STATE_HOME; // restored, never deleted: helpers point it at a temp home, the real one must stay untouched
@@ -200,4 +200,45 @@ test('hook helpers fail open outside a git repo', () => {
     assert.equal(extractRemember('<remember>x</remember>', plain), 1);
     assert.equal(readdirSync(plain).length, 0); // stored under the per-user home, not in the folder
   } finally { process.env.MIS_STATE_HOME = SAVED_HOME; }
+});
+
+// G33 (run 20261130-0828-2d4c): Before, notepad_read with the section toString, constructor or __proto__ (the server does not check the
+// schema's enum) returned "## undefined" and "(empty)" as a success; now each fails like the unknown section nosuch.
+test('G33: notepad_read with the section toString, constructor or __proto__ fails like nosuch', async () => {
+  const s = await mcpSession(makeRepo(), { MIS_STATE_HOME: home() });
+  try {
+    await s.call('notepad_write_priority', { content: 'P' });
+    const read = async (section) => { const r = await s.call('notepad_read', { section }); return [r.isError, r.text.replaceAll(section, 'nosuch')]; };
+    const unknown = await read('nosuch');
+    assert.equal(unknown[0], true);
+    for (const name of ['toString', 'constructor', '__proto__']) assert.deepEqual(await read(name), unknown, name);
+  } finally { s.close(); }
+});
+
+// G33 (run 20261130-0828-2d4c): Before, a merge into the array field toString deduplicated by Object.prototype.toString, which returns
+// "[object Undefined]" for every element, so one element survived and project_memory_write saved only that, and the fields valueOf and
+// hasOwnProperty threw; now each merges like nosuch.
+test('G33: mergeMemory keeps every element of the array fields toString, valueOf and hasOwnProperty, like nosuch', () => {
+  const merged = (k) => { try { return mergeMemory({ [k]: ['a', 'b'] }, { [k]: ['c', 'a'] })[k]; } catch (e) { return e.message; } };
+  assert.deepEqual(merged('nosuch'), ['a', 'b', 'c']);
+  for (const name of ['toString', 'valueOf', 'hasOwnProperty']) assert.deepEqual(merged(name), merged('nosuch'), name);
+});
+
+test('G33: a project_memory_write merge into the array field toString, valueOf or hasOwnProperty keeps every element, like nosuch', async () => {
+  const s = await mcpSession(makeRepo(), { MIS_STATE_HOME: home() });
+  try {
+    const roundTrip = async (k) => {
+      await s.call('project_memory_write', { memory: { [k]: ['a', 'b'] } });
+      const w = await s.call('project_memory_write', { memory: { [k]: ['c', 'a'] }, merge: true });
+      return [w.isError, w.text, (await s.call('project_memory_read')).json[k]];
+    };
+    const unknown = await roundTrip('nosuch');
+    assert.deepEqual(unknown, [false, 'Merged project memory.', ['a', 'b', 'c']]);
+    for (const name of ['toString', 'valueOf', 'hasOwnProperty']) assert.deepEqual(await roundTrip(name), unknown, name);
+  } finally { s.close(); }
+});
+
+// G33 (run 20261130-0828-2d4c): pin. mergeMemory still drops the fields constructor, __proto__ and prototype (memory.mjs:110).
+test('G33 pin: mergeMemory keeps the stored constructor, __proto__ and prototype fields and drops the incoming ones', () => {
+  for (const k of ['constructor', '__proto__', 'prototype']) assert.deepEqual(mergeMemory({ [k]: ['a', 'b'] }, { [k]: ['c'] })[k], ['a', 'b'], k);
 });

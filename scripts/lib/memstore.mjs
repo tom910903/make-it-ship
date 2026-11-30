@@ -2,8 +2,9 @@
 // project's observations, memories, summaries and cursor. The project key is the git remote (origin first; scheme, userinfo,
 // port and .git removed, lowercased) so every clone and worktree of one repository shares it; without a remote the main
 // worktree's path (in a bare repository its own directory; in a submodule its own checkout: the core.worktree git reports when
-// the common dir's path has a modules segment, resolved against the common dir), outside git the folder's path. Credentials in
-// a remote URL never reach the key, the name or meta.json.
+// the common dir's path has a modules segment, resolved against the common dir; in a separate-git-dir repository its working
+// tree, a linked worktree its own: git rev-parse --show-toplevel when core.bare is false and the common dir is not named .git),
+// outside git the folder's path. Credentials in a remote URL never reach the key, the name or meta.json.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,13 +25,23 @@ const commonDir = (cwd) => resolve(real(cwd), git(cwd, ['rev-parse', '--git-comm
 // G31 (run 20261127-1221-9b6d): Before, a submodule (common dir <super>/.git/modules/a) got the folder above, one store for every
 // submodule without a remote, moved and deleted by the first use of one with a remote; now its own checkout, which git records as
 // core.worktree relative to the common dir (its linked worktrees read the same value). Read only under a modules segment (also
-// nested: .git/modules/a/modules/n), so other repositories keep one git call; unset (also in a linked worktree of a submodule whose
-// core.worktree moved to config.worktree with extensions.worktreeConfig) keeps the folder above, as before.
+// nested: .git/modules/a/modules/n), so outside one a common dir named .git (a normal repository and its linked worktrees) keeps
+// one git call (G34 reads core.bare for the others); unset (also in a linked worktree of a submodule whose core.worktree moved to
+// config.worktree with extensions.worktreeConfig) keeps the folder above, as before.
+// G34 (run 20261130-0828-2d4c): Before, a separate-git-dir repository (git init or clone --separate-git-dir <holder>/r.git) got
+// the holder folder above its git dir, one store with every repository whose git dir is kept there and with a session in that
+// folder, moved and deleted by the first use after the repository got a remote; now its working tree, git rev-parse
+// --show-toplevel, when the common dir is not named .git and has no modules segment and git config --get core.bare prints exactly
+// false (as git init writes it): a linked worktree gets its own path, since git does not record the main working tree's. A
+// container worktree and a linked worktree of a bare repository read true and keep the folder above. shortcut: a git dir named
+// .git elsewhere, one under a modules folder, core.bare unset (also in a linked worktree of a bare repository whose core.bare moved
+// to config.worktree) and a session inside the git dir keep the folder above, as before; tell them apart if such layouts turn up.
 const repoRoot = (cwd) => {
   const out = git(cwd, ['rev-parse', '--git-common-dir', '--is-bare-repository']), nl = out.lastIndexOf('\n'), common = resolve(real(cwd), out.slice(0, nl));
   if (out.slice(nl + 1) === 'true') return real(common);
   let wt = '';
   if (common.split(sep).includes('modules')) { try { wt = git(cwd, ['config', '--get', 'core.worktree']); } catch { /* unset */ } }
+  else if (basename(common) !== '.git') { try { if (git(cwd, ['config', '--get', 'core.bare']) === 'false') wt = git(cwd, ['rev-parse', '--show-toplevel']); } catch { /* core.bare unset, or inside the git dir: as before */ } }
   return real(wt ? resolve(common, wt) : dirname(common));
 };
 

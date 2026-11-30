@@ -90,3 +90,37 @@ test('sequenceDiagram: <br> in messages and notes is a line break, as on GitHub'
   assert.match(svg, /<tspan[^>]*>l1<\/tspan><tspan[^>]*>l2<\/tspan>/);
   assert.match(svg, /<tspan[^>]*>n1<\/tspan><tspan[^>]*>n2<\/tspan>/);
 });
+
+// G33 (run 20261130-0828-2d4c): Before, the code #constructor; in a label decoded to "function Object() { [native code] }"; now it stays
+// as written, like the unknown code #nosuch;. (Codes are letters only, so constructor is the one inherited name that reaches the table.)
+test('G33: #constructor; in a node label, an edge label or a sequence message stays as written, like #nosuch;', () => {
+  const labels = (c) => {
+    const f = parseMermaid(`flowchart TD\nA["x #${c}; y"] -->|#${c};| B`), s = renderDiagram(`sequenceDiagram\nA->>B: #${c};`);
+    return [f.nodes[0].label, f.edges[0].label, s.edges[0].text].map((t) => t.replaceAll(c, 'nosuch'));
+  };
+  assert.deepEqual(labels('nosuch'), ['x #nosuch; y', '#nosuch;', '#nosuch;']);
+  assert.deepEqual(labels('constructor'), labels('nosuch'));
+});
+
+const laid = (src, name) => JSON.stringify(layout(parseMermaid(src(name)))).replaceAll(name, 'nosuch');
+const twoGroups = (n) => `flowchart TD\nsubgraph ${n}\nA\nend\nsubgraph s2\nB\nend`, oneEdge = (n) => `flowchart TD\n${n} --> B`;
+
+// G33 (run 20261130-0828-2d4c): Before, a subgraph named toString, constructor or __proto__ read an inherited value as its width, so the
+// next subgraph's nodes had x NaN (NaN in the SVG, null in the .excalidraw), and a subgraph __proto__ its own frame too; now each lays
+// out like a subgraph named nosuch.
+test('G33: a subgraph named toString, constructor or __proto__, followed by another, lays out like one named nosuch', () => {
+  assert.deepEqual(JSON.parse(laid(twoGroups, 'nosuch')).pos, { A: { x: 20, y: 60 }, B: { x: 260, y: 60 } });
+  for (const name of ['toString', 'constructor', '__proto__']) assert.equal(laid(twoGroups, name), laid(twoGroups, 'nosuch'), name);
+});
+
+// G33 (run 20261130-0828-2d4c): Before, the node id __proto__ set the prototype of the position table instead of an entry, so the node
+// had no position (NaN in the SVG of a flowchart, class, state or ER diagram); now it lays out like the node id nosuch.
+test('G33: a node id __proto__ lays out like the node id nosuch', () => {
+  assert.deepEqual(JSON.parse(laid(oneEdge, 'nosuch')).pos, { nosuch: { x: 20, y: 20 }, B: { x: 20, y: 150 } });
+  assert.equal(laid(oneEdge, '__proto__'), laid(oneEdge, 'nosuch'));
+});
+
+// G33 (run 20261130-0828-2d4c): pins. The node ids toString and constructor are written before they are read, so they already laid out
+// like nosuch.
+test('G33 pin: a node id toString lays out like the node id nosuch', () => assert.equal(laid(oneEdge, 'toString'), laid(oneEdge, 'nosuch')));
+test('G33 pin: a node id constructor lays out like the node id nosuch', () => assert.equal(laid(oneEdge, 'constructor'), laid(oneEdge, 'nosuch')));

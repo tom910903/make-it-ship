@@ -146,3 +146,14 @@ test('graphs: extracts ```dot blocks and renders SVG next to the skill; BLOCKED 
   assert.match(readFileSync(r.files[0], 'utf8'), /<svg>digraph flow/);
   assert.ok(r.files[0].startsWith(join(dir, '.make-it-ship', 'skills', 'drawn')));
 });
+
+// G35 (run 20261130-0828-2d4c): Before, mis skill toString printed [object Undefined] and constructor its own arguments ([]),
+// both with exit 0, and __proto__ failed with "fn is not a function"; now each prints the usage, like mis skill nosuch.
+test('G35: mis skill toString, constructor and __proto__ fail with the usage, like an unknown subcommand', () => {
+  const { dir, env } = setup(), run = (sub) => mis(dir, ['skill', sub], { env }), unknown = run('nosuch');
+  assert.equal(unknown.code, 1);
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const r = run(name);
+    assert.deepEqual([r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')], [unknown.code, unknown.out, unknown.err], name);
+  }
+});

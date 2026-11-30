@@ -152,7 +152,8 @@ function trust(args, cwd) {
 }
 
 function skill([sub, ...args], cwd) {
-  const fn = { list: () => ({ skills: all(cwd) }), search, add, edit, remove, lint, test: testSkill, graphs, trust }[sub];
+  // G35 (run 20261130-0828-2d4c): own keys only, so toString or constructor is an unknown subcommand
+  const fn = { __proto__: null, list: () => ({ skills: all(cwd) }), search, add, edit, remove, lint, test: testSkill, graphs, trust }[sub];
   if (!fn) fail(USAGE);
   return fn(args, cwd);
 }

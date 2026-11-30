@@ -173,3 +173,20 @@ test('writer-memory: create, read, update, delete characters, relationships, sce
   assert.ok(readdirSync(join(dir, '.make-it-ship/writer-memory/backups')).length >= 5);
   assert.ok(existsSync(join(dir, '.make-it-ship/writer-memory/memory.json')));
 });
+
+// G33 (run 20261130-0828-2d4c): Before, writer-memory took toString, constructor and __proto__ for existing characters: char <name>
+// printed {} (exit 0), char update and char remove succeeded on nothing, char add failed with "exists", and rel add stored a relationship
+// between characters that did not exist; now each is an unknown character, like nosuch.
+test('G33: writer-memory char, char update, char remove, rel add, char add and char list treat toString, constructor and __proto__ like nosuch', () => {
+  const steps = (name) => {
+    const dir = makeRepo();
+    ok(mis(dir, ['writer-memory', 'init', 'Book']));
+    const runs = [['char', name], ['char', 'update', name, 'tone', 'warm'], ['char', 'remove', name], ['rel', 'add', name, name, 'friend'],
+      ['char', 'add', name, '--tone', 'dry'], ['char', name], ['char', 'list']]
+      .map((a) => { const r = mis(dir, ['writer-memory', ...a]); return [r.code, r.out.replaceAll(name, 'nosuch'), r.err.replaceAll(name, 'nosuch')]; });
+    return [runs, JSON.parse(readFileSync(join(dir, '.make-it-ship/writer-memory/memory.json'), 'utf8')).relationships];
+  };
+  const unknown = steps('nosuch');
+  assert.deepEqual(unknown[1], [], 'no relationship stored');
+  for (const name of ['toString', 'constructor', '__proto__']) assert.deepEqual(steps(name), unknown, name);
+});
