@@ -901,7 +901,7 @@ function ios([sub, ...rest], cwd) {
     return { files, clean: files.length === 0 };
   }
   if (sub === 'devices') return listDevices();
-  return fail('usage: mis ios <bridge-scan|devices|sync [--apply]|daemon start|status|stop|mint <name>|tokens [revoke <name>]>');
+  return fail('usage: mis ios <bridge-scan|devices|sync [--apply]|daemon start|status|stop|mint <name>|tokens [revoke <name>]|shot [--udid <udid>] [--out f.png]|reduced-motion on|off|status [--udid <udid>]>');
 }
 
 function qa([sub], cwd) {

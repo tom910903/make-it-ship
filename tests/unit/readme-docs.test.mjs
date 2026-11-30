@@ -227,3 +227,48 @@ test('docs/manual-checks (en, ko): check 1 in three permission modes with the de
     code: [...t.matchAll(/`[^`\n]+`/g)].map((m) => m[0]).sort(), blocks: t.match(/^ *```[\s\S]*?^ *```$/gm) });
   assert.deepEqual(shape(ko), shape(en));
 });
+
+// G2 (run 20261130-1139-c5b5): the tests run mis android a11y, mis ios shot and reduced-motion and the Electron and Tauri detection
+// against stubs of adb and xcrun and sample files; check 11 runs them with the real tools, its steps holding the same commands in both
+// languages (the shape check above compares every code span).
+test('docs/manual-checks (en, ko): check 11 runs mis android a11y on an emulator and a phone, mis ios shot and reduced-motion on a booted iOS 26 simulator, and real Electron and Tauri apps through mis qa detect and the web checks', () => {
+  const [en, ko] = ['docs/manual-checks.md', 'docs/manual-checks.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const TITLE = 'Android accessibility lint, iOS simulator commands, and Electron and Tauri apps with the real tools', KO = '실제 도구에서 Android 접근성 검사, iOS 시뮬레이터 명령, Electron과 Tauri 앱';
+  assert.ok(en.includes(`\n| 11 | ${TITLE} | Not checked: the tests run these against stubs of adb and xcrun (2026-11-30); `), 'en row 11');
+  assert.ok(ko.includes(`\n| 11 | ${KO} | 점검하지 않음: 테스트는 가짜 adb와 xcrun으로 실행함(2026-11-30). `), 'ko row 11');
+  assert.ok(en.includes(`\n## 11. ${TITLE}\n`), 'en section 11'); assert.ok(ko.includes(`\n## 11. ${KO}\n`), 'ko section 11');
+  const step = (t, n) => t.slice(t.indexOf('\n## 11. ')).split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
+  const spans = {
+    1: ['`mis android boot <avd>`', '`mis android a11y`', '`adb exec-out uiautomator dump /dev/tty`', '`hint`', '`com.android.systemui`', '`adb shell wm density`', '`Physical density: <n>`', '`dpi`', '`"ok": true`'],
+    2: ['`--serial <phone>`', '`Override density: <n>`', '`dpi`'],
+    3: ['`mis ios reduced-motion status`', '`xcrun simctl spawn <udid> defaults read-type com.apple.Accessibility ReduceMotionEnabled`', '`Type is integer`', '`mis ios reduced-motion on`', '`"enabled": true`',
+      '`xcrun simctl launch <udid> <bundle id>`', '`mis ios reduced-motion off`', '`"saved": null`', '`mis ios shot --out sim.png`'],
+    4: ['`xcrun simctl spawn <udid> defaults write com.apple.Accessibility ReduceMotionEnabled -int 0`', '`-bool false`', '`xcrun simctl spawn <udid> defaults delete com.apple.Accessibility ReduceMotionEnabled`', '`defaults read-type`', '`note`'],
+    5: ['`mis qa detect`', '`Electron app UI (renderer in Chrome)`', '`Tauri app UI (web content in Chrome)`', '`mis init`', '`projectType`', '`/make-it-ship:qa Check the main window`', '`qa-web`', '`qa-a11y`', '`qa-layout`', '`layout-check --widths`'],
+  };
+  for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const [n, ss] of Object.entries(spans)) for (const s of ss) assert.ok(step(t, n).includes(s), `${f} 11.${n}: ${s}`);
+  for (const [n, e, k] of [[1, 'Android emulator: ', 'Android 에뮬레이터: '], [2, 'Phone: ', '휴대폰: '], [3, 'iOS simulator: boot an iOS 26 simulator', 'iOS 시뮬레이터: iOS 26 시뮬레이터를 부팅하고'], [4, 'Repeat 3 three more times', '3을 세 번 더 하되'], [5, 'Electron and Tauri: ', 'Electron과 Tauri: ']]) {
+    assert.ok(step(en, n).startsWith(`${n}. ${e}`), `en 11.${n}`); assert.ok(step(ko, n).startsWith(`${n}. ${k}`), `ko 11.${n}`);
+  }
+  assert.match(step(en, 5), /they need installs \(Electron; Rust and the Tauri CLI\), so install them only with the user's approval, in new sample apps, never company code\./);
+  assert.match(step(ko, 5), /설치가 필요하므로\(Electron, Rust와 Tauri CLI\) 사용자가 승인한 경우에만 설치하고, 회사 코드가 아닌 새 예제 앱에서 점검합니다\./);
+  assert.match(en, /^Pass: 1 to 5 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
+  assert.match(ko, /^통과: 갖춘 도구로 1부터 5까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
+});
+
+// G2 (run 20261130-1139-c5b5): the reference names the new commands, the Electron and Tauri web surfaces with what they make every
+// Standard or Full run require, the android profile's qa-a11y proposal and the variant forms, the same in both languages.
+test('docs/reference (en, ko): mis android a11y, mis ios shot and reduced-motion, the Electron and Tauri web surfaces, the android qa-a11y proposal and the variant forms', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const bullet = (t, start) => t.split('\n').find((l) => l.startsWith(start)) ?? '';
+  for (const [t, f, android, ios, design] of [[ref, 'en', '- **Android devices and emulators:**', '- **iOS devices:**', '- **Design:**'], [refKo, 'ko', '- **Android 기기와 에뮬레이터:**', '- **iOS 기기:**', '- **디자인:**']]) {
+    for (const s of ['`Electron app UI (renderer in Chrome)`', '`Tauri app UI (web content in Chrome)`', '`src-tauri/tauri.conf.json`', '`@tauri-apps/`', '`qa/android-a11y.mjs`']) assert.ok(t.includes(s), `${f}: ${s}`);
+    assert.ok(bullet(t, android).includes('`mis android a11y`'), `${f}: the android bullet names mis android a11y`);
+    for (const s of ['`mis ios shot [--udid <udid>] [--out f.png]`', '`mis ios reduced-motion on|off|status [--udid <udid>]`']) assert.ok(bullet(t, ios).includes(s), `${f}: the iOS bullet names ${s}`);
+    for (const s of ['`flutter run -t`', '`@Preview`', '`mis design compare`', '`design/variants/`']) assert.ok(bullet(t, design).includes(s), `${f}: the design bullet names ${s}`);
+  }
+  assert.match(ref, /is a web UI surface, `Electron app UI \(renderer in Chrome\)` or `Tauri app UI \(web content in Chrome\)`: its pages are checked in Chrome[^\n]*the app shell \(windows, menus, native dialogs, IPC\) is not[^\n]*so every Standard or Full run there requires `qa-web`, and with `ui: true` `qa-a11y` and `qa-layout` too\./);
+  assert.match(refKo, /웹 UI 화면 `Electron app UI \(renderer in Chrome\)` 또는 `Tauri app UI \(web content in Chrome\)`입니다\.[^\n]*앱 셸\(창, 메뉴, 네이티브 대화상자, IPC\)은 검사하지 않으며[^\n]*그래서 이런 저장소의 Standard와 Full run은 모두 `qa-web`을 필수로 하고, `ui: true`이면 `qa-a11y`와 `qa-layout`도 필수로 합니다\./);
+  assert.match(ref, /On Android, `mis qa detect` proposes `qa-a11y` as the android profile's `uiChecks` too \(`qa\/android-a11y\.mjs` runs `mis android a11y` on each changed screen; [^)\n]*\); a ui run requires it only once it is defined/);
+  assert.match(refKo, /Android에서는 `mis qa detect`가 android 프로필의 `uiChecks`로 `qa-a11y`도 제안합니다\(`qa\/android-a11y\.mjs`가 바뀐 화면마다 `mis android a11y`를 실행\. [^)\n]*\)\. ui run은 이를 정의한 뒤에만 필수로 하고/);
+});

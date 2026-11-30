@@ -50,3 +50,69 @@ test('uiautomator XML becomes a flat node list with tap centers', () => {
     { text: 'Network & internet', id: 'android:id/title', desc: '', class: 'android.widget.TextView', clickable: true, center: [200, 230] },
   ]);
 });
+
+// G2 (run 20261130-1139-c5b5): mis android a11y lints the uiautomator dump at the screen's density. The new exports are imported
+// inside each test, so this file still loads, and the pins above still run, on code without them.
+const A11Y_XML = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
+<node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.example" content-desc="" clickable="false" long-clickable="false" bounds="[0,0][1080,2400]">
+<node index="0" text="" resource-id="com.example:id/back" class="android.widget.ImageButton" package="com.example" content-desc="" clickable="true" long-clickable="false" bounds="[0,63][110,173]" />
+<node index="1" text="" resource-id="" class="android.view.View" package="com.example" content-desc="Search" clickable="true" long-clickable="false" bounds="[900,40][1080,220]" />
+<node index="2" text="" resource-id="" class="android.widget.LinearLayout" package="com.example" content-desc="" clickable="true" long-clickable="false" bounds="[0,300][1080,450]">
+<node index="0" text="Network &amp; internet" resource-id="android:id/title" class="android.widget.TextView" package="com.example" content-desc="" clickable="false" long-clickable="false" bounds="[40,330][400,420]" />
+</node>
+<node index="3" text="" resource-id="" class="android.view.View" package="com.example" content-desc="" clickable="false" long-clickable="true" bounds="[0,500][1080,620]" />
+</node></hierarchy>UI hierchary dumped to: /dev/tty`;
+
+test('G2 a11y lint at 420 dpi: unlabeled clickables (a label inside one labels it) and targets under 48dp; no UI tree fails', async () => {
+  const { a11yFindings } = await import('../../scripts/lib/android.mjs');
+  const back = { class: 'android.widget.ImageButton', id: 'com.example:id/back', text: '', desc: '', package: 'com.example', bounds: [0, 63, 110, 173], dp: [41.9, 41.9] };
+  const press = { class: 'android.view.View', id: '', text: '', desc: '', package: 'com.example', bounds: [0, 500, 1080, 620], dp: [411.4, 45.7] };
+  assert.deepEqual(a11yFindings(A11Y_XML, 420), { ok: false, unlabeled: [back, press], smallTargets: [back, press] });
+  assert.throws(() => a11yFindings('ERROR: could not get idle state.\nmore\n', 420), /: ERROR: could not get idle state\.$/);
+  assert.throws(() => a11yFindings('<hierarchy rotation="0"></hierarchy>', 420), /no <hierarchy> with a <node>/);
+  assert.throws(() => a11yFindings(' \n', 420), /<node>: \(empty\)$/);
+});
+
+// G2 (run 20261130-1139-c5b5, final quality review MAJOR 1): the stack's rules, each of which a wrong rewrite broke with every test above
+// still passing: a closed container leaves the stack (else the next sibling's label labels the icon-only card), a label reaches every
+// clickable above it (not only its parent), and a target needs an area.
+test('G2 a11y lint tree rules: a label after a closed container does not label it, one two levels down does, and a target needs an area', async () => {
+  const { a11yFindings } = await import('../../scripts/lib/android.mjs');
+  const xml = '<hierarchy rotation="0"><node clickable="false" bounds="[0,0][1080,2400]">'
+    + '<node resource-id="com.example:id/card" clickable="true" bounds="[0,100][1080,400]"><node class="android.widget.ImageView" bounds="[40,140][200,300]" /></node>'
+    + '<node text="Title" bounds="[0,420][1080,500]" />'
+    + '<node resource-id="com.example:id/row" clickable="true" bounds="[0,600][1080,800]"><node bounds="[0,600][1080,800]"><node text="Wi-Fi" bounds="[40,620][400,700]" /></node></node>'
+    + '<node resource-id="com.example:id/gone" clickable="true" bounds="[0,0][0,0]" />'
+    + '</node></hierarchy>';
+  const r = a11yFindings(xml, 420);
+  assert.deepEqual(r.unlabeled.map((f) => f.id), ['com.example:id/card'], 'the icon-only card; not the row labeled two levels down, nor the target with no area');
+  assert.deepEqual(r.smallTargets, [], 'a target with no area is no target');
+});
+
+// G2 (final quality review, nice 3): a real dump is one line, so a dump cut off before </hierarchy> would put all of it in the message.
+test('G2 a11y lint: a dump cut off before </hierarchy> fails with its first line cut to 200 characters', async () => {
+  const { a11yFindings } = await import('../../scripts/lib/android.mjs');
+  const cut = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node text="${'x'.repeat(300)}"`;
+  assert.throws(() => a11yFindings(cut, 420), { message: `the uiautomator dump has no <hierarchy> with a <node>: ${cut.slice(0, 200)}` });
+});
+
+test('G2 a11y lint compares dp unrounded: 125px at 420 dpi (47.6dp) is under 48, 126px (48dp) is not; a hint labels a target; a negative bound keeps its sign', async () => {
+  const { a11yFindings } = await import('../../scripts/lib/android.mjs');
+  const node = (px) => `<node text="" hint="Search" content-desc="" class="android.widget.EditText" package="com.example" clickable="true" bounds="[0,0][${px},${px}]" />`;
+  const r = a11yFindings(`<hierarchy rotation="0">${node(125)}${node(126)}</hierarchy>`, 420);
+  assert.deepEqual(r.smallTargets.map((f) => f.dp), [[47.6, 47.6]]);
+  assert.deepEqual(r.unlabeled, []);
+  const [left] = a11yFindings('<hierarchy rotation="0"><node text="Back" clickable="true" bounds="[-10,0][100,300]" /></hierarchy>', 420).smallTargets;
+  assert.deepEqual([left.bounds, left.dp], [[-10, 0, 100, 300], [41.9, 114.3]], '110px wide, not 90');
+});
+
+test('G2 screen density: wm density\'s Override wins over Physical and neither is null; else getprop ro.sf.lcd_density; else it fails', async () => {
+  const { wmDensity, screenDensity } = await import('../../scripts/lib/android.mjs');
+  assert.equal(wmDensity('Physical density: 420\nOverride density: 480\n'), 480);
+  assert.equal(wmDensity('Physical density: 420\n'), 420);
+  assert.equal(wmDensity('garbage'), null);
+  const sh = (wm, prop) => (...a) => ({ 'wm density': wm, 'getprop ro.sf.lcd_density': prop })[a.join(' ')];
+  assert.equal(screenDensity(sh('Physical density: 440\n', '320\n')), 440);
+  assert.equal(screenDensity(sh('', '320\n')), 320);
+  assert.throws(() => screenDensity(sh('', '')), /cannot read the screen density/);
+});

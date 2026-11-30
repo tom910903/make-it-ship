@@ -16,6 +16,7 @@
 | 8 | 다른 모델의 의견(second opinion) | tmux에서 codex로 통과(2026-10-22, gemini는 설치되지 않음). 사람은 점검하지 않음 | | | |
 | 9 | Codex 어댑터(`adapters/codex/AGENTS.md`) | tmux에서 통과(2026-10-22). 사람은 점검하지 않음 | | | |
 | 10 | 실기기와 데스크톱에서 3D와 모션 | 2026-11-16에 Claude가 WebGL 장면으로 점검: macOS의 Chrome에서 GPU를 켜고 끈 상태(모션 줄이기는 브라우저 에뮬레이션 `--reduced-motion`으로), 그리고 Android 에뮬레이터(Chrome)와 iOS 시뮬레이터(Safari)에서 시스템의 모션 줄이기를 끄고, 켜고, 다시 끈 상태. 실제 휴대폰, 데스크톱 앱, Windows나 Linux, iOS의 프레임 속도는 점검하지 않음 | | | |
+| 11 | 실제 도구에서 Android 접근성 검사, iOS 시뮬레이터 명령, Electron과 Tauri 앱 | 점검하지 않음: 테스트는 가짜 adb와 xcrun으로 실행함(2026-11-30). 에뮬레이터, 휴대폰, 시뮬레이터는 부팅하지 않았고 Electron, Tauri, Rust는 설치되어 있지 않음 | | | |
 
 ## 준비
 
@@ -157,3 +158,15 @@ USB로 연결한 개발자 모드 iPhone, Xcode, 서명할 수 있는 팀이 필
 3. 데스크톱 앱(macOS, Windows): 앱 창의 스크린샷 두 장과 `mis frames`. 시스템의 모션 줄이기를 켜면(macOS: 시스템 설정 > 손쉬운 사용 > 디스플레이 > 동작 줄이기, Windows: 설정 > 접근성 > 시각 효과 > 애니메이션 효과 끔) 장면이 멈춥니다. 그다음 끕니다. 프레임 속도는 앱의 카운터나 플랫폼의 프로파일러로 봅니다.
 
 통과: 제품이 나가는 플랫폼에서 1부터 3까지가 설명대로 동작합니다.
+
+## 11. 실제 도구에서 Android 접근성 검사, iOS 시뮬레이터 명령, Electron과 Tauri 앱
+
+테스트는 `mis android a11y`, `mis ios shot`, `mis ios reduced-motion`, `mis qa detect`를 가짜 adb와 xcrun, 예제 파일로 실행합니다. 이 점검은 이것들을 부팅한 에뮬레이터, 휴대폰, 부팅한 iOS 26 시뮬레이터와 실제 Electron·Tauri 앱에서 실행합니다. 모션 줄이기를 켜는 단계는 끝나면 다시 끕니다.
+
+1. Android 에뮬레이터: `mis android boot <avd>`(`mis android avds`에 나오는 AVD, 예: `Medium_Phone_API_36.1`), `mis android launch com.android.settings`, 그다음 `mis android a11y`. 이 명령이 읽는 dump(`adb exec-out uiautomator dump /dev/tty`)에는 `<node>`마다 검사가 쓰는 속성 `text`, `content-desc`, `clickable`, `long-clickable`, `bounds`, `package`가 있습니다. `hint`도 있는지, dump에 시스템 UI(`com.android.systemui`)가 섞이는지 적어 둡니다. `adb shell wm density`는 `Physical density: <n>`을 출력하고, JSON의 `dpi`는 그 값입니다. 발견 사항은 하나하나 화면에서 실제로 클릭할 수 있으면서 라벨이 없거나 48dp보다 작은 노드이고(그 `bounds`를 `mis android shot`과 비교), 명령은 발견 사항이 있으면 1로, 없으면 `"ok": true`와 함께 0으로 끝납니다.
+2. 휴대폰: 점검 7의 휴대폰에서 같은 것을 합니다(에뮬레이터도 실행 중이면 `--serial <phone>`). 휴대폰 설정에서 화면 크기를 바꾸면 `adb shell wm density`가 `Override density: <n>`도 출력하고, `dpi`는 그 값을 따릅니다. 끝나면 화면 크기를 되돌립니다.
+3. iOS 시뮬레이터: iOS 26 시뮬레이터를 부팅하고 모션 줄이기를 따르는 앱(점검할 앱, 또는 점검 10의 WebGL 장면을 연 Safari)을 엽니다. `mis ios reduced-motion status`는 `"saved": null`을 출력합니다. 런타임 안에서 `xcrun simctl spawn <udid> defaults read-type com.apple.Accessibility ReduceMotionEnabled`는 `Type is boolean`이나 `Type is integer`를 출력하고, 키가 없으면 실패합니다. `mis ios reduced-motion on` 뒤에는 `status`가 `"enabled": true`를 출력하고, 앱은 다시 실행한 뒤에야(`xcrun simctl terminate <udid> <bundle id>`, 그다음 `xcrun simctl launch <udid> <bundle id>`) 모션 줄이기를 보여 줍니다. `mis ios reduced-motion off` 뒤에는 `status`가 다시 `"saved": null`을 출력하고, 다시 실행한 앱은 다시 움직입니다. `mis ios shot --out sim.png`로 시뮬레이터 화면의 PNG를 저장합니다.
+4. 3을 세 번 더 하되, 매번 키를 먼저 정해 둡니다: `xcrun simctl spawn <udid> defaults write com.apple.Accessibility ReduceMotionEnabled -int 0`, 그다음 같은 명령을 `-bool false`로, 그다음 `xcrun simctl spawn <udid> defaults delete com.apple.Accessibility ReduceMotionEnabled`로 키를 지운 상태. `off` 뒤에 `defaults read`와 `defaults read-type`은 `on` 전과 같은 값과 타입을 보여 주고(정수는 정수로 남음), 지웠던 키는 다시 없는 상태가 됩니다. `off`는 `on` 때 `read-type`이 실패했을 때만 `note`를 출력합니다.
+5. Electron과 Tauri: 설치가 필요하므로(Electron, Rust와 Tauri CLI) 사용자가 승인한 경우에만 설치하고, 회사 코드가 아닌 새 예제 앱에서 점검합니다. 각 앱에서 `mis qa detect`는 화면(surface) 이름이 `Electron app UI (renderer in Chrome)`이나 `Tauri app UI (web content in Chrome)`인 `web` 프로필 하나를 내고, 그 `how`는 앱 셸을 검사하지 않는다고 적으며, `mis init`은 `projectType` `web`을 냅니다. 그다음 `/make-it-ship:qa Check the main window`가 제안대로 `qa-web`, `qa-a11y`, `qa-layout`을 정의하고 실행합니다: 이 check들은 renderer의 dev server URL이나 빌드된 `index.html`을 Chrome에서 열고, `layout-check --widths`는 창의 너비를 받으며, 동작하는 앱에서 각 check가 통과합니다.
+
+통과: 갖춘 도구로 1부터 5까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.

@@ -97,3 +97,22 @@ test('the UI-file warning names a non-ASCII path and the new path of a rename', 
   assert.ok(w.includes('new/view.tsx') && !w.includes('old/view.tsx'), w);
   assert.match(ok(mis(dir, ['ship'])).path, /ship\.md$/, 'ship reads the same change list');
 });
+
+// G2 (run 20261130-1139-c5b5): a Tauri app is a web surface (its page is in src/, no root index.html), so Standard and Full require the web checks there.
+const TAURI = { 'src-tauri/tauri.conf.json': { productName: 't', build: { frontendDist: '../src' } }, 'src/index.html': '<!doctype html><title>x</title>\n' };
+
+test('a Tauri repository (G2): a Standard ui: true run lists qa-web, qa-a11y and qa-layout as missing; a Standard run without ui requires qa-web and unit only', () => {
+  const v = ok(mis(run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...TAURI }, { ui: true }, 'standard'), ['verdict']));
+  assert.deepEqual(Object.keys(v.checks).sort(), ['qa-a11y', 'qa-layout', 'qa-web', 'unit']);
+  for (const n of ['qa-web', 'qa-a11y', 'qa-layout']) {
+    assert.equal(v.checks[n], 'MISSING', n);
+    assert.ok(v.reasons.includes(`required check ${n} is not run`), v.reasons.join());
+  }
+  assert.deepEqual(required(run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...TAURI }, {}, 'standard')), ['qa-web', 'unit']);
+});
+
+// G2, user decision Q2: Android's qa-a11y is only proposed (mis qa detect); unlike the web's (P1), a ui run requires it once it is defined.
+test('an Android app (G2): a Standard ui: true run does not require qa-a11y before it is defined', () => {
+  const android = { 'settings.gradle.kts': '', gradlew: '#!/bin/sh\n', 'app/build.gradle.kts': 'plugins { id("com.android.application") }\n' };
+  assert.deepEqual(required(run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...android }, { ui: true }, 'standard')), ['qa-android', 'unit']);
+});

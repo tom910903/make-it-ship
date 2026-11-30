@@ -32,7 +32,7 @@ RequestedLayerState{com.other.app/x.Main#60 parentId=1}
 const OLD_SFLIST = 'Leaf:0:0#5\ncom.android.settings/com.android.settings.Settings#50\n6ccdc74 SurfaceView[com.android.settings/com.android.settings.Settings](BLAST)#52\ncom.other.app/x.Main#60\n';
 const XML = '<?xml version="1.0"?><hierarchy><node text="Settings" resource-id="" class="android.widget.TextView" content-desc="" clickable="true" bounds="[0,0][100,50]" /></hierarchy>UI hierchary dumped to: /dev/tty';
 
-/** Stub adb/emulator: logs argv as JSON lines to <home>/adb.log; device list comes from <home>/devices.txt. */
+/** Stub adb/emulator: logs argv as JSON lines to <home>/adb.log; device list comes from <home>/devices.txt; the UI dump from <home>/ui.xml when it exists. */
 function androidHome(devices) {
   const h = fakeHome(), log = join(h.home, 'adb.log');
   writeFileSync(join(h.home, 'devices.txt'), `List of devices attached\n${devices}\n`);
@@ -45,7 +45,8 @@ else if (s.endsWith('getprop ro.kernel.qemu')) process.stdout.write(a[1] === '10
 else if (s.endsWith('getprop sys.boot_completed')) process.stdout.write('1\\n');
 else if (s.endsWith('emu avd name')) process.stdout.write('Medium_Phone\\r\\nOK\\r\\n');
 else if (s.endsWith('exec-out screencap -p')) process.stdout.write(Buffer.from(${JSON.stringify(PNG)}, 'base64'));
-else if (s.endsWith('exec-out uiautomator dump /dev/tty')) process.stdout.write(${JSON.stringify(XML)});
+else if (s.endsWith('exec-out uiautomator dump /dev/tty')) { const f = ${JSON.stringify(join(h.home, 'ui.xml'))}; process.stdout.write(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : ${JSON.stringify(XML)}); }
+else if (s.endsWith('shell wm density')) process.stdout.write('Physical density: 420\\n');
 else if (s.endsWith('dumpsys gfxinfo com.android.settings')) process.stdout.write(${JSON.stringify(GFX)});
 else if (s.includes('dumpsys gfxinfo com.example.gone')) process.stdout.write('No process found for: com.example.gone\\n');
 else if (a[3] === 'dumpsys' && a[4] === 'SurfaceFlinger') {
@@ -121,6 +122,50 @@ test('shot and ui: a PNG file and a node list with tap centers', () => {
   const s = ok(mis(dir, ['android', 'shot', '--out', 'shot.png'], { env: a.env }));
   assert.equal(readFileSync(s.path).toString('base64'), PNG);
   assert.deepEqual(ok(mis(dir, ['android', 'ui'], { env: a.env })).nodes, [{ text: 'Settings', id: '', desc: '', class: 'android.widget.TextView', clickable: true, center: [50, 25] }]);
+});
+
+// G2 (run 20261130-1139-c5b5): mis android a11y lints the dump mis android ui reads, at the density of wm density (420 in the stub).
+// The fixture: an unlabeled small ImageButton, a Search view labeled by content-desc, a LinearLayout labeled by its child TextView,
+// and an unlabeled long-clickable view 45.7dp high.
+const A11Y_XML = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0">
+<node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.example" content-desc="" clickable="false" long-clickable="false" bounds="[0,0][1080,2400]">
+<node index="0" text="" resource-id="com.example:id/back" class="android.widget.ImageButton" package="com.example" content-desc="" clickable="true" long-clickable="false" bounds="[0,63][110,173]" />
+<node index="1" text="" resource-id="" class="android.view.View" package="com.example" content-desc="Search" clickable="true" long-clickable="false" bounds="[900,40][1080,220]" />
+<node index="2" text="" resource-id="" class="android.widget.LinearLayout" package="com.example" content-desc="" clickable="true" long-clickable="false" bounds="[0,300][1080,450]">
+<node index="0" text="Network &amp; internet" resource-id="android:id/title" class="android.widget.TextView" package="com.example" content-desc="" clickable="false" long-clickable="false" bounds="[40,330][400,420]" />
+</node>
+<node index="3" text="" resource-id="" class="android.view.View" package="com.example" content-desc="" clickable="false" long-clickable="true" bounds="[0,500][1080,620]" />
+</node></hierarchy>UI hierchary dumped to: /dev/tty`;
+
+test('a11y: unlabeled clickables and targets under 48dp from the UI dump at the screen density; exit 1 with a finding, 0 on a clean dump', () => {
+  const a = androidHome('emulator-5554 device model:sdk'), dir = makeRepo();
+  writeFileSync(join(a.home, 'ui.xml'), A11Y_XML);
+  const r = mis(dir, ['android', 'a11y'], { env: a.env });
+  const back = { class: 'android.widget.ImageButton', id: 'com.example:id/back', text: '', desc: '', package: 'com.example', bounds: [0, 63, 110, 173], dp: [41.9, 41.9] };
+  const press = { class: 'android.view.View', id: '', text: '', desc: '', package: 'com.example', bounds: [0, 500, 1080, 620], dp: [411.4, 45.7] };
+  assert.deepEqual([r.code, r.json], [1, { serial: 'emulator-5554', dpi: 420, ok: false, unlabeled: [back, press], smallTargets: [back, press] }], r.err);
+  writeFileSync(join(a.home, 'ui.xml'), '<?xml version="1.0"?><hierarchy rotation="0"><node text="Settings" class="android.widget.Button" package="com.android.settings" content-desc="" clickable="true" bounds="[0,0][1080,126]" /></hierarchy>UI hierchary dumped to: /dev/tty');
+  assert.deepEqual(ok(mis(dir, ['android', 'a11y'], { env: a.env })), { serial: 'emulator-5554', dpi: 420, ok: true, unlabeled: [], smallTargets: [] });
+  const calls = a.calls().map((c) => c.join(' '));
+  for (const c of ['-s emulator-5554 shell wm density', '-s emulator-5554 exec-out uiautomator dump /dev/tty']) assert.ok(calls.includes(c), c);
+});
+
+test('a11y: a dump without a UI tree (uiautomator\'s ERROR line) exits 1 with that line and no ok: true; mis android ui keeps its output', () => {
+  const a = androidHome('emulator-5554 device model:sdk'), dir = makeRepo();
+  writeFileSync(join(a.home, 'ui.xml'), 'ERROR: could not get idle state.\n');
+  assert.deepEqual(ok(mis(dir, ['android', 'ui'], { env: a.env })).nodes, [], 'mis android ui stays as it is');
+  const r = mis(dir, ['android', 'a11y'], { env: a.env });
+  assert.equal(r.code, 1);
+  assert.match(r.err, /^mis android: .*: ERROR: could not get idle state\.$/m);
+  assert.equal(r.json, undefined, 'no JSON, so no ok: true');
+});
+
+test('a11y: more than one online device needs --serial', () => {
+  const a = androidHome('emulator-5554 device model:sdk\nR5CT1 device usb:1 model:SM'), dir = makeRepo();
+  assert.match(mis(dir, ['android', 'a11y'], { env: a.env }).err, /more than one device.*--serial/);
+  const r = mis(dir, ['android', 'a11y', '--serial', 'R5CT1'], { env: a.env });
+  assert.equal(r.json?.serial, 'R5CT1', r.err);
+  assert.ok(a.calls().some((c) => c.join(' ') === '-s R5CT1 exec-out uiautomator dump /dev/tty'));
 });
 
 test('avds and boot: boot waits for sys.boot_completed and reports the emulator serial', () => {

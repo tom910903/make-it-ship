@@ -24,7 +24,7 @@ const readJsonText = (t) => { try { return JSON.parse(t); } catch { return null;
 /**
  * @param probe optional overrides for the iOS toolchain probe (tests)
  * @returns {{profiles: {profile:string, surface:string, check:object|null, blocked?:string, needsScript?:string, how:string, uiChecks?:object[]}[]}}
- *   uiChecks (web): qa-a11y and qa-layout in the same shape, with their name
+ *   uiChecks (web: qa-a11y and qa-layout; android: qa-a11y) in the same shape, with their name
  */
 export function detectQa(root, probe) {
   const profiles = [];
@@ -33,26 +33,34 @@ export function detectQa(root, probe) {
   const py = existsSync(join(root, 'pyproject.toml')) ? readFileSync(join(root, 'pyproject.toml'), 'utf8') : '';
   const has = (...names) => names.some((n) => n in deps);
 
-  const webApp = has('react', 'vue', 'svelte', 'next', 'vite', '@angular/core', 'solid-js') || existsSync(join(root, 'index.html'));
+  // G2 (run 20261130-1139-c5b5): Before, a plain Electron or a vanilla Tauri app had no surface (with vite, 'browser UI' by accident); now
+  // its web content is the web surface, named for the app and checked in Chrome.
+  const tauri = ['tauri.conf.json', 'tauri.conf.json5', 'Tauri.toml'].some((f) => existsSync(join(root, 'src-tauri', f))) || Object.keys(deps).some((n) => n.startsWith('@tauri-apps/'));
+  const app = has('electron') ? 'Electron' : tauri ? 'Tauri' : null;
+  const webApp = has('react', 'vue', 'svelte', 'next', 'vite', '@angular/core', 'solid-js') || existsSync(join(root, 'index.html')) || !!app;
   if (has('@playwright/test') || has('cypress') || webApp) {
     const argv = has('@playwright/test') ? ['npx', 'playwright', 'test'] : has('cypress') ? ['npx', 'cypress', 'run'] : null;
     const how = 'Write user-journey tests for the changed screens (load, main action, error and empty states, 375px width)';
+    const surface = app === 'Electron' ? 'Electron app UI (renderer in Chrome)' : app ? 'Tauri app UI (web content in Chrome)' : 'browser UI';
+    const widths = 'check the layout at the window\'s widths (mis browse layout-check --widths)';
+    const appHow = app ? ` ${app} app: open the renderer's dev server URL or built index.html in Chrome (mis browse goto takes file: URLs); the app shell (windows, menus, native dialogs, IPC) is not checked; ${app === 'Tauri' ? 'Tauri draws with WebKit on macOS and Linux, so Chrome results approximate it; ' : ''}${widths}.` : '';
     const chrome = !probe?.surfacesOnly && findChrome(); // surfacesOnly reads only profile and surface: no lookup
     // P1: the checks a ui: true plan requires (config.mjs UI_CHECKS) always drive the built-in browser, whatever the project's runner
     const uiChecks = probe?.surfacesOnly ? undefined : [['qa-a11y', 'qa/a11y.mjs', '`a11y` without `--all` (axe\'s target-size rule runs only through the WCAG tags)'],
       ['qa-layout', 'qa/layout.mjs', '`layout-check` without `--stress` (stress results never fail; judge them yourself)']].map(([name, script, cmd]) => {
-      const uiHow = `Write ${script}: start the app on a free port; list the changed screens, each with its URL and a selector only that screen has, and exit non-zero when the page list is empty; for each, run through spawnSync(process.execPath, [process.env.MIS_CLI, 'browse', ...]) after each \`goto <url>\`, \`wait <selector>\` (goto does not fail on a 404, a 500, a not-found page or a login redirect; with a selector only that screen has, a timeout exits 1), then ${cmd} (it exits 1 with its JSON when \`ok\` is false, where execFileSync would throw) and print the JSON; exit non-zero on a failure (\`ok\` false or any command exiting non-zero); always run \`browse stop\` (the check's own browser) and stop the app. Without Chrome, browse prints BLOCKED and exits 1, so a defined check FAILS: a check script cannot report BLOCKED.`;
+      // G2: qa/layout.mjs is written from this how, so an app's window widths are named here too
+      const uiHow = `Write ${script}: start the app on a free port; list the changed screens, each with its URL and a selector only that screen has, and exit non-zero when the page list is empty; for each, run through spawnSync(process.execPath, [process.env.MIS_CLI, 'browse', ...]) after each \`goto <url>\`, \`wait <selector>\` (goto does not fail on a 404, a 500, a not-found page or a login redirect; with a selector only that screen has, a timeout exits 1), then ${cmd} (it exits 1 with its JSON when \`ok\` is false, where execFileSync would throw) and print the JSON; exit non-zero on a failure (\`ok\` false or any command exiting non-zero); always run \`browse stop\` (the check's own browser) and stop the app. Without Chrome, browse prints BLOCKED and exits 1, so a defined check FAILS: a check script cannot report BLOCKED.${app && name === 'qa-layout' ? ` ${app} app: ${widths}.` : ''}`;
       return chrome ? { name, check: { name, argv: ['node', script], timeoutSec: 600 }, needsScript: script, how: uiHow }
         : { name, check: null, blocked: `no Chrome/Chromium/Edge for the built-in browser, which ${name} needs whatever the project's test runner; ${name} stays BLOCKED until one is installed (install needs approval)`, how: uiHow };
     });
-    if (argv) profiles.push({ profile: 'web', surface: 'browser UI', check: { name: 'qa-web', argv, timeoutSec: 900 }, how: `${how} in the project runner.`, uiChecks });
+    if (argv) profiles.push({ profile: 'web', surface, check: { name: 'qa-web', argv, timeoutSec: 900 }, how: `${how} in the project runner.${appHow}`, uiChecks });
     else if (chrome) {
       // M8: no project runner → the built-in browser (mis browse) drives a scenario script; nothing to install
-      profiles.push({ profile: 'web', surface: 'browser UI', check: { name: 'qa-web', argv: ['node', 'qa/web-smoke.mjs'], timeoutSec: 900 }, needsScript: 'qa/web-smoke.mjs',
-        how: `${how} as qa/web-smoke.mjs: start the app on a free port, drive it with execFileSync(process.execPath, [process.env.MIS_CLI, 'browse', ...]) (goto, snapshot -i, click/fill @refs, text, console --errors, viewport 375x812), assert on the output, always stop the app and run \`browse stop\`; exit non-zero on any mismatch. \`mis check\` sets MIS_CLI.`, uiChecks });
-    } else profiles.push({ profile: 'web', surface: 'browser UI', check: null,
+      profiles.push({ profile: 'web', surface, check: { name: 'qa-web', argv: ['node', 'qa/web-smoke.mjs'], timeoutSec: 900 }, needsScript: 'qa/web-smoke.mjs',
+        how: `${how} as qa/web-smoke.mjs: start the app on a free port, drive it with execFileSync(process.execPath, [process.env.MIS_CLI, 'browse', ...]) (goto, snapshot -i, click/fill @refs, text, console --errors, viewport 375x812), assert on the output, always stop the app and run \`browse stop\`; exit non-zero on any mismatch. \`mis check\` sets MIS_CLI.${appHow}`, uiChecks });
+    } else profiles.push({ profile: 'web', surface, check: null,
       blocked: 'no browser test runner (e.g. Playwright) in the project and no Chrome/Chromium/Edge for the built-in browser; qa-web stays BLOCKED until one is installed (install needs approval)',
-      how: `${how}.`, uiChecks });
+      how: `${how}.${appHow}`, uiChecks });
   }
   if (pkg?.bin || /\[project\.scripts\]/.test(py)) {
     const node = !!pkg?.bin;
@@ -83,9 +91,14 @@ export function detectQa(root, probe) {
     const p = probe?.surfacesOnly ? { online: true } : probe?.android ?? { online: listDevices().devices.some((d) => d.state === 'device') };
     const base = { profile: 'android', surface: 'Android app (emulator)',
       how: 'Run the instrumentation tests on an emulator (mis android avds, mis android boot <avd>); drive flows with mis android ui/tap/shot. Emulator results do not count as device verification (BLOCKED without a device).' };
-    if (!existsSync(join(root, 'gradlew'))) profiles.push({ ...base, check: null, blocked: 'no ./gradlew wrapper in the project; Android QA is BLOCKED' });
-    else if (!p.online) profiles.push({ ...base, check: null, blocked: 'no online Android device or emulator: start one with mis android boot <avd> (mis android avds)' });
-    else profiles.push({ ...base, check: { name: 'qa-android', argv: ['./gradlew', 'connectedDebugAndroidTest'], timeoutSec: 1800 } });
+    const blocked = !existsSync(join(root, 'gradlew')) ? 'no ./gradlew wrapper in the project; Android QA is BLOCKED'
+      : !p.online ? 'no online Android device or emulator: start one with mis android boot <avd> (mis android avds)' : null;
+    // G2 (run 20261130-1139-c5b5), user decision Q2: Before, Android proposed no UI check; now qa-a11y in the web uiChecks' shape, BLOCKED with the
+    // profile. Proposed only: a ui run requires it once it is defined (requiredChecks); verdictContext adds only the web's before that.
+    const a11yHow = `Write qa/android-a11y.mjs: build, install and launch the app (e.g. \`./gradlew installDebug\`, then \`mis android launch <package>\`); list the changed screens, each with the steps that reach it (\`mis android tap\`, \`type\` or \`key\`) and a text or id only that screen has, and exit non-zero when the list is empty; on each changed screen, check that text or id in \`mis android ui\`, then run \`mis android a11y\` (it exits 1 with its JSON on an unlabeled clickable or a target under 48dp) and print the JSON, each through spawnSync(process.execPath, [process.env.MIS_CLI, 'android', ...]); exit non-zero on a finding or any command exiting non-zero. Without an online device or emulator, \`mis android\` prints BLOCKED and exits 1, so a defined check FAILS: a check script cannot report BLOCKED.${profiles.some((x) => x.profile === 'web') ? ' With the web profile\'s qa-a11y too: .make-it-ship.json holds one qa-a11y check, so one qa-a11y script runs both (the web pages, then these screens).' : ''}`;
+    const uiChecks = probe?.surfacesOnly ? undefined : [blocked ? { name: 'qa-a11y', check: null, blocked, how: a11yHow }
+      : { name: 'qa-a11y', check: { name: 'qa-a11y', argv: ['node', 'qa/android-a11y.mjs'], timeoutSec: 600 }, needsScript: 'qa/android-a11y.mjs', how: a11yHow }];
+    profiles.push(blocked ? { ...base, check: null, blocked, uiChecks } : { ...base, check: { name: 'qa-android', argv: ['./gradlew', 'connectedDebugAndroidTest'], timeoutSec: 1800 }, uiChecks });
   }
   return { profiles };
 }

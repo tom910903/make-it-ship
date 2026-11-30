@@ -407,6 +407,43 @@ test('design knowledge, copy, accessibility and layout checks are wired into the
   for (const f of ['vendor/ui-ux-pro-max/LICENSE', 'vendor/axe-core/LICENSE']) assert.ok(existsSync(join(ROOT, f)), f);
 });
 
+// G2 (run 20261130-1139-c5b5): Before, the variants were HTML or SwiftUI only and app accessibility and the iOS simulator steps were
+// left to the agent; now design-explore and the designer name each platform's variant form and the board's HTML-only limit, and the
+// QA texts name mis android a11y, mis ios shot and reduced-motion, the Electron and Tauri web surfaces and the android profile's
+// qa-a11y, appended after the pinned sentences above (which stay word for word).
+test('G2: design-explore and the designer name the variant form per platform; qa, the qa skill, qa-tester and the designer name mis android a11y, mis ios shot and reduced-motion and the Electron and Tauri web surfaces', () => {
+  const de = read('skills/run/phases/design-explore.md');
+  const variants = de.slice(de.indexOf('\n2. **Variants**'), de.indexOf('\n3. Show them'));
+  // final reviews (quality nice 4, spec m4): the screenshots go in design/variants/, where mis design compare reads PNGs
+  for (const re of [/iOS: SwiftUI views with `#Preview`\. Android \(Compose\): one `@Preview` per variant, with its screenshot in `design\/variants\/`\./,
+    /Flutter: one entry point per variant, run with `flutter run -t lib\/design\/<variant>\.dart`, with its screenshot in `design\/variants\/`; Flutter's `@Preview` only where the project accepts an unstable API\./,
+    /Desktop: Electron and Tauri as HTML like the web, at the app's window size; WinUI, WPF and Avalonia as XAML; macOS as SwiftUI `#Preview`\./,
+    /The board takes HTML only, so PNG variants \([^)\n]*\) are listed by path and shown: Read them to show the user\. `mis design compare` builds a local static board from the PNGs in `design\/variants\/`/]) assert.match(variants, re);
+  const designer = read('agents/designer.md');
+  for (const re of [/^- Variants \(design-explore step 2\) take the platform's form: HTML for the web, and for Electron and Tauri at the app's window size; SwiftUI `#Preview` for iOS and macOS; one Compose `@Preview` per variant, with its screenshot in `design\/variants\/`; one Flutter entry point per variant, run with `flutter run -t`, with its screenshot in `design\/variants\/`[^\n]*XAML for WinUI, WPF and Avalonia\. The board \(`mis design-board`\) takes HTML only[^\n]*`mis design compare` builds a local static board from the PNGs in `design\/variants\/`\.$/m,
+    /in the iOS simulator `mis ios shot` and `mis ios reduced-motion on`, then `off`/, /on Android, `mis android a11y` on each changed screen/]) assert.match(designer, re);
+  const qa = read('skills/run/phases/qa.md'), line = (start) => qa.split('\n').find((l) => l.startsWith(start)) ?? '';
+  for (const re of [/is a web surface too, `Electron app UI \(renderer in Chrome\)` or `Tauri app UI \(web content in Chrome\)`/, /the app shell \(windows, menus, native dialogs, IPC\) is not checked/,
+    /Chrome only approximates the WebKit Tauri draws with on macOS and Linux/, /The android profile's `uiChecks` propose `qa-a11y` \(`qa\/android-a11y\.mjs`: `mis android a11y` on each changed screen\)/]) assert.match(line('1. '), re);
+  assert.match(line('4. '), /For a ui run on Android, add the android profile's `qa-a11y` the same way; it is required only once it is defined\./);
+  assert.match(line('11. '), /`mis android a11y` lints each changed screen/);
+  // appended right after the pinned sentences (:499 and :368's simctl lines)
+  assert.ok(qa.includes("outside a run, ask the user to run it, else it is BLOCKED. On Android, `mis android a11y` covers missing labels and small targets on the device or emulator, in a run too"), 'the Android lint follows the Scanner sentence');
+  assert.ok(qa.includes("`defaults delete com.apple.Accessibility ReduceMotionEnabled` instead). `mis ios shot` takes the screenshot and `mis ios reduced-motion on`, then `off`, does these reduced-motion steps"), 'the iOS commands follow the simctl sentences');
+  const skill = read('skills/qa/SKILL.md');
+  assert.match(frontmatter(skill).description, /web \(built-in browser, no Playwright needed; Electron and Tauri apps' web content too\)/);
+  for (const re of [/Electron and Tauri apps are web surfaces/, /`mis android a11y`/, /`mis ios shot`/, /`mis ios reduced-motion on\|off\|status`/]) assert.match(skill, re);
+  const tester = read('agents/qa-tester.md');
+  assert.match(frontmatter(tester).description, /\(CLI, interactive CLI\/REPL, API, web UI, Electron and Tauri apps' web content, iOS, Android\)/);
+  for (const re of [/An Electron or Tauri app is a web surface/, /so list it under \*\*Not covered\*\*/, /`mis android a11y`/, /`mis ios shot`/, /`mis ios reduced-motion on`/]) assert.match(tester, re);
+});
+
+// G2 (final spec review m5): the android and ios skills keep naming the new commands (one assertion lists every name that went missing).
+test('G2: the android skill names mis android a11y and the ios skill mis ios shot and mis ios reduced-motion', () => {
+  const names = [['skills/android/SKILL.md', '`mis android a11y`'], ['skills/ios/SKILL.md', '`mis ios shot '], ['skills/ios/SKILL.md', '`mis ios reduced-motion on|off|status`']];
+  assert.deepEqual(names.filter(([f, s]) => !read(f).includes(s)), []);
+});
+
 // G10: nothing tells the agent to run mis approve plan in an unattended run (the guard would ask a user who is away).
 test('unattended runs: the run skill, product-review and resume go on with mis task start, which records the approval; --unattended only when asked', () => {
   const run = read('skills/run/SKILL.md');

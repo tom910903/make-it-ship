@@ -6,13 +6,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fail, flag } from './cli-util.mjs';
 import { relayFamily } from './relay-daemon.mjs';
-import { adb, sdkTool, listDevices, pickSerial, screenshot, uiNodes, input, launch, launchArgs, parseGfx, packageLayers, latencyFps } from './android.mjs';
+import { adb, sdkTool, listDevices, pickSerial, screenshot, uiNodes, uiXml, a11yFindings, screenDensity, input, launch, launchArgs, parseGfx, packageLayers, latencyFps } from './android.mjs';
 import { readHome, writeHome } from './home.mjs';
 
 const RELAY = fileURLToPath(new URL('./android-relay.mjs', import.meta.url));
 const relay = relayFamily('android');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const USAGE = 'usage: mis android <devices|avds|boot <avd> [--timeout 300]|kill <emulator-serial>|shot [--out f.png]|ui|tap <x> <y>'
+const USAGE = 'usage: mis android <devices|avds|boot <avd> [--timeout 300]|kill <emulator-serial>|shot [--out f.png]|ui|a11y|tap <x> <y>'
   + '|swipe <x1> <y1> <x2> <y2> [ms]|type <text>|key <KEYCODE_*>|launch <package>|install <apk>|gfx <package> [--reset]|reduced-motion on|off|status'
   + '|daemon start [--port 9098] [--tailnet]|status|stop|mint <name>|tokens [revoke <name>]> [--serial <serial>]';
 
@@ -119,9 +119,17 @@ function reducedMotion([sub], cwd, serial) {
   return { serial, reduced: SCALES.every((k) => Number(scales[k]) === 0 && scales[k] !== 'null'), scales };
 }
 
+// G2 (run 20261130-1139-c5b5): the lint of android.mjs on the screen's UI dump at its density; the JSON prints and a finding exits 1.
+function a11y(args, cwd, serial) {
+  const xml = uiXml(serial), dpi = screenDensity((...a) => adb(['-s', serial, 'shell', ...a]).stdout);
+  const r = { serial, dpi, ...a11yFindings(xml, dpi) };
+  if (!r.ok) process.exitCode = 1;
+  return r;
+}
+
 const ON_DEVICE = {
   gfx, 'reduced-motion': reducedMotion,
-  shot, install,
+  shot, install, a11y,
   ui: (a, cwd, serial) => ({ serial, nodes: uiNodes(serial) }),
   tap: ([x, y], cwd, serial) => (input(serial, 'tap', { x, y }), { serial, tapped: [Number(x), Number(y)] }),
   swipe: ([x1, y1, x2, y2, ms], cwd, serial) => (input(serial, 'swipe', { x1, y1, x2, y2, ms }), { serial, swiped: true }),

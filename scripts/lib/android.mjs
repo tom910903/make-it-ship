@@ -103,7 +103,8 @@ export function latencyFps(text) {
 
 const ok = (r, what) => (r.status === 0 ? r : fail(`adb ${what} failed: ${String(r.stderr || r.error?.message || '').trim()}`));
 export const screenshot = (serial) => ok(adb(['-s', serial, 'exec-out', 'screencap', '-p'], { encoding: 'buffer' }), 'screencap').stdout;
-export const uiNodes = (serial) => nodesFromUiXml(ok(adb(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty']), 'uiautomator dump').stdout);
+export const uiXml = (serial) => ok(adb(['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty']), 'uiautomator dump').stdout;
+export const uiNodes = (serial) => nodesFromUiXml(uiXml(serial));
 export const input = (serial, action, p) => { ok(adb(['-s', serial, 'shell', 'input', ...inputArgs(action, p)]), `input ${action}`); };
 export const launch = (serial, pkg) => { ok(adb(['-s', serial, 'shell', ...launchArgs(pkg)]), 'launch'); };
 
@@ -118,3 +119,36 @@ export function nodesFromUiXml(xml) {
       center: [Math.round((x1 + x2) / 2), Math.round((y1 + y2) / 2)] };
   });
 }
+
+// G2 (run 20261130-1139-c5b5): Before, an Android screen's accessibility needed the Accessibility Scanner on the device; now
+// mis android a11y lints the uiautomator dump mis android ui reads. Targets are clickable or long-clickable nodes with an area: one
+// is unlabeled when neither it nor a node inside it has a text, content-desc or hint, and small when a side is under 48dp (px*160/dpi,
+// compared unrounded: 125px at 420 dpi is 47.6dp; dp is rounded to one decimal only in the output). A dump without a <hierarchy>
+// holding a <node> (uiautomator prints an ERROR line instead while the screen moves) fails with its first line, never as a clean screen;
+// at most 200 characters of it, since a real dump is one line and a cut-off one would put all of it in the message.
+export function a11yFindings(xml, dpi) {
+  const tree = /<hierarchy\b[^>]*>([\s\S]*)<\/hierarchy>/.exec(xml)?.[1] ?? '';
+  if (!/<node\b/.test(tree)) fail(`the uiautomator dump has no <hierarchy> with a <node>: ${String(xml).trim().split('\n')[0].slice(0, 200) || '(empty)'}`);
+  const nodes = [], open = [];
+  for (const [tag, attrs, self] of tree.matchAll(/<node\b([^>]*?)(\/?)>|<\/node>/g)) {
+    if (tag === '</node>') { open.pop(); continue; }
+    const a = (k) => unxml(new RegExp(`\\s${k}="([^"]*)"`).exec(attrs)?.[1] ?? '');
+    const [x1, y1, x2, y2] = (a('bounds').match(/-?\d+/g) ?? [0, 0, 0, 0]).map(Number);
+    const n = { class: a('class'), id: a('resource-id'), text: a('text'), desc: a('content-desc'), package: a('package'), bounds: [x1, y1, x2, y2], w: x2 - x1, h: y2 - y1,
+      target: a('clickable') === 'true' || a('long-clickable') === 'true', labeled: [a('text'), a('content-desc'), a('hint')].some((v) => v.trim()) };
+    if (n.labeled) for (const p of open) p.labeled = true; // a label inside a clickable labels it
+    nodes.push(n);
+    if (!self) open.push(n);
+  }
+  const dp = (px) => (px * 160) / dpi, round = (v) => Math.round(v * 10) / 10;
+  const show = (n) => ({ class: n.class, id: n.id, text: n.text, desc: n.desc, package: n.package, bounds: n.bounds, dp: [round(dp(n.w)), round(dp(n.h))] });
+  const targets = nodes.filter((n) => n.target && n.w > 0 && n.h > 0);
+  const unlabeled = targets.filter((n) => !n.labeled).map(show), smallTargets = targets.filter((n) => dp(n.w) < 48 || dp(n.h) < 48).map(show);
+  return { ok: !unlabeled.length && !smallTargets.length, unlabeled, smallTargets };
+}
+
+/** dpi from `wm density`: the Override line first, then Physical; null when it has neither. */
+export const wmDensity = (out) => Number((/Override density:\s*(\d+)/.exec(out) ?? /Physical density:\s*(\d+)/.exec(out))?.[1]) || null;
+/** The screen's dpi, `sh(...args)` giving the output of `adb -s <serial> shell <args>`: wm density, else getprop ro.sf.lcd_density, else fail. */
+export const screenDensity = (sh) => wmDensity(sh('wm', 'density'))
+  ?? (Number(/^\s*(\d+)\s*$/.exec(sh('getprop', 'ro.sf.lcd_density'))?.[1]) || fail('cannot read the screen density (wm density, getprop ro.sf.lcd_density)'));
