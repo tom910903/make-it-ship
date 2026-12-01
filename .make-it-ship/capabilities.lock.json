@@ -1,6 +1,7 @@
 {
   "version": 1,
   "commands": [
+    "3d",
     "analytics",
     "android",
     "approve",

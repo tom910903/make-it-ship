@@ -17,6 +17,7 @@
 | 9 | Codex 어댑터(`adapters/codex/AGENTS.md`) | tmux에서 통과(2026-10-22). 사람은 점검하지 않음 | | | |
 | 10 | 실기기와 데스크톱에서 3D와 모션 | 2026-11-16에 Claude가 WebGL 장면으로 점검: macOS의 Chrome에서 GPU를 켜고 끈 상태(모션 줄이기는 브라우저 에뮬레이션 `--reduced-motion`으로), 그리고 Android 에뮬레이터(Chrome)와 iOS 시뮬레이터(Safari)에서 시스템의 모션 줄이기를 끄고, 켜고, 다시 끈 상태. 실제 휴대폰, 데스크톱 앱, Windows나 Linux, iOS의 프레임 속도는 점검하지 않음 | | | |
 | 11 | 실제 도구에서 Android 접근성 검사, iOS 시뮬레이터 명령, Electron과 Tauri 앱 | 점검하지 않음: 테스트는 가짜 adb와 xcrun으로 실행함(2026-11-30). 에뮬레이터, 휴대폰, 시뮬레이터는 부팅하지 않았고 Electron, Tauri, Rust는 설치되어 있지 않음 | | | |
+| 12 | 실제 Blender, 실제 USDZ, 외부 GLB로 3D 명령 점검 | 점검하지 않음: 테스트는 `mis 3d blender`를 가짜 blender로, `mis 3d inspect`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행하며, USDZ는 `/usr/bin`에 있으면 실제 `usdchecker`로 검사함(2026-12-01). Blender는 설치되어 있지 않고, 다른 곳에서 만든 USDZ나 GLB는 점검하지 않음 | | | |
 
 ## 준비
 
@@ -170,3 +171,27 @@ USB로 연결한 개발자 모드 iPhone, Xcode, 서명할 수 있는 팀이 필
 5. Electron과 Tauri: 설치가 필요하므로(Electron, Rust와 Tauri CLI) 사용자가 승인한 경우에만 설치하고, 회사 코드가 아닌 새 예제 앱에서 점검합니다. 각 앱에서 `mis qa detect`는 화면(surface) 이름이 `Electron app UI (renderer in Chrome)`이나 `Tauri app UI (web content in Chrome)`인 `web` 프로필 하나를 내고, 그 `how`는 앱 셸을 검사하지 않는다고 적으며, `mis init`은 `projectType` `web`을 냅니다. 그다음 `/make-it-ship:qa Check the main window`가 제안대로 `qa-web`, `qa-a11y`, `qa-layout`을 정의하고 실행합니다: 이 check들은 renderer의 dev server URL이나 빌드된 `index.html`을 Chrome에서 열고, `layout-check --widths`는 창의 너비를 받으며, 동작하는 앱에서 각 check가 통과합니다.
 
 통과: 갖춘 도구로 1부터 5까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.
+
+## 12. 실제 Blender, 실제 USDZ, 외부 GLB로 3D 명령 점검
+
+테스트는 `mis 3d blender`를 가짜 blender로, `mis 3d inspect`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행합니다. 이 점검은 작은 내보내기 스크립트를 실제 Blender로 실행하고, 다른 곳에서 만든 USDZ와 GLB에 `mis 3d inspect`를 실행합니다. Blender는 설치가 필요하므로(`brew install --cask blender`, 또는 blender.org에서 내려받기) 사용자가 승인한 경우에만 설치합니다. 내려받은 파일은 읽기만 하므로 임시 디렉터리에 두고, 어느 저장소에도 넣지 않습니다.
+
+`demo a /tmp/mc12 && cd /tmp/mc12`를 실행하고 그곳에 이 스크립트를 `tools/export_cube.py`로 저장합니다. `--factory-startup`을 주면 Blender가 기본 정육면체가 있는 장면으로 시작하므로, 스크립트는 `--` 뒤의 `--out`만 읽어 장면을 GLB로 내보내고, `--fail`을 받으면 예외를 냅니다:
+
+```python
+import sys
+import bpy
+
+args = sys.argv[sys.argv.index('--') + 1:]
+if '--fail' in args:
+    raise RuntimeError('export_cube failed on purpose')
+out = args[args.index('--out') + 1]
+bpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')
+```
+
+1. Blender: `mis 3d blender tools/export_cube.py --out out`은 PATH의 `blender`, 없으면 `/Applications/Blender.app/Contents/MacOS/Blender`(아래의 `<blender>`)를 찾아 창 없이 `--background --factory-startup --python-exit-code 1 --python <script> -- --out <dir>`로 실행하고, `"ok": true`와 함께 0으로 끝납니다. `stdout`에는 버전이 찍힌 Blender의 로그가 있고, `outputs`에는 `out/cube.glb`의 절대 경로가 있으며, `inspected`에는 `"ok": true`, `"meshes": 1`, `"triangles": 12`(기본 정육면체)인 결과가 하나 있습니다.
+2. 다시 실행과 Python 오류: 같은 명령을 한 번 더 실행하면 Blender가 `out/cube.glb`를 다시 썼으므로 `outputs`에 다시 나옵니다. `mis 3d blender tools/export_cube.py --out out -- --fail`은 스크립트가 예외를 내게 합니다: Blender는 1로 끝나고, `mis`는 `"ok": false`, `"exitCode": 1`, `"reason": "Blender exited with 1"`과 함께 1로 끝나며, `stderr`에는 traceback(`RuntimeError: export_cube failed on purpose`)이 그대로 있습니다. `--python-exit-code 1` 없이 직접 실행한 `<blender> --background --factory-startup --python tools/export_cube.py -- --fail`은 같은 traceback을 낸 뒤 0으로 끝납니다. 그래서 `mis`가 이 플래그를 넘깁니다.
+3. USDZ: Apple의 AR Quick Look 갤러리에서 USDZ 하나를 내려받습니다. `mis 3d inspect <file>.usdz`는 `"tool": "usdchecker"`를 출력하고, 그 `ok`, `exitCode`, `output`은 `usdchecker <file>.usdz`를 직접 실행한 결과와 같습니다(정상 파일이면 `Success!`와 exit 0). 잘라 낸 사본(`head -c 4096 <file>.usdz > cut.usdz`)은 `"ok": false`, `"exitCode": 1`을 내고, `mis`는 1로 끝납니다.
+4. GLB: 다른 도구로 만든 GLB 중 메시마다 그 메시를 쓰는 노드가 하나뿐이고 primitive가 모두 삼각형인 모델(예: Khronos glTF-Sample-Assets 저장소의 모델)을 내려받습니다. `mis 3d inspect <file>.glb`는 `"ok": true`, `"errors": []`, `"otherModes": []`와 함께 0으로 끝나고, 그 `meshes`, `triangles`, `materials`, `images`(각각 `mimeType`, `width`, `height`), `animations`는 빈 장면에 Blender로 가져온 모델과 맞습니다(File > Import > glTF 2.0, 통계 오버레이를 켠 상태). 오버레이는 메시의 삼각형을 그 메시를 쓰는 객체마다 세고 strip과 fan도 삼각형으로 세지만, `triangles`는 메시마다 한 번, mode 4 primitive만 세므로 `triangles`는 이런 모델에서만 비교합니다. Draco나 meshopt로 압축한 모델(`extensionsRequired`에 `KHR_draco_mesh_compression`이나 `EXT_meshopt_compression`)이 있으면 그것도 통과합니다.
+
+통과: 갖춘 도구로 1부터 4까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.

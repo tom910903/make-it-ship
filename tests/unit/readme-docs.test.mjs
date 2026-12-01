@@ -272,3 +272,76 @@ test('docs/reference (en, ko): mis android a11y, mis ios shot and reduced-motion
   assert.match(ref, /On Android, `mis qa detect` proposes `qa-a11y` as the android profile's `uiChecks` too \(`qa\/android-a11y\.mjs` runs `mis android a11y` on each changed screen; [^)\n]*\); a ui run requires it only once it is defined/);
   assert.match(refKo, /Android에서는 `mis qa detect`가 android 프로필의 `uiChecks`로 `qa-a11y`도 제안합니다\(`qa\/android-a11y\.mjs`가 바뀐 화면마다 `mis android a11y`를 실행\. [^)\n]*\)\. ui run은 이를 정의한 뒤에만 필수로 하고/);
 });
+
+// G3 (run 20261130-1619-aa53): the reference names mis 3d inspect, assets and blender: what each checks, its JSON and when it exits 1,
+// when it is BLOCKED (inspect without usdchecker, blender without Blender, assets never), the 600 s default and the new-or-changed
+// outputs, and the design/assets.md row with a bare path (critic round 2 N2). Both languages hold the same code spans.
+test('docs/reference (en, ko): mis 3d inspect, assets and blender with what each checks and prints, when it exits 1 or is BLOCKED, and the design/assets.md row with a bare path', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const block = (t, start) => { const i = t.indexOf(`\n${start}`); return i < 0 ? '' : t.slice(i + 1, t.indexOf('\n- ', i + 1)); }; // the bullet and its sub-bullets
+  const [en, ko] = [block(ref, '- **3D models and assets:** '), block(refKo, '- **3D 모델과 에셋:** ')];
+  const sub = (b, cmd) => b.split('\n').find((l) => l.startsWith(`  - \`${cmd}`)) ?? '', spans = (t) => [...t.matchAll(/`[^`\n]+`/g)].map((m) => m[0]).sort();
+  assert.ok(spans(en).length, 'en: the 3D bullet'); assert.deepEqual(spans(ko), spans(en), 'the same code spans in both languages');
+  const keys = (ks) => ks.split(' ').map((k) => `\`${k}\``);
+  const lists = {
+    'mis 3d inspect <file>': keys('.glb .gltf file ok errors bytes meshes primitives triangles otherModes materials images mimeType width height animations extensionsUsed extensionsRequired notRead note data: .usdz .usd .usda .usdc usdchecker /usr/bin exitCode output fbx obj blend'),
+    'mis 3d assets': [...keys('glb gltf usdz usd usda usdc fbx obj hdr exr ktx2 wav mp3 ogg oga flac m4a aac opus weba design/assets.md CC0 CC0-1.0 user-provided generated 생성 |---|'), '`CC0 1.0`', '`사용자 제공`',
+      '`| path | source | license | author | date |`', '`| assets/lamp.glb | tools/lamp.py | generated | Kim | 2026-12-01 |`', '`{ ok, unrecorded, badLicense, badRows }`'],
+    'mis 3d blender <script.py> --out <dir> [--timeout <s>] [-- <args>]': ['`/Applications/Blender.app/Contents/MacOS/Blender`', '`--background --factory-startup --python-exit-code 1 --python <script> -- --out <dir> <args>`', '`--timeout`', '`--out`',
+      '`usdchecker`', '`mis 3d inspect`', '`{ ok, reason, exitCode, outputs, inspected, stdout, stderr }`', '`reason`', '`--python-exit-code 1`', '`brew install --cask blender`'],
+  };
+  for (const [b, f] of [[en, 'en'], [ko, 'ko']]) for (const [cmd, ss] of Object.entries(lists)) for (const s of ss) assert.ok(sub(b, cmd).includes(s), `${f} ${cmd}: ${s}`);
+  const [enI, koI, enA, koA, enB, koB] = [[en, 'mis 3d inspect'], [ko, 'mis 3d inspect'], [en, 'mis 3d assets'], [ko, 'mis 3d assets'], [en, 'mis 3d blender'], [ko, 'mis 3d blender']].map(([b, c]) => sub(b, c));
+  assert.match(en.split('\n')[0], /Each prints JSON and exits 1 when its `ok` is false; a usage error, a file or script it refuses, and BLOCKED print a `mis 3d:` message instead, also with exit 1\.$/);
+  assert.match(ko.split('\n')[0], /결과는 JSON으로 출력하고 `ok`가 false이면 1로 종료합니다\. 사용법 오류, 거부한 파일이나 스크립트, BLOCKED는 JSON 대신 `mis 3d:` 메시지를 내며 이때도 1로 종료합니다\.$/);
+  assert.match(enI, /and a `note` that this is a structural check written in Make It Ship, not the Khronos glTF-Validator, so a file that passes can still be invalid; `ok` is false when the check finds an error\./);
+  assert.match(koI, /`note`에는 이것이 Make It Ship이 직접 구현한 구조 검사이며 Khronos glTF-Validator가 아니므로 통과한 파일도 잘못되었을 수 있다고 적습니다\. 검사에서 오류가 나오면 `ok`는 false입니다\./);
+  assert.match(enI, /any other uri \(another scheme, an absolute path\) is listed in `notRead` and never fetched\./); assert.match(koI, /그 밖의 uri\(다른 스킴, 절대 경로\)는 `notRead`에 적을 뿐 가져오지 않습니다\./);
+  assert.match(enI, /the JSON gives its `exitCode` and `output`, and `ok` is false when it fails; without `usdchecker` it is BLOCKED\./);
+  assert.match(koI, /JSON에는 그 `exitCode`와 `output`이 담기고, 도구가 실패하면 `ok`는 false이며, `usdchecker`가 없으면 BLOCKED입니다\./);
+  assert.match(enA, /The path cell is the repository-relative path, written bare and compared exactly \(one pair of backticks around it is unwrapped first\), with both sides in Unicode NFC, so a file name stored decomposed \(NFD\) still matches its row;/);
+  assert.match(koA, /경로 칸에는 저장소 기준 경로를 백틱 없이 그대로 쓰며 정확히 비교합니다\(백틱 한 쌍으로 감쌌으면 벗긴 뒤 비교\)\. 이때 양쪽을 유니코드 NFC로 맞추므로, 분해형\(NFD\)으로 저장된 파일 이름도 자기 행과 맞습니다\./);
+  assert.match(enA, /the license is `CC0` \(or `CC0-1\.0`, `CC0 1\.0`\), `user-provided` \(`사용자 제공`\) or `generated` \(`생성`\), in any case; and all five cells must be filled\./);
+  assert.match(koA, /라이선스는 `CC0`\(또는 `CC0-1\.0`, `CC0 1\.0`\), `user-provided`\(`사용자 제공`\), `generated`\(`생성`\) 중 하나여야 하고\(대소문자 무관\), 다섯 칸이 모두 채워져 있어야 합니다\./);
+  assert.match(enA, /`ok` is false when a list is not empty, also when such files exist and `design\/assets\.md` does not\. It uses only git and is never BLOCKED\.$/);
+  assert.match(koA, /목록 중 하나라도 비어 있지 않으면 `ok`는 false입니다\. 그런 파일이 있는데 `design\/assets\.md`가 없을 때도 마찬가지입니다\. git만 쓰므로 BLOCKED가 되지 않습니다\.$/);
+  assert.match(enB, /stopped after `--timeout` seconds \(a number above 0; default 600\)\./); assert.match(koB, /`--timeout`초\(0보다 큰 수, 기본값 600\)가 지나면 멈춥니다\./);
+  assert.match(enB, /The outputs are the files under `--out` that are new or whose mtime or size changed during the run, so a corrected script re-run into the same `--out` is checked again;/);
+  assert.match(koB, /출력은 `--out` 아래에서 실행 중에 새로 생겼거나 수정 시각이나 크기가 바뀐 파일이므로, 고친 스크립트를 같은 `--out`으로 다시 실행해도 다시 검사됩니다\./);
+  assert.match(enB, /`ok` is false, with the `reason`, on a non-zero exit \(`--python-exit-code 1` makes a Python error exit 1\), a timeout, no output or a failed inspect\./);
+  assert.match(koB, /0이 아닌 종료\(`--python-exit-code 1` 덕분에 Python 오류도 1로 끝남\), 시간 초과, 출력 없음, inspect 실패이면 `ok`가 false이고 `reason`에 그 이유가 들어갑니다\./);
+  assert.match(enB, /Without Blender it is BLOCKED with an install suggestion \(`brew install --cask blender`, or the download from blender\.org\): the user decides through Claude Code's permissions, and if they decline the agent builds with code and CC0 assets and says so in the report\. Check 12 of the \[manual checks\]\(manual-checks\.md\) runs a real Blender\.$/);
+  assert.match(koB, /Blender가 없으면 설치 제안\(`brew install --cask blender`, 또는 blender\.org에서 내려받기\)과 함께 BLOCKED입니다\. 설치할지는 사용자가 Claude Code의 권한 확인에서 정하고, 거절하면 에이전트가 코드와 CC0 에셋으로 만들고 보고서에 그 사실을 적습니다\. 실제 Blender 실행은 \[수동 확인\]\(manual-checks\.ko\.md\)의 점검 12입니다\.$/);
+});
+
+// G3 (run 20261130-1619-aa53): the tests run mis 3d blender with a fake blender and mis 3d inspect on files they build; check 12 runs a real
+// Blender on a small export script (the flags, exit 1 on a Python error, the outputs it collects) and mis 3d inspect on a USDZ through
+// usdchecker and on a GLB made elsewhere. The script and every command are the same in both languages (the shape check above).
+test('docs/manual-checks (en, ko): check 12 runs mis 3d blender with a real Blender on a small export script, and mis 3d inspect on a real USDZ through usdchecker and on a third-party GLB', () => {
+  const [en, ko] = ['docs/manual-checks.md', 'docs/manual-checks.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const TITLE = '3D commands with a real Blender, a real USDZ and a third-party GLB', KO = '실제 Blender, 실제 USDZ, 외부 GLB로 3D 명령 점검';
+  assert.ok(en.includes(`\n| 12 | ${TITLE} | Not checked: the tests run \`mis 3d blender\` with a fake blender and \`mis 3d inspect\` on GLB, glTF and USDZ files they build, `), 'en row 12');
+  assert.ok(ko.includes(`\n| 12 | ${KO} | 점검하지 않음: 테스트는 \`mis 3d blender\`를 가짜 blender로, \`mis 3d inspect\`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행하며, `), 'ko row 12');
+  assert.ok(en.includes(`\n## 12. ${TITLE}\n`), 'en section 12'); assert.ok(ko.includes(`\n## 12. ${KO}\n`), 'ko section 12');
+  const sec = (t) => t.slice(t.indexOf('\n## 12. ')), step = (t, n) => sec(t).split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
+  // --factory-startup gives the default cube, so the script reads --out after -- and exports it; --fail makes it raise
+  const SCRIPT = "\n```python\nimport sys\nimport bpy\n\nargs = sys.argv[sys.argv.index('--') + 1:]\nif '--fail' in args:\n    raise RuntimeError('export_cube failed on purpose')\nout = args[args.index('--out') + 1]\nbpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')\n```\n";
+  for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const s of [SCRIPT, '`demo a /tmp/mc12 && cd /tmp/mc12`', '`tools/export_cube.py`', '`--factory-startup`']) assert.ok(sec(t).includes(s), `${f} 12: ${s}`);
+  const spans = {
+    1: ['`mis 3d blender tools/export_cube.py --out out`', '`/Applications/Blender.app/Contents/MacOS/Blender`', '`<blender>`', '`--background --factory-startup --python-exit-code 1 --python <script> -- --out <dir>`', '`"ok": true`', '`out/cube.glb`', '`"meshes": 1`', '`"triangles": 12`'],
+    2: ['`out/cube.glb`', '`mis 3d blender tools/export_cube.py --out out -- --fail`', '`"ok": false`', '`"exitCode": 1`', '`"reason": "Blender exited with 1"`', '`RuntimeError: export_cube failed on purpose`', '`stderr`',
+      '`<blender> --background --factory-startup --python tools/export_cube.py -- --fail`', '`--python-exit-code 1`'],
+    3: ['`mis 3d inspect <file>.usdz`', '`"tool": "usdchecker"`', '`usdchecker <file>.usdz`', '`Success!`', '`head -c 4096 <file>.usdz > cut.usdz`', '`"ok": false`', '`"exitCode": 1`'],
+    4: ['`mis 3d inspect <file>.glb`', '`"ok": true`', '`"errors": []`', '`triangles`', '`images`', '`extensionsRequired`', '`KHR_draco_mesh_compression`', '`EXT_meshopt_compression`'],
+  };
+  for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const [n, ss] of Object.entries(spans)) for (const s of ss) assert.ok(step(t, n).includes(s), `${f} 12.${n}: ${s}`);
+  for (const [n, e, k] of [[1, 'Blender: ', 'Blender: '], [2, 'Again, and a Python error: ', '다시 실행과 Python 오류: '], [3, 'USDZ: ', 'USDZ: '], [4, 'GLB: ', 'GLB: ']]) {
+    assert.ok(step(en, n).startsWith(`${n}. ${e}`), `en 12.${n}`); assert.ok(step(ko, n).startsWith(`${n}. ${k}`), `ko 12.${n}`);
+  }
+  assert.match(sec(en), /Blender is an install \(`brew install --cask blender`, or the download from blender\.org\), so install it only with the user's approval\. The downloaded files are only read: keep them in a temporary directory, out of every repository\./);
+  assert.match(sec(ko), /Blender는 설치가 필요하므로\(`brew install --cask blender`, 또는 blender\.org에서 내려받기\) 사용자가 승인한 경우에만 설치합니다\. 내려받은 파일은 읽기만 하므로 임시 디렉터리에 두고, 어느 저장소에도 넣지 않습니다\./);
+  assert.match(step(en, 2), /Started directly without `--python-exit-code 1`, `<blender> --background --factory-startup --python tools\/export_cube\.py -- --fail` exits 0 after the same traceback; that is why `mis` passes the flag\.$/);
+  assert.match(step(ko, 2), /`--python-exit-code 1` 없이 직접 실행한 `<blender> --background --factory-startup --python tools\/export_cube\.py -- --fail`은 같은 traceback을 낸 뒤 0으로 끝납니다\. 그래서 `mis`가 이 플래그를 넘깁니다\.$/);
+  assert.match(sec(en), /^Pass: 1 to 4 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
+  assert.match(sec(ko), /^통과: 갖춘 도구로 1부터 4까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
+});

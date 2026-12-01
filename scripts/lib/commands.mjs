@@ -55,6 +55,7 @@ import { gbrainCommands } from './commands-gbrain.mjs';
 import { designCommands } from './commands-design.mjs';
 import { pairCommands } from './commands-pair.mjs';
 import { helpCommands } from './commands-help.mjs';
+import { threeDCommands } from './commands-3d.mjs';
 
 const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
 
@@ -958,6 +959,7 @@ function init(args, cwd) {
 /** Commands by the module that defines them (`mis help` groups by this); later groups override earlier ones. */
 export const commandGroups = { core: { init, start, plan, mode, interview, approve, review, task, check, verdict: verdictCmd, status, report, note, resume, parallel, worktree, qa, ship, retro, learn, 'second-opinion': secondOpinion, bench, ios, android, block, cancel, layout: layoutCommand },
   always: alwaysCommands, browse: browseCommands, team: teamCommands, setup: setupCommands, skill: skillCommands, tty: ttyCommands, flow: flowCommands, models: modelCommands,
-  research: researchCommands, ops: opsCommands, telemetry: telemetryCommands, gbrain: gbrainCommands, design: designCommands, pair: pairCommands, help: helpCommands };
+  research: researchCommands, ops: opsCommands, telemetry: telemetryCommands, gbrain: gbrainCommands, design: designCommands, pair: pairCommands, help: helpCommands,
+  '3d': threeDCommands };
 export const commands = Object.assign({}, ...Object.values(commandGroups));
 export { requiredChecks };

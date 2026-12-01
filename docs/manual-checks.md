@@ -17,6 +17,7 @@ English | [한국어](manual-checks.ko.md)
 | 9 | Codex adapter (`adapters/codex/AGENTS.md`) | Passed in tmux (2026-10-22); not checked by a person | | | |
 | 10 | 3D and motion on real devices and desktops | Checked by Claude on 2026-11-16 with a WebGL scene: Chrome on macOS with the GPU on and off (reduced motion through the browser's emulation, `--reduced-motion`), and the Android emulator (Chrome) and the iOS simulator (Safari) with the system's reduced motion off, on and off again. No real phone, no desktop app, no Windows or Linux, no frame rate on iOS | | | |
 | 11 | Android accessibility lint, iOS simulator commands, and Electron and Tauri apps with the real tools | Not checked: the tests run these against stubs of adb and xcrun (2026-11-30); no emulator, phone or simulator was booted, and Electron, Tauri and Rust are not installed | | | |
+| 12 | 3D commands with a real Blender, a real USDZ and a third-party GLB | Not checked: the tests run `mis 3d blender` with a fake blender and `mis 3d inspect` on GLB, glTF and USDZ files they build, the USDZ through the real `usdchecker` where `/usr/bin` has it (2026-12-01); Blender is not installed, and no USDZ or GLB made elsewhere was checked | | | |
 
 ## Setup
 
@@ -170,3 +171,27 @@ The tests run `mis android a11y`, `mis ios shot`, `mis ios reduced-motion` and `
 5. Electron and Tauri: they need installs (Electron; Rust and the Tauri CLI), so install them only with the user's approval, in new sample apps, never company code. In each app, `mis qa detect` gives one `web` profile with the surface `Electron app UI (renderer in Chrome)` or `Tauri app UI (web content in Chrome)` and a `how` that says the app shell is not checked, and `mis init` gives `projectType` `web`. Then `/make-it-ship:qa Check the main window` defines and runs `qa-web`, `qa-a11y` and `qa-layout` from the proposals: they open the renderer's dev server URL or the built `index.html` in Chrome, `layout-check --widths` takes the window's widths, and each check passes on the working app.
 
 Pass: 1 to 5 behave as described with the tools at hand; the row names each step that could not be checked.
+
+## 12. 3D commands with a real Blender, a real USDZ and a third-party GLB
+
+The tests run `mis 3d blender` with a fake blender and `mis 3d inspect` on GLB, glTF and USDZ files they build. This check runs a real Blender on a small export script, and `mis 3d inspect` on a USDZ and a GLB made elsewhere. Blender is an install (`brew install --cask blender`, or the download from blender.org), so install it only with the user's approval. The downloaded files are only read: keep them in a temporary directory, out of every repository.
+
+Run `demo a /tmp/mc12 && cd /tmp/mc12` and save this script there as `tools/export_cube.py`. With `--factory-startup` Blender starts with its default cube, so the script only reads `--out` after `--` and exports the scene as a GLB, and it raises on `--fail`:
+
+```python
+import sys
+import bpy
+
+args = sys.argv[sys.argv.index('--') + 1:]
+if '--fail' in args:
+    raise RuntimeError('export_cube failed on purpose')
+out = args[args.index('--out') + 1]
+bpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')
+```
+
+1. Blender: `mis 3d blender tools/export_cube.py --out out` finds `blender` on PATH, else `/Applications/Blender.app/Contents/MacOS/Blender` (`<blender>` below), runs it with no window as `--background --factory-startup --python-exit-code 1 --python <script> -- --out <dir>`, and exits 0 with `"ok": true`: `stdout` holds Blender's log with its version, `outputs` lists the absolute path of `out/cube.glb`, and `inspected` holds one result with `"ok": true`, `"meshes": 1` and `"triangles": 12` (the default cube).
+2. Again, and a Python error: the same command a second time lists `out/cube.glb` in `outputs` again, since Blender rewrote it. `mis 3d blender tools/export_cube.py --out out -- --fail` makes the script raise: Blender exits 1, and `mis` exits 1 with `"ok": false`, `"exitCode": 1`, `"reason": "Blender exited with 1"` and the traceback (`RuntimeError: export_cube failed on purpose`) unchanged in `stderr`. Started directly without `--python-exit-code 1`, `<blender> --background --factory-startup --python tools/export_cube.py -- --fail` exits 0 after the same traceback; that is why `mis` passes the flag.
+3. USDZ: download a USDZ from Apple's AR Quick Look gallery. `mis 3d inspect <file>.usdz` prints `"tool": "usdchecker"`, and its `ok`, `exitCode` and `output` agree with `usdchecker <file>.usdz` run directly (`Success!` and exit 0 for a valid file). A cut copy (`head -c 4096 <file>.usdz > cut.usdz`) gives `"ok": false` and `"exitCode": 1`, and `mis` exits 1.
+4. GLB: download a GLB made with another tool whose meshes are each used by one node and whose primitives are all triangles, such as a model from the Khronos glTF-Sample-Assets repository. `mis 3d inspect <file>.glb` exits 0 with `"ok": true`, `"errors": []` and `"otherModes": []`, and its `meshes`, `triangles`, `materials`, `images` (each `mimeType`, `width` and `height`) and `animations` agree with the model as Blender imports it into an empty scene (File > Import > glTF 2.0, with the statistics overlay on). The overlay counts a mesh's triangles once for each object that uses it and counts strips and fans as triangles, while `triangles` counts each mesh once and only mode 4 primitives, so compare `triangles` only for such a model. A model compressed with Draco or meshopt (`KHR_draco_mesh_compression` or `EXT_meshopt_compression` in `extensionsRequired`), if one is at hand, passes too.
+
+Pass: 1 to 4 behave as described with the tools at hand; the row names each step that could not be checked.
