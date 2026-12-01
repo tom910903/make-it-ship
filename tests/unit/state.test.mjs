@@ -67,6 +67,17 @@ test('transition table: allowed and refused', () => {
   assert.equal(s.state, 'EXECUTING');
 });
 
+// G3 (run 20261201-1556-f925): Before, a running plan could not go back to approval; now an amend (mis plan set in EXECUTING or
+// VERIFYING) can. Nothing else changes: a running plan never goes back to PLANNING, and REPORTED still reopens only to VERIFYING.
+test('G3: EXECUTING and VERIFYING may also move to AWAITING_APPROVAL (an amended plan); nothing else changes', () => {
+  for (const from of ['EXECUTING', 'VERIFYING']) assert.ok(canTransition(from, 'AWAITING_APPROVAL'), `${from}->AWAITING_APPROVAL`);
+  for (const [a, b] of [['EXECUTING', 'PLANNING'], ['VERIFYING', 'PLANNING'], ['REPORTED', 'AWAITING_APPROVAL'], ['REPORTED', 'PLANNING'],
+    ['BLOCKED', 'AWAITING_APPROVAL'], ['CANCELLED', 'AWAITING_APPROVAL']]) assert.ok(!canTransition(a, b), `${a}-/->${b}`);
+  const s = { state: 'VERIFYING' };
+  transition(s, 'AWAITING_APPROVAL');
+  assert.equal(s.state, 'AWAITING_APPROVAL');
+});
+
 test('lock: exclusive while holder alive, stale lock reclaimed', () => {
   const dir = makeRepo();
   const run = createRun(dir, { input: { kind: 'text', text: 'x' } });

@@ -12,7 +12,7 @@ import { planLayoutErrors, LAYOUT_FIX, proposeLayout, layoutCommand, layoutViola
 import { maskSecrets } from './mask.mjs';
 import { failingTests } from './test-names.mjs';
 import { verdict as judge } from './verdict.mjs';
-import { changedManifests } from './deps.mjs';
+import { changedManifests, changed3d } from './deps.mjs';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync, rmSync, readdirSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +78,7 @@ function mutate(cwd, fn) {
     const fresh = loadRun(cwd, run.state.runId); // re-read under lock
     Object.assign(run, fresh, { reclaimedLock: run.reclaimedLock });
     const { event, result } = fn(run);
+    if (!event) return result; // G3 (run 20261201-1556-f925): nothing changed (the current plan set again during execution), nothing saved
     run.state.lastTree = treeHash(cwd); // for `mis resume`: what changed since the last recorded event
     saveState(run, { ...event, ...run.auto }); // what a run recorded by itself: an unattended run's autoApproval (G10), any run's extendedTo (G27)
     return result;
@@ -110,12 +111,20 @@ const guardMark = () => (guardOn() ? {} : { guardOff: true });
 
 function needsApproval(s) { return s.mode !== 'quick' || s.riskFlags.length > 0; }
 
-/** After plan/mode change: raise mode for risk, and settle PLANNING ⇄ AWAITING_APPROVAL. */
-function settle(s) {
-  if (s.riskFlags.length && s.mode === 'quick') {
+/** After plan/mode change: raise mode for risk or a 3D plan, and settle PLANNING ⇄ AWAITING_APPROVAL. An amend (G3, run
+ *  20261201-1556-f925) goes back to AWAITING_APPROVAL when the plan needs approval and otherwise keeps its state (never PLANNING). */
+function settle(s, amend = false) {
+  const quick = s.mode === 'quick';
+  if (s.riskFlags.length && quick) {
     s.mode = 'standard';
     s.modeReasons.push(`raised to standard: risk flags ${s.riskFlags.join(', ')}`);
   }
+  // G3 (run 20261201-1556-f925): a 3D plan is raised like a risk flag (3d.md 3.2), so it needs plan approval; with both, both reasons
+  if (s.plan?.['3d'] === true && quick) {
+    s.mode = 'standard';
+    s.modeReasons.push('raised to standard: a 3D plan ("3d": true)');
+  }
+  if (amend) { if (needsApproval(s)) transition(s, 'AWAITING_APPROVAL'); return; }
   const want = s.plan && s.mode && needsApproval(s) ? 'AWAITING_APPROVAL' : 'PLANNING';
   if (s.state !== want) transition(s, want);
 }
@@ -162,7 +171,8 @@ export function gateRefusal(s, cwd) {
 function beginExecution(run, cwd) {
   const s = run.state;
   if (s.state === 'PLANNING' || s.state === 'AWAITING_APPROVAL') {
-    if (needsApproval(s) && !s.unattended) fail(`plan approval required before execution (mode ${s.mode ?? 'unset'}${s.riskFlags.length ? ', risk flags' : ''}): mis approve plan`);
+    // G3 (run 20261201-1556-f925): an amended plan is never approved by the run itself, so after an amend an unattended run asks too
+    if (needsApproval(s) && (!s.unattended || s.planAmended)) fail(`plan approval required before execution (mode ${s.mode ?? 'unset'}${s.riskFlags.length ? ', risk flags' : ''}): mis approve plan`);
     executionGates(s, cwd);
     if (needsApproval(s)) {
       s.approvals.push({ action: 'plan', auto: true, ...hashes(cwd), planHash: s.planHash, at: new Date().toISOString() });
@@ -228,15 +238,39 @@ function checkLayout(cwd, p) {
   if (errs.length) fail(`plan does not follow the project layout (.make-it-ship.json "layout"):\n${errs.map((e) => `- ${e}`).join('\n')}\n${LAYOUT_FIX}`);
 }
 
+// G3 (run 20261201-1556-f925): a task the new plan keeps as it was (id, title, acceptance, files, dependsOn; missing reads as []) keeps
+// its status and counters; a new or changed one starts over. A task with an unmerged worktree may not be dropped or changed on any set:
+// mis worktree merge needs its task, and the verdict waits for the merge.
+const taskKey = (t) => JSON.stringify([t.title, t.acceptance, t.files ?? [], t.dependsOn ?? []]);
+function carryTasks(s, tasks) {
+  const old = new Map((s.plan?.tasks ?? []).map((t) => [t.id, t]));
+  const kept = (t) => old.has(t.id) && taskKey(old.get(t.id)) === taskKey(t);
+  for (const [id, w] of Object.entries(s.worktrees ?? {})) {
+    if (!w.merged && !tasks.some((t) => t.id === id && kept(t))) fail(`task ${id} has an unmerged worktree (${w.branch}): a plan that drops or changes it is refused; keep the task as it is, or finish and merge it first (mis worktree merge ${id})`);
+  }
+  return tasks.map((t) => {
+    if (!kept(t)) return { ...t, status: 'TODO', attempts: 0 };
+    const { status, attempts, extraAttempts, failedSeq } = old.get(t.id);
+    return { ...t, status, attempts, extraAttempts, failedSeq }; // an unset counter stays unset (JSON drops undefined)
+  });
+}
+
 function setPlan(cwd, p) {
+  const planHash = hashPlan(p);
   return mutate(cwd, (run) => {
     const s = run.state;
-    needState(run, ['PLANNING', 'AWAITING_APPROVAL'], 'plan set');
-    s.plan = { ...p, tasks: p.tasks.map((t) => ({ ...t, status: 'TODO', attempts: 0 })) };
-    s.planHash = hashPlan(p);
+    // G3 (run 20261201-1556-f925): Before, a running plan could not change; now a set in EXECUTING or VERIFYING amends it
+    needState(run, ['PLANNING', 'AWAITING_APPROVAL', 'EXECUTING', 'VERIFYING'], 'plan set');
+    const amend = s.state === 'EXECUTING' || s.state === 'VERIFYING';
+    if (amend && planHash === s.planHash) return { result: { state: s.state, planHash, mode: s.mode, unchanged: 'this is the current plan (same planHash): nothing changed' } };
+    s.plan = { ...p, tasks: carryTasks(s, p.tasks) };
+    s.planHash = planHash;
     s.riskFlags = p.riskFlags ?? [];
-    settle(s);
-    return { event: { type: 'plan', planHash: s.planHash, tasks: p.tasks.length }, result: { state: s.state, planHash: s.planHash, mode: s.mode } };
+    if (amend) s.planAmended = true; // for the rest of the run: the verdict, beginExecution, mode set, the loop, resume and status read it
+    settle(s, amend);
+    // review F8: the verdict reads this mark in any state (mis cancel leaves AWAITING_APPROVAL too); only mis approve plan clears it
+    if (amend && s.state === 'AWAITING_APPROVAL') s.approvalPending = true;
+    return { event: { type: 'plan', planHash, tasks: p.tasks.length, ...(amend ? { amended: true } : {}) }, result: { state: s.state, planHash, mode: s.mode } };
   });
 }
 
@@ -267,6 +301,9 @@ function mode([sub, m, ...rest], cwd) {
     const s = run.state;
     needState(run, ['PLANNING', 'AWAITING_APPROVAL'], 'mode set');
     if (m === 'quick' && s.riskFlags.length) fail(`risk flags (${s.riskFlags.join(', ')}) require standard or full`);
+    if (m === 'quick' && s.plan?.['3d'] === true) fail('a 3D plan ("3d": true) requires standard or full'); // G3 (run 20261201-1556-f925)
+    // G3: an approved run is back here only by an amend; quick would drop the spec review and the qa-* checks it was approved with
+    if (m === 'quick' && s.mode !== 'quick' && (s.planAmended || s.approvals.some((a) => a.action === 'plan'))) fail('an approved run cannot be lowered to quick');
     s.mode = m;
     s.modeReasons = [reason];
     settle(s);
@@ -328,6 +365,7 @@ function approve([what, id, ...rest], cwd) {
     // G21: with plan approval on the guard shows this question even when it is off, so guardOff only when both are off
     const h = hashes(cwd), g = planApprovalOn() ? {} : guardMark();
     s.approvals.push({ action: 'plan', ...h, planHash: s.planHash, at: new Date().toISOString(), ...g });
+    delete s.approvalPending; // review F8: the amend's mark (setPlan)
     transition(s, 'EXECUTING');
     return { event: { type: 'approve', action: 'plan', ...h, ...g }, result: { state: s.state } };
   });
@@ -545,8 +583,16 @@ export function verdictContext(run, cwd) {
   const tree = treeHash(root);
   const manifests = cfg.config?.dependencyManifests ?? [];
   const changed = manifests.length ? changedManifests(root, run.state.baseCommit, tree, manifests) : [];
+  // G3 (run 20261201-1556-f925): Before, 3D in the change went unseen; now a plan without "3d": true gets its 3D files and dependencies
+  // (the verdict refuses them). A failed diff is its own reason, never a finding and never an exception: the status line and hooks call this.
+  let undeclared3d = [], undeclared3dError = null;
+  if (run.state.plan && run.state.plan['3d'] !== true) {
+    try { undeclared3d = changed3d(root, run.state.baseCommit, tree); } catch (e) { undeclared3dError = `${e.stderr ?? ''}`.trim().split('\n').pop() || e.message; }
+  }
   const ui = run.state.plan?.ui === true;
-  const required = cfg.config ? requiredChecks(cfg.config, run.state.mode, ui) : [];
+  // G3 (run 20261201-1556-f925): Before, a 3D plan's checks map was not read; now the 3D checks it marks run are required (requiredChecks)
+  const checks3d = run.state.plan?.['3d'] === true ? run.state.plan['3dProposal']?.checks : null;
+  const required = cfg.config ? requiredChecks(cfg.config, run.state.mode, ui, checks3d) : [];
   const surfaces = detectQa(root, { surfacesOnly: true }).profiles.map(({ profile, surface }) => ({ profile, surface }));
   if (cfg.config && run.state.mode && run.state.mode !== 'quick') {
     for (const p of surfaces) if (!required.includes(`qa-${p.profile}`)) required.push(`qa-${p.profile}`);
@@ -556,7 +602,7 @@ export function verdictContext(run, cwd) {
   const s = run.state;
   const configChangedUnapproved = s.configHash !== cfg.configHash && !(s.approvals ?? []).some((a) => a.action === 'config' && a.configHash === cfg.configHash);
   return { treeHash: tree, configHash: cfg.configHash, required, surfaces, configChangedUnapproved,
-    dependencyChanged: changed.length > 0, changedManifests: changed, configErrors: cfg.errors, configExists: cfg.exists };
+    dependencyChanged: changed.length > 0, changedManifests: changed, undeclared3d, undeclared3dError, configErrors: cfg.errors, configExists: cfg.exists };
 }
 
 function verdictCmd(args, cwd) {
@@ -588,7 +634,8 @@ function changedFiles(root, base, tree) {
 const UI_FILE = /\.(html?|css|scss|sass|less|jsx|tsx|vue|svelte|astro|xaml)$/i;
 
 /** P1: UI files the change adds or edits under a plan without ui: true. For mis verdict and mis report only (a warning, never the
- *  verdict): verdictContext serves the status line and hooks, which should not diff the tree for it. `changes` is called only then. */
+ *  verdict): verdictContext serves the status line and hooks, so it runs only pathspec-narrowed diffs (dependency manifests and, G3,
+ *  undeclared 3D), never this full list of changed files. `changes` is called only then. */
 function uiWarnings(s, changes) {
   if (s.plan?.ui) return [];
   let files;
@@ -714,8 +761,10 @@ function resume([runId], cwd) {
     if (r.reclaimedLock) next.push(`a previous mis process (pid ${r.reclaimedLock.pid}) died mid-command; its result was not recorded — re-run it`);
     // G27: mis writes no limit block any more; one written before is lifted by mis approve continue in every guard state
     if (s.state === 'BLOCKED') next.push(`blocked: ${s.blockedReason}${s.blockKind === 'limit' ? ' (a limit block left from before: mis approve continue lifts it)' : ''}`);
-    if (s.state === 'AWAITING_APPROVAL' && !s.unattended) next.push('plan approval: mis approve plan');
-    if (s.state === 'AWAITING_APPROVAL' && s.unattended) { // G10: mis approve plan would ask a user who is away
+    // G3 (run 20261201-1556-f925): an amended plan is never approved by the run itself, so an amended unattended run asks like an attended one
+    const asks = !s.unattended || s.planAmended === true;
+    if (s.state === 'AWAITING_APPROVAL' && asks) next.push('plan approval: mis approve plan');
+    if (s.state === 'AWAITING_APPROVAL' && !asks) { // G10: mis approve plan would ask a user who is away
       const ready = s.plan.tasks.find((t) => t.status === 'TODO' && (t.dependsOn ?? []).every((d) => s.plan.tasks.find((x) => x.id === d)?.status === 'DONE'));
       next.push(`unattended: mis task ${ready?.id ?? '<id>'} start records the plan approval once the gates pass (a refusal names the gate to fix)`);
     }
@@ -907,7 +956,13 @@ function ios([sub, ...rest], cwd) {
 
 function qa([sub], cwd) {
   if (sub !== 'detect') fail('usage: mis qa detect');
-  return detectQa(repoRoot(cwd));
+  // G3 (run 20261201-1556-f925): Before, the run did not matter here; now a run that is not finished and whose plan has "3d": true also
+  // gets threeDChecks, the 3D checks with each detected surface's method. Review F3: the repository first, so outside git the message is
+  // git's as before; a run state that cannot be read gives the output as before (no threeDChecks), never a failure
+  const root = repoRoot(cwd);
+  let threeD = false;
+  try { const run = loadRun(cwd); threeD = !!run && !TERMINAL.includes(run.state.state) && run.state.plan?.['3d'] === true; } catch { /* unreadable: as before */ }
+  return detectQa(root, undefined, threeD);
 }
 
 function cancel(args, cwd) {

@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { makeRepo, mis, ROOT } from '../helpers.mjs';
+import { readFileSync, writeFileSync, existsSync, mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { makeRepo, mis, ROOT, fakeHome, SYS_PATH } from '../helpers.mjs';
 import { detectQa } from '../../scripts/lib/qa.mjs';
+import { loadRun } from '../../scripts/lib/state.mjs';
 import { findChrome } from '../../scripts/lib/browse/chrome.mjs';
 
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json; };
@@ -201,4 +203,132 @@ test('qa detect (G2): the android profile carries uiChecks [qa-a11y] in the web 
   const both = by(detectQa(makeRepo({ ...files, 'package.json': { dependencies: { react: '18' } } }), { android: { online: true } }));
   assert.ok(both.web);
   assert.match(both.android.uiChecks[0].how, /one qa-a11y script runs both/);
+});
+
+// G3 (run 20261201-1556-f925), criterion 7: Before, mis qa detect proposed no 3D checks; now a run that is not finished and whose plan has
+// "3d": true gets threeDChecks: one entry per 3D check (node qa/3d-<x>.mjs) with a how naming each detected surface's method, and
+// qa-3d-fps proposed only with a target (a web surface, or an Android device that is not an emulator), else suggested as blocked: no device.
+const X3D = ['drawn', 'motion', 'fallback', 'budget', 'model', 'input', 'game', 'fps'];
+const PLAN_3D = { goal: 'Show the lamp', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }], '3d': true, '3dProposal': {
+  tier: { level: 4, belowFails: 'a turntable video cannot be turned by the user' },
+  tech: [{ platform: 'web', name: 'three.js', docs: 'https://threejs.org/docs/', version: 'r170' }],
+  assets: [{ what: 'lamp model', source: 'blender', path: 'assets/lamp.glb' }],
+  installs: ['three'], budget: { fps: 60, assetMB: 5 },
+  fallback: { reducedMotion: 'the lamp stands still', unavailable: 'a still image of the lamp' },
+  checks: { ...Object.fromEntries(X3D.map((x) => [`qa-3d-${x}`, 'run'])), 'qa-3d-game': 'n/a: not a game' } } };
+const WEB_APP = { 'package.json': { dependencies: { vite: '5' } }, 'index.html': '<html></html>' };
+const ANDROID_APP = { 'settings.gradle.kts': '', 'gradlew': '#!/bin/sh\n', 'app/build.gradle.kts': 'plugins { id("com.android.application") }\n' };
+const run3d = (dir, env) => { ok(mis(dir, ['start', '--input', 'x'], { env })); ok(mis(dir, ['plan', 'set', '-'], { env, input: JSON.stringify(PLAN_3D) })); };
+const hows = (c) => Object.fromEntries(c.map((e) => [e.name.slice('qa-3d-'.length), e.how]));
+/** The proposed entries, as in uiChecks: [name, check, needsScript] with node qa/3d-<x>.mjs. */
+const proposed = (xs) => xs.map((x) => [`qa-3d-${x}`, { name: `qa-3d-${x}`, argv: ['node', `qa/3d-${x}.mjs`], timeoutSec: 600 }, `qa/3d-${x}.mjs`]);
+const EVERY = [['model', /`mis 3d inspect <file>`[^;]*`mis 3d assets`/], ['game', /the project's fixed-timestep tests/]];
+const NO_DEVICE = /needs a target device[^.]*not an emulator[^"]*Mark it "blocked: no device" in the plan's checks/;
+
+test('qa detect (G3): a 3D run on a web repository gets threeDChecks, the eight 3D checks with the web methods; qa-3d-fps is proposed with mis browse webgl\'s fps for a desktop target on a real GPU', () => {
+  const dir = makeRepo(WEB_APP), env = { MIS_BROWSER: process.execPath }; // any file is a browser to detect
+  run3d(dir, env);
+  const r = ok(mis(dir, ['qa', 'detect'], { env }));
+  assert.deepEqual(r.profiles.map((p) => p.profile), ['web'], 'the profiles as before');
+  assert.deepEqual(r.threeDChecks.map((e) => [e.name, e.check, e.needsScript]), proposed(X3D));
+  const how = hows(r.threeDChecks);
+  for (const [x, re] of [['drawn', /^Write qa\/3d-drawn\.mjs: web: `mis browse webgl \[selector\]`/], ['motion', /web: `mis browse webgl --reduced-motion`/],
+    ['fallback', /web: [^;]*`MIS_BROWSE_CHROME_ARGS=--disable-gpu`/], ['budget', /web: `mis browse network --clear`, open the first 3D screen[^;]*`mis browse network`[^;]*budget\.assetMB/],
+    ['input', /web: `mis browse screenshot` [^;]*before and after `mis browse press <key>`[^;]*`mis frames <before\.png> <after\.png>/],
+    ['fps', /web: `mis browse webgl` on the first 3D screen: fail when its `fps` is below the plan's budget\.fps/], ...EVERY]) assert.match(how[x], re, x);
+  assert.match(how.fps, /holds for a desktop target on a real GPU \(`webgl\.available` true and no `webgl\.software`\), so for a mobile-web target or with software rendering mark it "blocked: <reason>" in the plan/);
+  assert.doesNotMatch(how.fps, /webgl\.software` false/, 'mis browse webgl leaves software out when it is false (critic round 2 note 10)');
+  for (const [x, h] of Object.entries(how)) {
+    assert.match(h, /spawnSync\(process\.execPath, \[process\.env\.MIS_CLI, \.\.\.\]\)[^.]*exit non-zero on a failure\. Only the checks the plan marks run are required/, x);
+    assert.doesNotMatch(h, /Android|iOS simulator:|no web, Android or iOS surface/, `${x}: only the detected surface`);
+  }
+});
+
+/** A stub adb that logs its calls and lists the given devices. mis runs with fakeHome's HOME and ANDROID_HOME and ANDROID_SDK_ROOT set to
+ *  '' (as mis-android.test.mjs does), so the SDK under ~/Library/Android/sdk on a developer Mac is never reached. */
+function adbStub(devices) {
+  const h = fakeHome(), log = join(h.home, 'adb.log');
+  writeFileSync(join(h.bin, 'adb'), `#!${process.execPath}
+const fs = require('fs'); const a = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');
+if (a.join(' ') === 'devices -l') process.stdout.write(${JSON.stringify(`List of devices attached\n${devices}\n`)});
+else if (a.join(' ').endsWith('getprop ro.kernel.qemu')) process.stdout.write('\\n');
+`, { mode: 0o755 });
+  const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  return { env: { ...h.env, PATH: `${h.bin}:${SYS_PATH}`, ANDROID_HOME: '', ANDROID_SDK_ROOT: '' }, calls };
+}
+
+test('qa detect (G3): a 3D run on an Android repository gets the Android methods; qa-3d-fps is proposed with mis android gfx when the device list has a device that is not an emulator, and suggested as blocked: no device with only an emulator; the device list is read once (a stub adb)', () => {
+  for (const [devices, device, adbCalls] of [
+    ['R5CT1 device usb:1 model:SM_G991N', true, [['devices', '-l'], ['-s', 'R5CT1', 'shell', 'getprop', 'ro.kernel.qemu']]],
+    ['emulator-5554 device model:sdk_gphone64', false, [['devices', '-l']]],
+  ]) {
+    const a = adbStub(devices), dir = makeRepo(ANDROID_APP);
+    run3d(dir, a.env);
+    assert.deepEqual(a.calls(), [], `${devices}: mis start and mis plan set call no adb`);
+    const r = ok(mis(dir, ['qa', 'detect'], { env: a.env }));
+    assert.deepEqual(a.calls(), adbCalls, `${devices}: one device list, the one detectQa reads (no second adb call)`);
+    assert.deepEqual([r.profiles.map((p) => p.profile), r.profiles[0].check?.argv], [['android'], ['./gradlew', 'connectedDebugAndroidTest']], 'the profile as before');
+    const how = hows(r.threeDChecks);
+    for (const [x, re] of [['drawn', /^Write qa\/3d-drawn\.mjs: Android: two `mis android shot --out <file>` of the 3D screen[^;]*`mis frames <a\.png> <b\.png> --clip <x,y,w,h>`/],
+      ['motion', /Android: `mis android reduced-motion on`[^;]*`mis android shot[^;]*`mis frames[^;]*; always `mis android reduced-motion off` afterwards/],
+      ['fallback', /Android: start the app with its 3D-off launch argument from DESIGN\.md \(`adb shell am start`/],
+      ['input', /Android: `mis android shot` before and after adb input \(`mis android tap`, `swipe` or `key`\)[^;]*`mis frames/], ...EVERY]) assert.match(how[x], re, `${devices}: ${x}`);
+    for (const [x, h] of Object.entries(how)) assert.doesNotMatch(h, /mis browse|iOS simulator:/, `${devices}, ${x}: only the detected surface`);
+    const fps = r.threeDChecks.at(-1);
+    if (device) {
+      assert.deepEqual([fps.name, fps.check, fps.needsScript, fps.blocked], [...proposed(['fps'])[0], undefined]);
+      assert.match(fps.how, /^Write qa\/3d-fps\.mjs: Android device \(not an emulator\): `mis android gfx <package> --reset`, use the 3D screen for a few seconds, then `mis android gfx <package>`: fail when its 3D surface's `fps` is below budget\.fps\./);
+    } else {
+      assert.deepEqual([fps.name, fps.check, fps.blocked, 'needsScript' in fps], ['qa-3d-fps', null, 'no device', false]);
+      assert.match(fps.how, NO_DEVICE);
+    }
+  }
+});
+
+test('qa detect (G3): with no web, Android or iOS surface the how says to use the platform\'s own check or mark it blocked in the plan, and qa-3d-fps is suggested as blocked: no device; an iOS simulator gets mis ios shot, mis ios reduced-motion and the project\'s UI tests, and no fps', () => {
+  const dir = makeRepo();
+  run3d(dir);
+  const c = ok(mis(dir, ['qa', 'detect'])).threeDChecks;
+  assert.deepEqual(c.slice(0, -1).map((e) => [e.name, e.check, e.needsScript]), proposed(X3D.slice(0, -1)));
+  const how = hows(c);
+  for (const x of ['drawn', 'motion', 'fallback', 'budget', 'input']) assert.match(how[x], new RegExp(`^Write qa/3d-${x}\\.mjs: no web, Android or iOS surface was detected: use the platform's own check \\(e\\.g\\. the project's UI tests\\), or mark it "blocked: <reason>" in the plan's checks\\. `), x);
+  for (const [x, re] of EVERY) { assert.match(how[x], re, x); assert.doesNotMatch(how[x], /no web, Android or iOS surface/, x); }
+  assert.deepEqual([c.at(-1).name, c.at(-1).check, c.at(-1).blocked], ['qa-3d-fps', null, 'no device']);
+  assert.match(c.at(-1).how, NO_DEVICE);
+  // iOS: probed with fixed answers here (no xcodebuild, no simulator)
+  const ios = detectQa(makeRepo({ 'App.xcodeproj/project.pbxproj': '// fake' }), { xcodebuild: true, scheme: 'App', simulator: 'iPhone 16' }, true).threeDChecks;
+  const ih = hows(ios);
+  for (const [x, re] of [['drawn', /iOS simulator: two `mis ios shot --out <file>`[^;]*`mis frames/], ['motion', /iOS simulator: `mis ios reduced-motion on`[^;]*`mis ios shot[^;]*`mis frames[^;]*; always `mis ios reduced-motion off` afterwards/],
+    ['fallback', /iOS simulator: the project's UI tests launch the app with its 3D-off launch argument from DESIGN\.md/], ['input', /iOS simulator: the project's UI tests send the input/], ...EVERY]) assert.match(ih[x], re, `iOS: ${x}`);
+  assert.deepEqual([ios.at(-1).check, ios.at(-1).blocked], [null, 'no device'], 'a simulator\'s frame rate is no evidence for a mobile target');
+});
+
+test('qa detect (G3): no threeDChecks without a run, in a run without a plan, with "3d": false, or once the 3D run is finished: the output is as before', () => {
+  const dir = makeRepo(WEB_APP), env = { MIS_BROWSER: process.execPath };
+  const before = ok(mis(dir, ['qa', 'detect'], { env }));
+  assert.deepEqual(Object.keys(before), ['profiles'], 'no run');
+  ok(mis(dir, ['start', '--input', 'x'], { env }));
+  assert.deepEqual(ok(mis(dir, ['qa', 'detect'], { env })), before, 'a run without a plan');
+  ok(mis(dir, ['plan', 'set', '-'], { env, input: JSON.stringify({ goal: 'g', tasks: PLAN_3D.tasks, '3d': false, '3dReason': 'a settings form' }) }));
+  assert.deepEqual(ok(mis(dir, ['qa', 'detect'], { env })), before, '"3d": false');
+  ok(mis(dir, ['plan', 'set', '-'], { env, input: JSON.stringify(PLAN_3D) }));
+  ok(mis(dir, ['cancel'], { env }));
+  assert.deepEqual(ok(mis(dir, ['qa', 'detect'], { env })), before, 'a finished (CANCELLED) run whose plan has "3d": true');
+});
+
+// G3 (run 20261201-1556-f925, review F3): Before, a run state that could not be read made mis qa detect fail; now it gives the output as
+// before (no threeDChecks), and outside a git repository the message is git's own, as before run K.
+test('qa detect (G3, review F3): an unreadable run state gives exit 0 and the profiles as before; outside a git repository it fails with git\'s message', () => {
+  const dir = makeRepo(WEB_APP), env = { MIS_BROWSER: process.execPath };
+  const before = ok(mis(dir, ['qa', 'detect'], { env }));
+  run3d(dir, env);
+  writeFileSync(join(loadRun(dir).dir, 'state.json'), '{ not json');
+  const r = mis(dir, ['qa', 'detect'], { env });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json, before);
+  const nogit = realpathSync(mkdtempSync(join(tmpdir(), 'mis-test-nogit-')));
+  const n = mis(nogit, ['qa', 'detect'], { env: { GIT_CEILING_DIRECTORIES: dirname(nogit) } });
+  assert.notEqual(n.code, 0, n.out);
+  assert.match(n.err, /^mis qa: Command failed: git rev-parse --show-toplevel\nfatal: not a git repository/);
 });

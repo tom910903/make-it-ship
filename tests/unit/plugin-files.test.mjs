@@ -557,3 +557,77 @@ test('after plan approval nothing waits: phases, loop, resume, team and the exec
     for (const re of OLD) assert.doesNotMatch(read(f), re, f);
   }
 });
+
+// G3 (run 20261201-1556-f925), spec AC1: Before, the 3D rules were design-explore step 1's 3D item, without the screens that get no 3D,
+// the ladder or the plan's record; now one 3D decision section holds them, and the light design step, step 1, the plan phase and the
+// designer point to it (the light step's pinned words above and the design note's 3D: line stay).
+test('G3: the 3D decision rules are in one design-explore section (when 3D fits and when not, the ladder, the plan record); the light step, step 1, plan and the designer point to it', () => {
+  const de = read('skills/run/phases/design-explore.md');
+  assert.equal(de.match(/^## 3D decision\b/gm)?.length, 1, 'one 3D decision section');
+  const at = de.indexOf('\n## 3D decision'), sec = de.slice(at, de.indexOf('\n## ', at + 1));
+  for (const re of [/a product to turn around; spatial, map or structural data; a scene a flat view cannot explain; AR for an object placed in real space[^;\n]*; a game or an interactive simulation when the user asks for one\. Never 3D for decoration only\./,
+    /\*\*No 3D\*\*: settings, input forms, tables, admin screens, payment, text-first screens\./,
+    /\*\*Ladder\*\*: 1 still image, 2 pre-rendered image or video \(Blender\), 3 CSS 2\.5D(?: \([^)\n]*\))?, 4 real-time 3D, 5 AR, 6 game engine\. Stop at the lowest level that is enough, and say why the level below it is not/,
+    /`"3d": false` with `"3dReason"`[^\n]*, or `"3d": true` with `"3dProposal"` and its seven items/, /also when the request does not mention 3D/]) assert.match(sec, re);
+  const step1 = de.slice(de.indexOf('\n1. **Design system proposal**'), de.indexOf('\n2. **Variants**'));
+  assert.match(step1, /^ {3}\*\*3D\*\*, only when the \*\*3D decision\*\* section above chooses it: add a "3D and motion" section to `DESIGN\.md`\.$/m);
+  assert.doesNotMatch(step1, /turn around|spatial|decoration/, 'step 1 points to the rules instead of repeating them');
+  const light = de.slice(de.indexOf('## Light design step'), de.indexOf('## Whole phase'));
+  assert.match(light, /by the \*\*3D\*\* rules in step 1 \(only when it earns its place\)\.[^\n]* the \*\*3D decision\*\* section above/);
+  assert.match(light, /^3D: none, <why> \| <what>, <library>, in DESIGN\.md "3D and motion"$/m, 'the design note keeps its 3D: line');
+  for (const f of ['skills/run/phases/plan.md', 'agents/designer.md']) assert.match(read(f), /design-explore's \*\*3D decision\*\* section/, f);
+});
+
+// G3 (run 20261201-1556-f925): Before, the plan phase had no 3D field; now it describes "3d", the seven proposal items with their shapes
+// (as plan.mjs validates them) and a plan document's ## 3D section (as plandoc.mjs reads it).
+test('G3: the plan phase describes the 3d field, the seven proposal items with their shapes and the ## 3D section of a plan document', () => {
+  const plan = read('skills/run/phases/plan.md');
+  for (const re of [/`"3d": false` with `"3dReason"`[^\n]*, or `"3d": true` with `"3dProposal"`, an object with exactly these seven items:/,
+    /^ {3}- `tier`: `\{"level": 2 to 6, "belowFails": [^\n]*level 1, a still image, is `"3d": false`/m,
+    /^ {3}- `tech`: `\[\{"platform", "name", "docs", "version"\}\]`, one per target platform[^\n]*https/m,
+    /^ {3}- `assets`: `\[\{"what", "source", "path"\}\]`[^\n]*`code`, `user`, `cc0` or `blender`/m,
+    /^ {3}- `installs`: [^\n]*`\[\]` for none/m,
+    /^ {3}- `budget`: `\{"fps": <whole number>, "assetMB": <number>\}`/m,
+    /^ {3}- `fallback`: `\{"reducedMotion": [^\n]*"unavailable": /m,
+    /^ {3}- `checks`: `qa-3d-drawn`, `qa-3d-motion`, `qa-3d-fallback`, `qa-3d-budget`, `qa-3d-model`, `qa-3d-input`, `qa-3d-game` and `qa-3d-fps`, each `"run"`, `"blocked: <reason>"`[^\n]*or `"n\/a: <reason>"` \(only `qa-3d-input`[^\n]*`qa-3d-game`/m,
+    /`raised to standard: a 3D plan \("3d": true\)`/,
+    // review F2: the template's ## 3D line is inside an HTML comment, which parsePlanDoc strips, so an untouched template is missing
+    /^## UI\n[^\n]*\n## 3D\n<!-- none: [^\n]* -->\n## Tasks$/m,
+    /A `## 3D` section[^\n]*required when `## UI` lists screens: one line `none: <why>` \(or `없음: <why>`\) gives `"3d": false`[^\n]*tagged `json`[^\n]*gives `"3d": true`[^\n]*`the 3D decision under ## 3D \("none: <why>" or a json block with the seven items\)`/]) assert.match(plan, re);
+});
+
+// G3 (run 20261201-1556-f925): Before, a running plan could not change and nothing said what to do when 3D became needed; now the
+// implement phase amends the plan, back to approval and its gates, with the reviews recorded again; a failed or timed-out Blender script
+// is reported as it came and run again only once fixed (3d.md:214); the qa phase runs the plan's 3D checks.
+test('G3: implement amends the plan when 3D becomes needed (back to approval and its gates, reviews again) and re-runs a failed Blender script only once fixed; qa describes the 3D checks; the designer carries the Blender rule', () => {
+  const impl = read('skills/run/phases/implement.md'), amend = impl.split('\n').find((l) => l.startsWith('- 3D becomes needed')) ?? '';
+  for (const re of [/`mis verdict` says `3D in the change without "3d": true in the plan`/, /`mis plan set`[^\n]*`"3d": true` and the seven items/, /keeps its status/,
+    /AWAITING_APPROVAL/, /a plan-critic review of it/, /in Standard with `ui`, [^;\n]*`BRIEF:`, `STACK:` and `3D:`[^;\n]*for the new plan/, /in Full, the product review and, with `ui`, the design note/,
+    /`mis approve plan`/, /`plan changed after approval: mis approve plan`/, /record the spec review again for the amended plan/]) assert.match(amend, re);
+  const BLENDER = /A Blender script[^\n]*fails or times out[^\n]*report its output as it came[^\n]*run it again only after fixing the script/;
+  for (const f of ['skills/run/phases/implement.md', 'agents/designer.md']) assert.match(read(f), BLENDER, f);
+  const qa = read('skills/run/phases/qa.md').split('\n'), intro = qa.find((l) => l.startsWith('Real-use verification')), d3 = qa.find((l) => l.startsWith('   **3D checks**')) ?? '';
+  assert.match(intro, /The eight `qa-3d-\*` checks are the exception: only the checks map of a `"3d": true` plan requires them/);
+  for (const re of [/`run`, `blocked: <reason>` or `n\/a: <reason>`/, /`required check qa-3d-<x> is not run`/, /`blocked` and `n\/a` ones are not counted/,
+    /``3D 검사 `qa-3d-fps`: BLOCKED \(계획\) — no device; 판정에는 반영되지 않음``/, /`mis qa detect` adds `threeDChecks`/, /`node qa\/3d-<x>\.mjs`/,
+    // review F6: fps is proposed for any web surface, its how limiting it to a desktop target on a real GPU (qa.mjs); a run check that
+    // cannot run is PARTIAL while not run and BLOCKED once mis check could not run it
+    /`qa-3d-fps` is proposed only with a target: a web surface, with a `how` that limits it to a desktop target on a real GPU \(`webgl\.available` true and no `webgl\.software`; mark a mobile-web target or software rendering blocked in the plan\), or an Android device that is not an emulator; otherwise its entry suggests `blocked: no device`/,
+    /A `run` check that cannot run here keeps the verdict PARTIAL while it is not run, or BLOCKED once `mis check` could not run it;/]) assert.match(d3, re);
+});
+
+// G3 (run 20261201-1556-f925): an amended plan (mis plan set during execution) goes back to approval once, and an unattended run does not
+// record that approval itself. Each pinned no-waiting sentence (:454, :468, :472, :522 and resume's AWAITING_APPROVAL line, :458, :544)
+// stays word for word and is followed by the exception.
+test('G3: each pinned no-waiting sentence is followed by the amended-plan exception, word for word', () => {
+  const EXC = 'Exception: an amended plan (`mis plan set` during execution) goes back to approval once; an unattended run does not record that approval itself, so run `mis approve plan`.';
+  const run = read('skills/run/SKILL.md');
+  assert.ok(run.includes(`so never build such a command.\n   ${EXC}\n`), 'promise 2, on its own line after the pinned paragraph');
+  const step5 = run.split('\n').find((l) => l.startsWith('5. **approval**')) ?? '';
+  assert.ok(step5.includes(`After approval nothing waits for the user until the report. ${EXC}`), 'step 5, after its no-waiting sentence');
+  assert.ok(step5.endsWith(`; fix it and run it again. ${EXC}`), 'step 5, at the end, after the unattended run records its own approval');
+  assert.equal(step5.split(EXC).length - 1, 2, 'step 5 carries it twice');
+  assert.ok(read('skills/run/phases/implement.md').includes(`**After plan approval nothing waits for the user**: record and go on. ${EXC}\n`), 'implement');
+  const resume = read('skills/resume/SKILL.md').split('\n').find((l) => l.startsWith('   - AWAITING_APPROVAL:')) ?? '';
+  assert.ok(resume.endsWith(`(with the guard and plan approval both off it runs with no question). ${EXC}`), resume);
+});

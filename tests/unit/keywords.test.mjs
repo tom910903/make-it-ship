@@ -210,6 +210,13 @@ test('UI requests get a short hint (ui: true, the light design step, the designe
   assert.ok(injected.length < 1200, `${injected.length}: ${injected}`);
 });
 
+// G3 (run 20261201-1556-f925): Before, the ui hint named only the light step's 3D; now it names the plan's "3d" decision too, within the
+// 250 characters of the test above (the limit is not raised) and with the words its pin reads in their order.
+test('G3: the ui hint names the plan\'s "3d" decision: false with a reason, or true with the 7 items', () => {
+  const ui = detectKeywords('build a login screen').find((m) => m.name === 'ui');
+  assert.match(ui.context, /set "ui": true in the plan and "3d" \(false \+ reason, or true \+ 7 items\)/);
+});
+
 test('UI/UX, UX/UI and AR/VR are UI words, not paths; inside code, quotes, a URL or a real path, or as lower-case ar/vr, they do not count', () => {
   for (const p of ['UI/UX 개선해줘', 'improve the ui/ux of the app', 'build an AR/VR viewer', 'UX/UI 다시 잡아줘', '앱 UI/UX를 개선해줘'])
     assert.ok(names(p).includes('ui'), `${p}: ${names(p)}`);

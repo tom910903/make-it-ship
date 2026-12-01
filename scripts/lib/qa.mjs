@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { findChrome } from './browse/chrome.mjs';
 import { listDevices } from './android.mjs';
+import { THREE_D_CHECKS } from './config.mjs';
 
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 
@@ -23,11 +24,13 @@ const readJsonText = (t) => { try { return JSON.parse(t); } catch { return null;
 
 /**
  * @param probe optional overrides for the iOS toolchain probe (tests)
- * @returns {{profiles: {profile:string, surface:string, check:object|null, blocked?:string, needsScript?:string, how:string, uiChecks?:object[]}[]}}
- *   uiChecks (web: qa-a11y and qa-layout; android: qa-a11y) in the same shape, with their name
+ * @param threeD G3 (run 20261201-1556-f925): also propose threeDChecks, for a run whose plan has "3d": true
+ * @returns {{profiles: {profile:string, surface:string, check:object|null, blocked?:string, needsScript?:string, how:string, uiChecks?:object[]}[],
+ *   threeDChecks?: object[]}} uiChecks (web: qa-a11y and qa-layout; android: qa-a11y) and threeDChecks in the same shape, with their name
  */
-export function detectQa(root, probe) {
+export function detectQa(root, probe, threeD = false) {
   const profiles = [];
+  let device = false; // G3: an online Android device that is not an emulator, from the one device list read below (qa-3d-fps)
   const pkg = readJson(join(root, 'package.json'));
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const py = existsSync(join(root, 'pyproject.toml')) ? readFileSync(join(root, 'pyproject.toml'), 'utf8') : '';
@@ -88,7 +91,9 @@ export function detectQa(root, probe) {
   }
   const gradle = ['build.gradle', 'build.gradle.kts', 'app/build.gradle', 'app/build.gradle.kts'].map((f) => join(root, f)).filter(existsSync);
   if (gradle.some((f) => /com\.android\.application/.test(readFileSync(f, 'utf8')))) {
-    const p = probe?.surfacesOnly ? { online: true } : probe?.android ?? { online: listDevices().devices.some((d) => d.state === 'device') };
+    // listDevices is blocked unless a device that is not an emulator is online (deviceProfile)
+    const p = probe?.surfacesOnly ? { online: true } : probe?.android ?? ((l) => ({ online: l.devices.some((d) => d.state === 'device'), device: !l.blocked }))(listDevices());
+    device = p.device === true;
     const base = { profile: 'android', surface: 'Android app (emulator)',
       how: 'Run the instrumentation tests on an emulator (mis android avds, mis android boot <avd>); drive flows with mis android ui/tap/shot. Emulator results do not count as device verification (BLOCKED without a device).' };
     const blocked = !existsSync(join(root, 'gradlew')) ? 'no ./gradlew wrapper in the project; Android QA is BLOCKED'
@@ -100,5 +105,59 @@ export function detectQa(root, probe) {
       : { name: 'qa-a11y', check: { name: 'qa-a11y', argv: ['node', 'qa/android-a11y.mjs'], timeoutSec: 600 }, needsScript: 'qa/android-a11y.mjs', how: a11yHow }];
     profiles.push(blocked ? { ...base, check: null, blocked, uiChecks } : { ...base, check: { name: 'qa-android', argv: ['./gradlew', 'connectedDebugAndroidTest'], timeoutSec: 1800 }, uiChecks });
   }
-  return { profiles };
+  return threeD ? { profiles, threeDChecks: threeDChecks(profiles, device) } : { profiles };
+}
+
+// G3 (run 20261201-1556-f925), 3d.md 3.5: Before, no 3D checks were proposed; now a 3D run gets one per 3D check, its how naming the method
+// of each detected surface (a string: the same on every surface).
+const SHOTS = (shot) => `two \`${shot} --out <file>\` of the 3D screen a moment apart, then \`mis frames <a.png> <b.png> --clip <x,y,w,h>\` on its 3D area`;
+const BUNDLED = 'fail when the 3D asset files the app bundles add up to more than budget.assetMB (`mis 3d inspect` prints a model\'s `bytes`)';
+const WAYS_3D = {
+  'qa-3d-drawn': {
+    web: 'web: `mis browse webgl [selector]` on each 3D screen: fail when a visible canvas is `blank`',
+    android: `Android: ${SHOTS('mis android shot')}: fail when it is \`blank\``,
+    ios: `iOS simulator: ${SHOTS('mis ios shot')}: fail when it is \`blank\``,
+  },
+  'qa-3d-motion': {
+    web: 'web: `mis browse webgl --reduced-motion` on each 3D screen: fail when a canvas is `animating`',
+    android: `Android: \`mis android reduced-motion on\`, then ${SHOTS('mis android shot')}: fail when it is \`animating\`; always \`mis android reduced-motion off\` afterwards`,
+    ios: `iOS simulator: \`mis ios reduced-motion on\`, then ${SHOTS('mis ios shot')}: fail when it is \`animating\`; always \`mis ios reduced-motion off\` afterwards`,
+  },
+  'qa-3d-fallback': {
+    web: 'web: run every `mis browse` command with `MIS_BROWSE_CHROME_ARGS=--disable-gpu` in its environment (the check\'s own browser then has no WebGL): fail unless each 3D screen shows the plan\'s fallback (3dProposal.fallback.unavailable)',
+    android: 'Android: start the app with its 3D-off launch argument from DESIGN.md (`adb shell am start` with that argument: `mis android launch` passes none): fail unless `mis android ui` or `mis android shot` shows the fallback screen',
+    ios: 'iOS simulator: the project\'s UI tests launch the app with its 3D-off launch argument from DESIGN.md and check the fallback screen',
+  },
+  'qa-3d-budget': {
+    web: 'web: `mis browse network --clear`, open the first 3D screen and wait for its scene, then `mis browse network`: fail when its request sizes add up to more than the plan\'s budget.assetMB',
+    android: `Android: ${BUNDLED}`,
+    ios: `iOS simulator: ${BUNDLED}`,
+  },
+  'qa-3d-model': 'every model file the app ships passes `mis 3d inspect <file>` (exit 1 on an error, USD files through usdchecker) and `mis 3d assets` passes (every 3D and sound file has its source and license row in design/assets.md)',
+  'qa-3d-input': {
+    web: 'web: `mis browse screenshot` of the 3D screen before and after `mis browse press <key>` (or `click`), then `mis frames <before.png> <after.png> --clip <x,y,w,h>`: fail unless it is `animating` (the input changed the scene)',
+    android: 'Android: `mis android shot` before and after adb input (`mis android tap`, `swipe` or `key`) on the 3D screen, then `mis frames <before.png> <after.png> --clip <x,y,w,h>`: fail unless it is `animating`',
+    ios: 'iOS simulator: the project\'s UI tests send the input and compare the screen before and after (without UI tests, mark it "blocked: <reason>" in the plan)',
+  },
+  'qa-3d-game': 'the project\'s fixed-timestep tests (physics and rules stepped at a fixed time step, without a window) pass',
+  // critic round 2 note 10: mis browse webgl leaves software out when it is false
+  'qa-3d-fps': {
+    web: 'web: `mis browse webgl` on the first 3D screen: fail when its `fps` is below the plan\'s budget.fps; this holds for a desktop target on a real GPU (`webgl.available` true and no `webgl.software`), so for a mobile-web target or with software rendering mark it "blocked: <reason>" in the plan instead',
+    android: 'Android device (not an emulator): `mis android gfx <package> --reset`, use the 3D screen for a few seconds, then `mis android gfx <package>`: fail when its 3D surface\'s `fps` is below budget.fps',
+  },
+};
+const NO_SURFACE = 'no web, Android or iOS surface was detected: use the platform\'s own check (e.g. the project\'s UI tests), or mark it "blocked: <reason>" in the plan\'s checks';
+const TAIL = 'Run each mis command through spawnSync(process.execPath, [process.env.MIS_CLI, ...]) and exit non-zero on a failure. Only the checks the plan marks run are required; a check script cannot report BLOCKED, so a check that cannot run here is marked "blocked: <reason>" in the plan\'s checks instead (the report lists it, the verdict does not count it).';
+const NO_DEVICE = 'qa-3d-fps needs a target device: a web surface (a desktop target on a real GPU) or an Android device that is not an emulator; an emulator\'s or a simulator\'s frame rate is no evidence for a mobile target. Mark it "blocked: no device" in the plan\'s checks (the report lists it, the verdict does not count it); with a device connected, run mis qa detect again.';
+
+/** One entry per 3D check, in uiChecks' shape: node qa/3d-<x>.mjs. qa-3d-fps needs a target (a web surface, or `device`), else it is
+ *  suggested as blocked: no device. */
+function threeDChecks(profiles, device) {
+  const on = profiles.map((p) => p.profile).filter((s) => ['web', 'ios', 'android'].includes(s));
+  return THREE_D_CHECKS.map((name) => {
+    const w = WAYS_3D[name], script = `qa/${name.slice('qa-'.length)}.mjs`, fps = name === 'qa-3d-fps';
+    const ways = typeof w === 'string' ? [w] : on.filter((s) => Object.hasOwn(w, s) && !(fps && s === 'android' && !device)).map((s) => w[s]);
+    if (fps && !ways.length) return { name, check: null, blocked: 'no device', how: NO_DEVICE };
+    return { name, check: { name, argv: ['node', script], timeoutSec: 600 }, needsScript: script, how: `Write ${script}: ${ways.join('; ') || NO_SURFACE}. ${TAIL}` };
+  });
 }

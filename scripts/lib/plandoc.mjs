@@ -4,6 +4,8 @@
 // ## Goal            one paragraph                       (required)
 // ## Constraints / ## Non-goals / ## Risk flags          bullet lists (optional)
 // ## UI (## 화면)    the screens the work builds or changes (ui: true), or "none"/"없음" (optional; an empty one is missing)
+// ## 3D              the 3D decision, required with screens: one line "none: <why>" or "없음: <why>" ("3d": false), or a ```json
+//                    block with the seven-item proposal ("3d": true); a ## 3D section in neither form is missing
 // ## Tasks           ### T1: title, then bullets = acceptance criteria;
 //                    optional `Files: a, b` and `Depends on: T1` lines   (required, each task needs a bullet)
 // ## Acceptance criteria   bullets                       (required)
@@ -12,7 +14,7 @@
 const SECTIONS = {
   goal: /^(goal|목표)$/i, constraints: /^(constraints|제약)$/i, nonGoals: /^(non-?goals|out of scope|범위 밖)$/i,
   tasks: /^(tasks|작업)$/i, acceptance: /^(acceptance( criteria)?|수용 기준)$/i, verification: /^(verification( commands)?|how to verify|검증)$/i,
-  riskFlags: /^(risk flags|위험 신호)$/i, ui: /^(ui|화면)$/i,
+  riskFlags: /^(risk flags|위험 신호)$/i, ui: /^(ui|화면)$/i, threeD: /^3d$/i,
 };
 export const REQUIRED_SECTIONS = ['goal', 'tasks', 'acceptance', 'verification'];
 
@@ -47,6 +49,16 @@ export function parsePlanDoc(md) {
   // N/A, 해당 없음 and No UI, which are neither "none" nor a screen (no ui: true either)
   const unclear = ui?.length === 1 && !none && /^(none|없음|n\/a|해당\s*(사항\s*)?없음|no\s+ui)(?![a-z])/i.test(ui[0]);
   if (ui && (!ui.length || unclear)) missing.push('screens under ## UI (or "none")');
+  const screens = ui?.length && !none && !unclear;
+  // G3 (run 20261201-1556-f925): blank and separator lines drop, as under ## UI; then one none: line, or a json fence around the rest
+  const d3 = body.threeD?.filter((l) => !/^[\s*_-]*$/.test(l));
+  const why = d3?.length === 1 && (bullets(d3)[0] ?? d3[0].trim()).match(/^(?:none|없음)\s*:\s*(\S.*)$/i)?.[1];
+  let threeD, broken = '';
+  if (why) threeD = { '3d': false, '3dReason': why };
+  else if (d3?.length > 1 && /^\s*```json\s*$/i.test(d3[0]) && /^\s*```\s*$/.test(d3.at(-1))) {
+    try { threeD = { '3d': true, '3dProposal': JSON.parse(d3.slice(1, -1).join('\n')) }; } catch (e) { broken = `: the json block does not parse: ${e.message}`; }
+  }
+  if (!threeD && (d3 || screens)) missing.push(`the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)${broken}`);
   const plan = {
     goal: (body.goal ?? []).map((l) => l.trim()).filter(Boolean).join(' '),
     ...(bullets(body.constraints ?? []).length ? { constraints: bullets(body.constraints) } : {}),
@@ -55,7 +67,8 @@ export function parsePlanDoc(md) {
     tasks,
     howToRun: bullets(body.verification ?? []).map((c) => c.replace(/^`(.+)`$/, '$1')),
     ...(bullets(body.riskFlags ?? []).length ? { riskFlags: bullets(body.riskFlags).map((x) => x.toLowerCase()) } : {}),
-    ...(ui?.length && !none && !unclear ? { ui: true } : {}),
+    ...(screens ? { ui: true } : {}),
+    ...threeD,
   };
   return { plan, missing };
 }

@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { CHECKS_3D } from './plan.mjs';
 
 export const CONFIG_FILE = '.make-it-ship.json';
 /** A check name; browse/client.mjs puts MIS_CHECK into a path with it. */
@@ -105,17 +106,26 @@ export function normalizeConfig(cfg) {
 
 /** Accessibility and layout on the web (P1, user decision Q1): required for a ui: true plan in Standard and Full only, unless a list names them. */
 export const UI_CHECKS = ['qa-a11y', 'qa-layout'];
+/** G3 (run 20261201-1556-f925): the eight 3D checks (3d.md 3.5), named once, in plan.mjs, whose "3d": true plans mark each of them run,
+ *  blocked: <reason> or n/a: <reason> (the plan's checks map). */
+export const THREE_D_CHECKS = CHECKS_3D;
 
 /** Quick → required.quick; Standard → required.standard; Full → required.standard plus required.full; each plus every qa-* check
  *  (not Quick; UI_CHECKS only when `ui`); a missing list → every defined check but UI_CHECKS. Full never verifies less than
- *  Standard (review 2026-11-10, ISSUE-001). */
-export function requiredChecks(config, mode, ui = false) {
-  const all = Object.keys(config.checks).filter((n) => !UI_CHECKS.includes(n));
-  if (mode === 'quick') return config.required.quick ?? all;
-  let base = config.required.standard ?? all;
-  if (mode === 'full') base = [...new Set([...base, ...(config.required.full ?? [])])];
+ *  Standard (review 2026-11-10, ISSUE-001).
+ *  G3 (run 20261201-1556-f925): Before, a defined 3D check was required like any qa-* check; now THREE_D_CHECKS are required only as
+ *  `threeD`, the checks map of a "3d": true plan, marks them run, defined or not (an undefined one is MISSING), in every mode. Being
+ *  defined or named in a required list never makes one required. Intended, unlike UI_CHECKS (a list that names them keeps them): the
+ *  plan decides which 3D checks this Mac can run, and one it marks blocked or n/a must not count. */
+export function requiredChecks(config, mode, ui = false, threeD = null) {
+  const not3d = (n) => !THREE_D_CHECKS.includes(n);
+  const run3d = threeD ? THREE_D_CHECKS.filter((n) => Object.hasOwn(threeD, n) && threeD[n] === 'run') : [];
+  const all = Object.keys(config.checks).filter((n) => !UI_CHECKS.includes(n) && not3d(n));
+  if (mode === 'quick') return [...(config.required.quick ?? all).filter(not3d), ...run3d];
+  let base = (config.required.standard ?? all).filter(not3d);
+  if (mode === 'full') base = [...new Set([...base, ...(config.required.full ?? []).filter(not3d)])];
   // Standard/Full: real-use QA checks (qa-*) are always required when defined.
-  return [...base, ...Object.keys(config.checks).filter((n) => n.startsWith('qa-') && !base.includes(n) && (ui || !UI_CHECKS.includes(n)))];
+  return [...base, ...Object.keys(config.checks).filter((n) => n.startsWith('qa-') && not3d(n) && !base.includes(n) && (ui || !UI_CHECKS.includes(n))), ...run3d];
 }
 
 export function hashConfigText(text) {

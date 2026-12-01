@@ -76,10 +76,12 @@ export function loopDecision(loop, run, v, reentrant = false, fresh = false, ref
   // G21: once mis approve plan's gates pass, the loop sends an attended run's agent on to it in every guard state (the guard's dialog
   // asks unless the guard and plan approval are both off); a refusing gate, a gate check that did not run and every BLOCKED run
   // wait for the user (G27: no limit blocks a run any more, so a limit block is one left from before)
-  const approve = state === 'AWAITING_APPROVAL' && !run.state.unattended && refusal === null;
+  // G10: an unattended run records its own approval (its first mis task start), so nothing waits for the user there; G3 (run
+  // 20261201-1556-f925): an amended plan is never approved by the run itself, so from its amend on the run takes the attended path
+  const asks = state === 'AWAITING_APPROVAL' && (!run.state.unattended || run.state.planAmended === true);
+  const approve = asks && refusal === null;
   if (state === 'BLOCKED') return { message: `Make It Ship loop paused: run ${run.state.runId} is BLOCKED (${run.state.blockedReason ?? 'needs the user'}). The user must resolve it; the loop resumes on the next stop after that.` };
-  // G10: an unattended run records its own approval (its first mis task start), so nothing waits for the user there
-  if (state === 'AWAITING_APPROVAL' && !run.state.unattended && !approve) return { message: refusal
+  if (asks && !approve) return { message: refusal
     ? `Make It Ship loop paused: run ${run.state.runId} is waiting for plan approval and mis approve plan refuses (${refusal}). The user must resolve it; the loop resumes on the next stop after that.`
     : `Make It Ship loop paused: run ${run.state.runId} is waiting for the user to approve the plan (mis approve plan). The loop resumes after that.` };
   if (loop.iteration >= loop.max) return { end: 'limit', message: `Make It Ship loop stopped at its iteration limit (${loop.max}) without a VERIFIED report. Tell the user what is left.` };

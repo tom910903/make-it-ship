@@ -29,6 +29,15 @@ MIS
 ```
 
    `riskFlags` ⊆ `auth, payment, pii, migration, security`. `ui: true` when the work builds or changes web, desktop, iOS or Android screens (decided at the run skill's step 2b from the request): before `mis approve plan`, Standard then requires design-explore's light design step and Full the whole design-explore. Tasks may add `"dependsOn": ["T1"]`; `files` is the task's ownership for parallel work. `mis` rejects unknown keys and prints every schema error; fix and resend.
+   **3D decision** (required with `ui: true`; the rules are design-explore's **3D decision** section): `"3d": false` with `"3dReason"` (why no 3D), or `"3d": true` with `"3dProposal"`, an object with exactly these seven items:
+   - `tier`: `{"level": 2 to 6, "belowFails": "<why the level below is not enough>"}`; level 1, a still image, is `"3d": false`.
+   - `tech`: `[{"platform", "name", "docs", "version"}]`, one per target platform: the library, the https URL of the official docs read for it and the version they describe.
+   - `assets`: `[{"what", "source", "path"}]`, `source` one of `code`, `user`, `cc0` or `blender`, `path` optional.
+   - `installs`: the packages, Blender or engine to install, `[]` for none. The plan's approval is for the decision: each install still follows the implement phase's install rule.
+   - `budget`: `{"fps": <whole number>, "assetMB": <number>}`; by default 50 fps on the target devices and 60 on desktop, and 5 MB of compressed models and textures on the first 3D screen unless `DESIGN.md` sets another (a game always sets it there).
+   - `fallback`: `{"reducedMotion": "<what stands still>", "unavailable": "<the view shown without 3D>"}`.
+   - `checks`: `qa-3d-drawn`, `qa-3d-motion`, `qa-3d-fallback`, `qa-3d-budget`, `qa-3d-model`, `qa-3d-input`, `qa-3d-game` and `qa-3d-fps`, each `"run"`, `"blocked: <reason>"` (this machine cannot measure it, e.g. `qa-3d-fps` without a device) or `"n/a: <reason>"` (only `qa-3d-input`, a scene without input, and `qa-3d-game`, not a game). Once the plan is set, `mis qa detect` proposes them for this machine (qa phase).
+   `mis plan set` names every missing or malformed item. A `"3d": true` plan in Quick is raised to Standard (`raised to standard: a 3D plan ("3d": true)`), so it needs plan approval.
    **Layout**: when `.make-it-ship.json` has a `layout` (`mis layout` prints it), every `plannedFiles` and `files` entry must match one of its path globs, and a human doc under the docs folder needs one file per language (`docs/guide/x.md` + `docs/guide/x.ko.md`); AI docs go under `.ai/` in English, without a pair. List human docs file by file, not a glob over the docs folder (`docs/**` is refused: every pair must be checkable). Put the `.ai/` docs this run will update (e.g. `.ai/decisions.md` for a design decision, `.ai/modules/<dir path>.md` for a module you change) in `plannedFiles` too; otherwise the guard asks the user before each write when it is on (it widens the approved scope; with it off nothing asks). `mis plan set` refuses a plan that breaks this and lists every violation. Fix the plan (move files under an allowed path, narrow a glob, add the translation), or, if the layout itself is wrong, propose the `layout` change to the user: it is a config change, and during a run it needs `mis approve config`.
 6. Choose the mode and say why: `mis mode set <quick|standard|full> --reason "<why>"`. Risk flags force Standard or higher.
 7. Until the plan is approved (or Quick without risk flags starts), make **no** code changes.
@@ -47,6 +56,8 @@ When the plan must outlive this session (Full mode, 4+ tasks, the user asks for 
 - <out of scope>
 ## UI
 - <a screen the work builds or changes, and its platform> (or only: none)
+## 3D
+<!-- none: <why the screens need no 3D> (or a json code block holding the "3dProposal" object) -->
 ## Tasks
 ### T1: <title>
 Files: src/x.ts, test/x.test.ts
@@ -58,7 +69,7 @@ Depends on: T0
 - `npm test`
 ```
 
-`mis plan check <file>` must pass; it exits 1 and lists missing sections (goal, tasks, a criterion per task, acceptance criteria, verification, the screens of an empty `## UI`). A `## UI` section that lists screens gives the plan `ui: true`; `none` gives no ui. To execute a plan document later (another session or person): `mis start --plan docs/make-it-ship/plans/<slug>.md` creates the run with its tasks loaded; continue at step 6 (mode) with every gate as usual.
+`mis plan check <file>` must pass; it exits 1 and lists missing sections (goal, tasks, a criterion per task, acceptance criteria, verification, the screens of an empty `## UI`). A `## UI` section that lists screens gives the plan `ui: true`; `none` gives no ui. A `## 3D` section records the 3D decision and is required when `## UI` lists screens: one line `none: <why>` (or `없음: <why>`) gives `"3d": false` with that reason; a fenced code block tagged `json` holding the proposal object gives `"3d": true` with it as `"3dProposal"`. Without it, or in another form, `mis plan check` lists `the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)` as missing. Without screens, delete the `## 3D` section or write `none: <why>` under it: a `## 3D` section that keeps only the template's comment is reported missing too. To execute a plan document later (another session or person): `mis start --plan docs/make-it-ship/plans/<slug>.md` creates the run with its tasks loaded; continue at step 6 (mode) with every gate as usual.
 
 ## Several independent goals (OMC ultragoal)
 

@@ -4,12 +4,21 @@ Absorbs: gstack design-consultation, design-shotgun, design-html, design-review 
 
 Full mode with a UI (plan `"ui": true`: the work builds or changes web, desktop, iOS or Android screens): the whole phase; `mis approve plan` refuses a Full UI plan until a design choice is recorded with `mis note design`. Standard with a UI: the light design step below, which `mis approve plan` enforces too; the whole phase only when the user asks. Quick: no design step.
 
+## 3D decision (every plan with `ui: true`)
+
+The one place for the 3D rules: the light design step, the whole phase's step 1, the plan phase and `make-it-ship:designer` follow them. Decide for every plan with `ui: true`, also when the request does not mention 3D.
+- **3D fits**: a product to turn around; spatial, map or structural data; a scene a flat view cannot explain; AR for an object placed in real space (furniture, appliances, home decor); a game or an interactive simulation when the user asks for one. Never 3D for decoration only.
+- **No 3D**: settings, input forms, tables, admin screens, payment, text-first screens.
+- **Ladder**: 1 still image, 2 pre-rendered image or video (Blender), 3 CSS 2.5D (transforms, parallax), 4 real-time 3D, 5 AR, 6 game engine. Stop at the lowest level that is enough, and say why the level below it is not (the proposal's `tier.belowFails`).
+- **Record** it in the plan (plan phase): `"3d": false` with `"3dReason"`, one line such as `"3d": false, "3dReason": "a settings form"` (level 1, a still image, is `"3d": false` too), or `"3d": true` with `"3dProposal"` and its seven items. `mis plan set` refuses a `ui: true` plan without it.
+- **Needed later**: 3D that becomes needed during implementation is an amend of the plan (implement phase); `mis verdict` refuses 3D files or 3D dependencies in the change under a plan without `"3d": true`.
+
 ## Light design step (Standard, plan `ui: true`)
 
 A brief, the platform's rules and the 3D decision, in minutes: no variants, board or companion.
 - **Brief**: `mis taste show`, then `mis design search "<what the product is, for whom, on which platform>"`. For each screen the plan builds or changes: what the user sees and does first, and its states (loading, empty, error); style, palette and type from `DESIGN.md` when the project has one, otherwise from the brief's rows.
 - **Stack rules**: `mis design search "<UI topic>" --stack <platform>` for each platform the plan targets (`mis design search stacks` lists them); keep the rules that apply.
-- **3D decision**: by the **3D** rules in step 1 (only when it earns its place). When 3D is chosen, add the "3D and motion" section to `DESIGN.md` as step 1 describes (library, budget, reduced motion, fallback).
+- **3D decision**: by the **3D** rules in step 1 (only when it earns its place). When 3D is chosen, add the "3D and motion" section to `DESIGN.md` as step 1 describes (library, budget, reduced motion, fallback). Those rules are the **3D decision** section above (step 1 points there too); the plan records the decision as `"3d"`.
 - **Record it after the final `mis plan set`**, one line each; a line with nothing after the colon counts as missing:
 
 ```
@@ -33,7 +42,7 @@ MIS
    **Design knowledge**: `mis design search "<what the product is, for whom, on which platform>"` gives a first brief from curated data: the product type's recommended style, the decision rules and anti-patterns for that kind of UI, a palette, a type pairing and UX rules. `--domain motion|chart|landing|icons|app|ux|style|color|typography` narrows to one topic; `--stack <platform>` gives the rules of the platform being built (`mis design search stacks` lists them: react, nextjs, vue, svelte, html-tailwind, shadcn, swiftui, jetpack-compose, flutter, react-native, winui, wpf, avalonia, uwp, javafx, threejs, ...), queried by UI topic (navigation, lists, forms, accessibility, dark mode, performance). The proposal names the rows it took; the platform's own guidelines win where they disagree.
 1. **Design system proposal** (`DESIGN.md`, gstack design-consultation): product context, aesthetic, typography (up to 3 fonts with roles), color tokens (hex), spacing scale, layout, motion — with a one-line reason each, which choices are SAFE (category baseline) and at least two deliberate RISKS. Reuse an existing design system if the project has one. Avoid default-looking output (Inter/Roboto/Arial as the only type, purple gradients, uniform card grids).
    When the project has no design system yet, also write `design/preview.html`: each font in its role and the palette as swatches with hex values and text-contrast ratios, so the user judges the system, not only a screen.
-   **3D**, only when it earns its place (a product to turn around, spatial data, a scene that explains what a flat image cannot; never decoration that slows the screen): add a "3D and motion" section to `DESIGN.md`.
+   **3D**, only when the **3D decision** section above chooses it: add a "3D and motion" section to `DESIGN.md`.
    - Library: the project's own first; otherwise by platform, and a new dependency needs the user's approval. Web, Electron and Tauri: three.js, or React Three Fiber in a React app. iOS, iPadOS, macOS and visionOS: RealityKit (SceneKit only where the app already uses it). Android: Filament or SceneView, or the app's own OpenGL ES or Vulkan view. React Native: React Three Fiber's native renderer. Flutter: the platform's 3D view embedded, or a package the user approves. Windows: DirectX in a SwapChainPanel (WinUI). Qt: Qt Quick 3D.
    - Budget: a frame rate (at least 50 fps on the target devices, 60 on desktop), the size of the 3D code and assets (glTF/GLB on the web and Android, USDZ on Apple platforms, compressed textures); the scene loads after the first screen is shown.
    - Reduced motion: hold a still frame (no auto-rotation, no parallax) when the platform asks for it: `prefers-reduced-motion` on the web and in Electron and Tauri; `accessibilityReduceMotion` (SwiftUI) or `UIAccessibility.isReduceMotionEnabled` on iOS; `NSWorkspace.shared.accessibilityDisplayShouldReduceMotion` on macOS; `ValueAnimator.areAnimatorsEnabled()` on Android; `UISettings.AnimationsEnabled` on Windows; `MediaQuery.disableAnimations` in Flutter; `AccessibilityInfo.isReduceMotionEnabled()` in React Native.

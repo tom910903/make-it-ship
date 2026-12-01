@@ -55,7 +55,7 @@ const KEYWORDS = [
   K('analyze', /\b(deep[\s-]?analy[sz]e)\b|딥\s?분석|ディープ\s?アナライズ/i,
     'Deep analysis: invoke /make-it-ship:debug — reproduce, trace, test one hypothesis at a time, and record the root cause before any fix.'),
   K('ui', null,
-    'Only if this asks to build or change screens: set "ui": true in the plan; in Standard the light design step (`mis design search` brief, `--stack` rules, 3D decision) comes before approval; screen tasks go to make-it-ship:designer.'),
+    'Only for screens: set "ui": true in the plan and "3d" (false + reason, or true + 7 items); Standard: light design step (`mis design search` brief, `--stack` rules, 3D) before approval; screen tasks go to make-it-ship:designer.'),
 ];
 
 const SLOP_EXPLICIT = /\b(ai[\s-]?slop|anti[\s-]?slop|de[\s-]?slop)\b/i;

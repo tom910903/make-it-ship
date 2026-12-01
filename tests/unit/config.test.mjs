@@ -106,3 +106,33 @@ test('G29: a required check whose definition is null keeps both errors (must be 
   assert.deepEqual(validateConfig({ version: 1, checks: { unit: null }, required: { standard: ['unit'] } }),
     ['checks.unit must be an object', 'required.standard: check "unit" is not defined']);
 });
+
+// G3 (run 20261201-1556-f925), criterion 7: Before, a defined qa-3d-* check was required in Standard and Full like any qa-* check, and a
+// required list made one required; now only a "3d": true plan's checks map does, for the names it marks run, defined or not.
+const CHECKS_3D = ['qa-3d-drawn', 'qa-3d-motion', 'qa-3d-fallback', 'qa-3d-budget', 'qa-3d-model', 'qa-3d-input', 'qa-3d-game', 'qa-3d-fps'];
+test('G3: THREE_D_CHECKS lists the eight 3D checks; defined, or named in a required list, none is required without a 3D plan, in any mode, with or without ui', async () => {
+  const { THREE_D_CHECKS } = await import('../../scripts/lib/config.mjs'); // read here: before G3 there is no such export
+  assert.deepEqual(THREE_D_CHECKS, CHECKS_3D);
+  const checks = { unit: { argv: ['x'] }, 'qa-web': { argv: ['w'] }, 'qa-a11y': { argv: ['a'] }, ...Object.fromEntries(CHECKS_3D.map((n) => [n, { argv: [n] }])) };
+  const noList = normalizeConfig({ version: 1, checks });
+  const named = normalizeConfig({ version: 1, checks, required: { quick: ['unit', 'qa-3d-drawn'], standard: ['unit', 'qa-3d-drawn', 'qa-3d-fps'], full: ['qa-3d-model'] } });
+  for (const ui of [false, true]) {
+    assert.deepEqual(requiredChecks(noList, 'quick', ui), ['unit', 'qa-web'], `quick, ui ${ui}, no list`);
+    assert.deepEqual(requiredChecks(named, 'quick', ui), ['unit'], `quick, ui ${ui}, required.quick names qa-3d-drawn`);
+    for (const mode of ['standard', 'full']) {
+      const want = ui ? ['unit', 'qa-web', 'qa-a11y'] : ['unit', 'qa-web'];
+      assert.deepEqual(requiredChecks(noList, mode, ui), want, `${mode}, ui ${ui}, no list`);
+      assert.deepEqual(requiredChecks(named, mode, ui), want, `${mode}, ui ${ui}, required lists name qa-3d-drawn, qa-3d-fps and qa-3d-model`);
+    }
+  }
+});
+
+test('G3: with a "3d": true plan\'s checks map the names it marks run are required, defined or not, once each; blocked and n/a ones are not, also when defined and listed', () => {
+  const map = { 'qa-3d-drawn': 'run', 'qa-3d-motion': 'run', 'qa-3d-fallback': 'blocked: WebGL cannot be turned off here', 'qa-3d-budget': 'run', 'qa-3d-model': 'run',
+    'qa-3d-input': 'n/a: the lamp only turns by itself', 'qa-3d-game': 'n/a: not a game', 'qa-3d-fps': 'blocked: no device' };
+  const c = normalizeConfig({ version: 1, checks: { unit: { argv: ['x'] }, 'qa-web': { argv: ['w'] }, 'qa-3d-drawn': { argv: ['d'] }, 'qa-3d-fps': { argv: ['f'] } },
+    required: { standard: ['unit', 'qa-3d-drawn', 'qa-3d-fps'] } });
+  for (const mode of ['quick', 'standard', 'full']) for (const ui of [false, true]) {
+    assert.deepEqual(requiredChecks(c, mode, ui, map), ['unit', 'qa-web', 'qa-3d-drawn', 'qa-3d-motion', 'qa-3d-budget', 'qa-3d-model'], `${mode}, ui ${ui}`);
+  }
+});

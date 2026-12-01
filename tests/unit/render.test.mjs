@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderStatus } from '../../scripts/lib/render.mjs';
+import { fileURLToPath } from 'node:url';
+import { renderStatus, renderReport } from '../../scripts/lib/render.mjs';
 import { parseReview } from '../../scripts/lib/commands.mjs';
+import { verdict } from '../../scripts/lib/verdict.mjs';
 
 const T = 't1', C = 'c1';
 const state = {
@@ -68,6 +70,54 @@ test('status: an unattended run has an Unattended: line and "Needs your decision
   const attended = renderStatus({ ...state, approvals }, ctx);
   assert.doesNotMatch(attended, /Unattended/, 'attended: no such line');
   assert.match(attended, /^Runtime extensions: 2 \(a run past its deadline extends it itself\)$/m, 'attended runs extend it too');
+});
+
+// G3 (run 20261201-1556-f925): an amended plan is never approved by the run itself. Before, an amended unattended run's status said the
+// approval is recorded automatically and listed no plan approval; now it asks like an attended run, and the verdict names the approval.
+test('status: an unattended run whose plan was amended lists approve the plan under "Needs your decision" and no longer says the approval is recorded automatically', () => {
+  const out = renderStatus({ ...state, unattended: true, planAmended: true, planHash: 'H2' }, ctx);
+  assert.match(out, /^Unattended: the plan was amended during the run, so the approval is no longer recorded automatically \(mis approve plan\)$/m);
+  assert.doesNotMatch(out, /recorded automatically \(by the first/);
+  assert.match(out, /\nNeeds your decision:\n  - approve the plan \(mis approve plan\)\n  - answer Q1: Which IdP\?\nVerdict now: PARTIAL\n/);
+  assert.match(out, /^  - plan changed after approval: mis approve plan$/m);
+  assert.match(out, /\nReviews on current code:\n  spec  missing\n/, 'the spec review records no planHash, so after the amend it is not of the current plan');
+  const off = renderStatus({ ...state, unattended: true, planAmended: true }, { ...ctx, guardOn: false, planApprovalOn: false });
+  assert.match(off, /^  - approve the plan \(mis approve plan; the guard and plan approval are off, so it runs with no guard question\)$/m);
+});
+
+// G3 (run 20261201-1556-f925), critic round 2 note 5: Before, the report judged a code review by its tree only; after an amend a code
+// review of an older plan reads as no longer valid and its major issues leave §8, as the verdict (currentReviews) has it.
+test('report: after an amend a code review of an older plan is 이전 계획 기준(무효) and its major issues are not listed; a run never amended reads as before', () => {
+  const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+  const s = { ...state, state: 'EXECUTING', planHash: 'H2', plan: { goal: 'Add login', tasks: [{ id: 'T1', title: 'form', status: 'DONE', attempts: 1, acceptance: ['a'] }] },
+    reviews: [{ kind: 'quality', treeHash: T, planHash: 'H1', blocking: 0, major: 2, file: 'reviews/1-quality.md' }] };
+  const report = (st) => renderReport(TEMPLATE, { state: st, ctx, verdict: verdict(st, ctx), changes: [], guardOn: true, planApprovalOn: true, generatedAt: 'now' });
+  const before = report(s);
+  assert.match(before, /^- quality: blocking 0, major 2 — 현재 코드 기준 \(`reviews\/1-quality\.md`\)$/m);
+  assert.match(before, /^- quality 리뷰의 major 이슈 2건 확인 필요 \(`reviews\/1-quality\.md`\)$/m);
+  const after = report({ ...s, planAmended: true });
+  assert.match(after, /^- quality: blocking 0, major 2 — 이전 계획 기준\(무효\) \(`reviews\/1-quality\.md`\)$/m);
+  assert.doesNotMatch(after, /major 이슈/);
+  assert.match(report({ ...s, planAmended: true, reviews: [{ ...s.reviews[0], planHash: 'H2' }] }), /— 현재 코드 기준 [\s\S]*quality 리뷰의 major 이슈 2건/, 'a review of the current plan counts');
+});
+
+// G3 (run 20261201-1556-f925), criterion 7: Before, the report did not show the 3D checks a plan marks blocked or n/a; now §6 lists each
+// with its reason as not counted toward the verdict, in the order of the eight names (not of the map); run ones and a plan without
+// "3d": true add no line.
+test('report §6: each 3D check the plan marks blocked or n/a is listed with its reason as not counted toward the verdict', () => {
+  const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+  const checks = { 'qa-3d-drawn': 'run', 'qa-3d-motion': 'run', 'qa-3d-fallback': 'run', 'qa-3d-budget': 'run', 'qa-3d-model': 'run',
+    'qa-3d-fps': 'blocked: no device', 'qa-3d-input': 'n/a: the lamp only turns by itself', 'qa-3d-game': 'n/a: not a game' };
+  const plan = { goal: 'Show the lamp', tasks: [{ id: 'T1', title: 'lamp', status: 'DONE', attempts: 1, acceptance: ['a'] }] };
+  const report = (p) => renderReport(TEMPLATE, { state: { ...state, plan: p }, ctx, verdict: verdict({ ...state, plan: p }, ctx), changes: [], guardOn: true, planApprovalOn: true, generatedAt: 'now' });
+  const six = (md) => md.split('## 6. 검증하지 못한 영역과 이유\n')[1].split('\n## ')[0].split('\n');
+  assert.deepEqual(six(report({ ...plan, '3d': true, '3dProposal': { checks } })).filter((l) => l.includes('3D 검사')), [
+    '- 3D 검사 `qa-3d-input`: 해당 없음 (계획) — the lamp only turns by itself; 판정에는 반영되지 않음',
+    '- 3D 검사 `qa-3d-game`: 해당 없음 (계획) — not a game; 판정에는 반영되지 않음',
+    '- 3D 검사 `qa-3d-fps`: BLOCKED (계획) — no device; 판정에는 반영되지 않음',
+  ]);
+  assert.doesNotMatch(report({ ...plan, '3d': false, '3dReason': 'a settings form' }), /3D 검사/);
+  assert.doesNotMatch(report(plan), /3D 검사/);
 });
 
 // G13, G21: the guard and plan-approval settings as mis status read them; with either on mis approve plan asks, so only with both off

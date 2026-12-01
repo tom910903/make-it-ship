@@ -15,9 +15,21 @@ const latestBy = (items, key) => {
 
 export const PLAN_REVIEWS = ['plan-critic', 'product']; // gate plan approval (bound to the plan hash), not the code verdict
 
-/** Latest code review per kind that was made on the current tree. */
+// G3 (run 20261201-1556-f925): after an amend a review counts only for the plan it reviewed (records carry planHash), so the amended
+// criteria get reviewed; a run never amended judges code reviews by the tree alone, as before.
+export const olderPlan = (state, r) => state.planAmended === true && r.planHash !== state.planHash;
+
+/** Latest code review per kind that was made on the current tree (and, after an amend, of the current plan). */
 export function currentReviews(state, treeHash) {
-  return latestBy((state.reviews ?? []).filter((r) => r.treeHash === treeHash && !PLAN_REVIEWS.includes(r.kind)), 'kind');
+  return latestBy((state.reviews ?? []).filter((r) => r.treeHash === treeHash && !PLAN_REVIEWS.includes(r.kind) && !olderPlan(state, r)), 'kind');
+}
+
+/** G3: approval counts per planHash. A run that needs approval (as commands.mjs needsApproval, or a 3D plan) and was amended, or has
+ *  plan approvals that record a planHash, needs one of the current plan; an approval without a planHash (older runs) never matches. */
+function planChanged(state) {
+  const needs = state.mode !== 'quick' || (state.riskFlags ?? []).length > 0 || state.plan?.['3d'] === true;
+  const hashed = (state.approvals ?? []).filter((a) => a.action === 'plan' && a.planHash);
+  return needs && (hashed.length > 0 || state.planAmended === true) && !hashed.some((a) => a.planHash === state.planHash);
 }
 
 export function requiredReviews(state) {
@@ -28,7 +40,7 @@ export function requiredReviews(state) {
 
 /**
  * @param state run state
- * @param ctx {treeHash, configHash, required: string[], dependencyChanged: boolean}
+ * @param ctx {treeHash, configHash, required: string[], dependencyChanged: boolean, undeclared3d?: string[], undeclared3dError?: string|null}
  * @returns {{verdict:'VERIFIED'|'PARTIAL'|'BLOCKED'|'FAILED', reasons:string[], checks:Record<string,string>}}
  */
 export function verdict(state, ctx) {
@@ -56,6 +68,9 @@ export function verdict(state, ctx) {
   const tasks = state.plan?.tasks;
   if (!tasks) partial.push('no plan');
   else for (const t of tasks) if (t.status !== 'DONE') partial.push(`task ${t.id} is ${t.status}`);
+  // G3 (run 20261201-1556-f925, review F1, F8): an amend that went back to approval marks the run (approvalPending) until mis approve plan,
+  // whatever its hash (a plan set back to an older approved one included) and its state (a cancelled run included), so it stays PARTIAL
+  if (planChanged(state) || state.approvalPending === true) partial.push('plan changed after approval: mis approve plan');
   for (const [n, s] of req) if (s === 'STALE' || s === 'MISSING') partial.push(`required check ${n} is ${s === 'STALE' ? 'stale (code or config changed)' : 'not run'}`);
   for (const k of requiredReviews(state)) if (!reviews.has(k)) partial.push(`${k} review missing for current code`);
   for (const q of state.interview ?? []) if (q.impact === 'HIGH' && !q.answer) partial.push(`HIGH ambiguity ${q.id} unresolved`);
@@ -68,6 +83,10 @@ export function verdict(state, ctx) {
       : '.make-it-ship.json changed during the run without approval (ask the user: mis approve config)');
   }
   if (ctx.dependencyChanged && !(state.notes ?? []).some((n) => n.kind === 'dep')) partial.push('dependency manifest changed without a recorded reason (mis note dep)');
+  // G3 (run 20261201-1556-f925): 3D files or dependencies under a plan without "3d": true (verdictContext); a failed diff never reads as none
+  if (ctx.undeclared3dError) partial.push(`the undeclared-3D check could not run (${ctx.undeclared3dError}): fix the repository, then mis verdict again`);
+  const d3 = ctx.undeclared3d ?? [];
+  if (d3.length) partial.push(`3D in the change without "3d": true in the plan: ${d3.slice(0, 10).join(', ')}${d3.length > 10 ? ` and ${d3.length - 10} more` : ''}: amend the plan with mis plan set ("3d": true and the seven items; it goes back to approval), then mis approve plan`);
   if (partial.length) return { verdict: 'PARTIAL', reasons: partial, checks };
 
   return { verdict: 'VERIFIED', reasons: [], checks };

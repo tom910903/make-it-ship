@@ -86,6 +86,23 @@ test('resume of an unattended run awaiting approval names mis task <id> start fo
   assert.ok(a.next.includes('plan approval: mis approve plan'), a.next.join('\n'));
 });
 
+// G3 (run 20261201-1556-f925): an amended plan is never approved by the run itself. Before, an unattended run at AWAITING_APPROVAL always
+// resumed with the task start that records the approval; after an amend it names mis approve plan, as an attended run does.
+test('resume of an unattended run whose plan was amended names mis approve plan, not the task start', () => {
+  const dir = makeRepo({ '.make-it-ship.json': CFG });
+  const plan = (goal) => JSON.stringify({ goal, tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }, { id: 'T2', title: 'u', acceptance: ['b'] }] });
+  ok(mis(dir, ['start', '--input', 'x', '--unattended']));
+  ok(mis(dir, ['plan', 'set', '-'], { input: plan('g') }));
+  ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
+  ok(mis(dir, ['review', 'add', 'plan-critic', '-'], { input: 'VERDICT: ACCEPT\nBLOCKING: 0\nMAJOR: 0\n\nLooks fine.\n' }));
+  ok(mis(dir, ['task', 'T1', 'start'])); // records the plan approval itself (G10)
+  ok(mis(dir, ['plan', 'set', '-'], { input: plan('g, amended') }));
+  const r = ok(mis(dir, ['resume']));
+  assert.equal(r.state, 'AWAITING_APPROVAL');
+  assert.ok(r.next.includes('plan approval: mis approve plan'), r.next.join('\n'));
+  assert.ok(!r.next.some((n) => n.startsWith('unattended:')), r.next.join('\n'));
+});
+
 // G27: mis no longer blocks on a limit, so a limit block is one written before; it gets one suffix whatever the guard state (G15's
 // guard-off branch is gone). A mis block reason gets none.
 test('resume of a limit block left from before: one suffix in every guard state, for a runtime and a retry limit; a mis block gets none', () => {

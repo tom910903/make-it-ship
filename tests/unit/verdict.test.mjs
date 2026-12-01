@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { verdict, evidenceStatus } from '../../scripts/lib/verdict.mjs';
+import { verdict, evidenceStatus, currentReviews } from '../../scripts/lib/verdict.mjs';
 
 const T = 'tree1', C = 'cfg1';
 const ctx = { treeHash: T, configHash: C, required: ['unit', 'lint'], dependencyChanged: false };
@@ -68,9 +68,60 @@ test('verdict reports per-check status incl. MISSING', () => {
   assert.deepEqual(verdict(s, ctx).checks, { unit: 'PASS', lint: 'MISSING' });
 });
 
+// G3 (run 20261201-1556-f925): approval counts per planHash. Before, a run whose plan changed after (or without) its approval was
+// VERIFIED (run-k critic probe verdict-state.mjs); now it is PARTIAL until mis approve plan when the run needs approval (mode not
+// quick, risk flags, or "3d": true). A run never amended keeps today's verdict.
+const CHANGED = 'plan changed after approval: mis approve plan';
+const hashed = () => ({ ...base(), planHash: 'H2', reviews: [rev('spec', 0, { planHash: 'H2' }), rev('quality', 0, { planHash: 'H2' })] });
+for (const [name, mutate, reasons] of [
+  ['an approval of an older planHash only', (s) => { s.approvals = [{ action: 'plan', planHash: 'H1' }]; }, [CHANGED]],
+  ['amended, AWAITING_APPROVAL with every task DONE and no approvals', (s) => { Object.assign(s, { planAmended: true, state: 'AWAITING_APPROVAL', approvals: [] }); }, [CHANGED]],
+  ['amended, only an approval without planHash', (s) => { Object.assign(s, { planAmended: true, approvals: [{ action: 'plan' }] }); }, [CHANGED]],
+  ['amended, a quick run with risk flags', (s) => { Object.assign(s, { planAmended: true, mode: 'quick', riskFlags: ['auth'] }); s.reviews.push(rev('security', 0, { planHash: 'H2' })); }, [CHANGED]],
+  ['amended, a quick run with a 3D plan', (s) => { Object.assign(s, { planAmended: true, mode: 'quick' }); s.plan['3d'] = true; }, [CHANGED]],
+  ['amended, the current planHash approved', (s) => { Object.assign(s, { planAmended: true, approvals: [{ action: 'plan', planHash: 'H1' }, { action: 'plan', planHash: 'H2' }] }); }, []],
+  // G3 (run 20261201-1556-f925, review F1, F8): a plan set back to an older approved hash after an amend; the amend's mark (approvalPending,
+  // cleared only by mis approve plan), not the state, keeps the verdict PARTIAL, also once the run is cancelled
+  ['amended, approvalPending, AWAITING_APPROVAL, the current planHash approved before the amend', (s) => { Object.assign(s, { planAmended: true, approvalPending: true, state: 'AWAITING_APPROVAL', approvals: [{ action: 'plan', planHash: 'H2' }] }); }, [CHANGED]],
+  ['amended, approvalPending, CANCELLED, the current planHash approved before the amend', (s) => { Object.assign(s, { planAmended: true, approvalPending: true, state: 'CANCELLED', approvals: [{ action: 'plan', planHash: 'H2' }] }); }, [CHANGED]],
+  ['amended, no approvalPending (approved after the amend), CANCELLED', (s) => { Object.assign(s, { planAmended: true, state: 'CANCELLED', approvals: [{ action: 'plan', planHash: 'H1' }, { action: 'plan', planHash: 'H2' }] }); }, []],
+  ['never amended, no approvals', (s) => { s.approvals = []; }, []],
+  ['never amended, an approval without planHash', (s) => { s.approvals = [{ action: 'plan' }]; }, []],
+  ['amended, a quick run without risk flags, an older approval', (s) => { Object.assign(s, { planAmended: true, mode: 'quick', approvals: [{ action: 'plan', planHash: 'H1' }] }); }, []],
+  ['amended, the current planHash recorded by another action does not count',(s) => { Object.assign(s, { planAmended: true, approvals: [{ action: 'config', planHash: 'H2' }] }); }, [CHANGED]],
+]) {
+  test(`G3 verdict: ${name} → ${reasons.length ? 'PARTIAL, plan changed' : 'no plan-changed reason'}`, () => {
+    const s = hashed();
+    mutate(s);
+    const r = verdict(s, ctx);
+    assert.deepEqual([r.verdict, r.reasons], [reasons.length ? 'PARTIAL' : 'VERIFIED', reasons]);
+  });
+}
+
+test('G3: after an amend a spec, quality or security review counts only under the current planHash, so the amended criteria get reviewed; never amended, the tree decides as before', () => {
+  const s = { ...hashed(), riskFlags: ['auth'], planAmended: true, approvals: [{ action: 'plan', planHash: 'H2' }],
+    reviews: [rev('spec', 0, { planHash: 'H1' }), rev('quality', 0, { planHash: 'H1' }), rev('security', 2, { planHash: 'H1' })] };
+  assert.deepEqual(verdict(s, ctx).reasons, ['spec review missing for current code', 'quality review missing for current code', 'security review missing for current code']);
+  assert.equal(verdict({ ...s, planAmended: undefined }, ctx).verdict, 'FAILED', 'never amended: the older plan\'s blocking security review counts, as before');
+  s.reviews.push(rev('spec', 0, { planHash: 'H2' }), rev('quality', 0, { planHash: 'H2' }), rev('security', 0, { planHash: 'H2' }));
+  assert.deepEqual([verdict(s, ctx).verdict, [...currentReviews(s, T).keys()]], ['VERIFIED', ['spec', 'quality', 'security']]);
+});
+
 test('plan-level reviews (plan-critic, product) never count toward the code verdict', () => {
   const s = base();
   s.reviews.push({ kind: 'product', blocking: 1, major: 0, treeHash: T, planHash: 'old-plan' });
   s.reviews.push({ kind: 'plan-critic', blocking: 2, major: 0, treeHash: T });
   assert.equal(verdict(s, ctx).verdict, 'VERIFIED');
+});
+
+// G3 (run 20261201-1556-f925): Before, 3D in the change never touched the verdict; now the findings verdictContext lists under a plan
+// without "3d": true make it PARTIAL with one reason naming up to ten, and a failed diff is its own reason, without the amend guidance.
+test('G3: 3D findings make the verdict PARTIAL with one reason naming up to ten and the amend guidance; a failed undeclared-3D diff is its own reason', () => {
+  const judge = (c) => { const r = verdict(base(), { ...ctx, ...c }); return [r.verdict, r.reasons]; };
+  const found = 'abcdefghijkl'.split('').map((x) => `${x}.glb`);
+  assert.deepEqual(judge({ undeclared3d: found, undeclared3dError: null }), ['PARTIAL', ['3D in the change without "3d": true in the plan: a.glb, b.glb, c.glb, d.glb, e.glb, f.glb, g.glb, h.glb, i.glb, j.glb and 2 more: amend the plan with mis plan set ("3d": true and the seven items; it goes back to approval), then mis approve plan']]);
+  assert.deepEqual(judge({ undeclared3d: found.slice(0, 10) }), ['PARTIAL', ['3D in the change without "3d": true in the plan: a.glb, b.glb, c.glb, d.glb, e.glb, f.glb, g.glb, h.glb, i.glb, j.glb: amend the plan with mis plan set ("3d": true and the seven items; it goes back to approval), then mis approve plan']]);
+  assert.deepEqual(judge({ undeclared3d: ['package.json (three)'] }), ['PARTIAL', ['3D in the change without "3d": true in the plan: package.json (three): amend the plan with mis plan set ("3d": true and the seven items; it goes back to approval), then mis approve plan']]);
+  assert.deepEqual(judge({ undeclared3d: [], undeclared3dError: 'fatal: bad object 0123' }), ['PARTIAL', ['the undeclared-3D check could not run (fatal: bad object 0123): fix the repository, then mis verdict again']]);
+  assert.deepEqual(judge({ undeclared3d: [], undeclared3dError: null }), ['VERIFIED', []]);
 });

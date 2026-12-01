@@ -11,6 +11,8 @@ const PLAN = {
   goal: 'Add a greet() function', constraints: ['no new deps'],
   tasks: [{ id: 'T1', title: 'greet', acceptance: ['greet("a") returns "hi a"'] }],
 };
+// G3 (run 20261201-1556-f925): a plan with screens records its 3D decision, so the ui fixtures say "3d": false with a reason.
+const UI_PLAN = { ...PLAN, ui: true, '3d': false, '3dReason': 'a settings form gains nothing from 3D' };
 const CRITIC_OK = 'VERDICT: ACCEPT\nBLOCKING: 0\nMAJOR: 0\n\nLooks fine.\n';
 const CRITIC_BAD = 'VERDICT: REVISE\nBLOCKING: 1\nMAJOR: 0\n\nMissing tests.\n';
 
@@ -135,7 +137,12 @@ test('approve plan: gated by HIGH ambiguity and plan critic bound to current pla
   assert.match(s.approvals[0].treeHash, /^[0-9a-f]{40}$/);
   assert.equal(s.approvals[0].planHash, s.planHash);
   assert.ok(!('guardOff' in s.approvals[0]), 'the guard is on in the test home: no guardOff, as before');
-  no(mis(dir, ['plan', 'set', 'plan.json']), /EXECUTING/);
+  // G3 (run 20261201-1556-f925): Before, mis plan set was refused in EXECUTING; now it amends the running plan (plan.json differs from
+  // the approved plan2.json) and goes back to approval (mis-amend.test.mjs pins the amend path and a REPORTED run's refusal)
+  assert.equal(ok(mis(dir, ['plan', 'set', 'plan.json'])).state, 'AWAITING_APPROVAL');
+  assert.equal(state(dir).state, 'AWAITING_APPROVAL');
+  const ev = readEvents(loadRun(dir)).at(-1);
+  assert.deepEqual([ev.type, ev.amended], ['plan', true]);
 });
 
 // G13: with the guard off no guard question was shown, so mis approve marks the record and its event guardOff (apart from G10's auto).
@@ -200,7 +207,7 @@ test('unapproved execution is refused; quick low-risk skips approval', () => {
 });
 
 test('full mode: approval needs a product review of the current plan; UI plans also need a recorded design choice', () => {
-  const dir = setup({ ...PLAN, ui: true });
+  const dir = setup(UI_PLAN);
   ok(mis(dir, ['start', '--input', 'x']));
   ok(mis(dir, ['plan', 'set', 'plan.json']));
   ok(mis(dir, ['mode', 'set', 'full', '--reason', 'new app']));
@@ -218,7 +225,7 @@ test('full mode: approval needs a product review of the current plan; UI plans a
 // P1, user decision 2026-11-16: a Standard UI plan no longer approves without the light design step's note (this case approved it before).
 const LIGHT_NOTE = 'BRIEF: settings screen; the greeting first, then the form; loading, empty and error states\nSTACK: html-tailwind: forms, accessibility\n3D: none, a form gains nothing from it\n';
 const standardUi = () => {
-  const dir = setup({ ...PLAN, ui: true });
+  const dir = setup(UI_PLAN);
   ok(mis(dir, ['start', '--input', 'x']));
   ok(mis(dir, ['plan', 'set', 'plan.json']));
   ok(mis(dir, ['mode', 'set', 'standard', '--reason', 'feature']));
@@ -261,7 +268,7 @@ test('standard mode UI plan: the light step note is bound to the plan (the ident
   const dir = standardUi();
   ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE }));
   ok(mis(dir, ['plan', 'set', 'plan.json']));
-  write(dir, { 'plan3.json': { ...PLAN, ui: true, goal: 'Add greet with a settings screen' } });
+  write(dir, { 'plan3.json': { ...UI_PLAN, goal: 'Add greet with a settings screen' } });
   ok(mis(dir, ['plan', 'set', 'plan3.json']));
   ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
   no(mis(dir, ['approve', 'plan']), /light design step/);
@@ -270,19 +277,19 @@ test('standard mode UI plan: the light step note is bound to the plan (the ident
 });
 
 test('quick UI plans start without a design step, as before', () => {
-  const dir = setup({ ...PLAN, ui: true });
+  const dir = setup(UI_PLAN);
   ok(mis(dir, ['start', '--input', 'x']));
   ok(mis(dir, ['plan', 'set', 'plan.json']));
   ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'tiny']));
   assert.equal(ok(mis(dir, ['task', 'T1', 'start'])).state, 'EXECUTING');
 });
 
-const UI_DOC = (ui) => `# Plan: greet\n\n## Goal\nAdd greet().\n\n## UI\n${ui}\n\n## Tasks\n### T1: greet\n- greet("a") returns "hi a"\n\n## Acceptance criteria\n- covered by tests\n\n## Verification\n- \`npm test\`\n`;
+const UI_DOC = (ui, d3) => `# Plan: greet\n\n## Goal\nAdd greet().\n\n## UI\n${ui}\n\n${d3 ? `## 3D\n${d3}\n\n` : ''}## Tasks\n### T1: greet\n- greet("a") returns "hi a"\n\n## Acceptance criteria\n- covered by tests\n\n## Verification\n- \`npm test\`\n`;
 
 test('plan document: a ## UI section listing screens gives ui: true through mis plan check and mis start --plan; "none" gives no ui; an empty one is named', () => {
   const dir = setup();
   const doc = (n) => `docs/make-it-ship/plans/${n}.md`;
-  write(dir, { [doc('ui')]: UI_DOC('- Settings screen (web)'), [doc('none')]: UI_DOC('- none'), [doc('empty')]: UI_DOC('') });
+  write(dir, { [doc('ui')]: UI_DOC('- Settings screen (web)', 'none: a settings form gains nothing from 3D'), [doc('none')]: UI_DOC('- none'), [doc('empty')]: UI_DOC('') });
   assert.equal(ok(mis(dir, ['plan', 'check', doc('ui')])).ui, true);
   assert.equal(ok(mis(dir, ['plan', 'check', doc('none')])).ui, false);
   const empty = mis(dir, ['plan', 'check', doc('empty')]);
@@ -299,15 +306,115 @@ test('plan document: a ## UI section listing screens gives ui: true through mis 
   no(mis(dir, ['approve', 'plan']), /light design step/);
 });
 
+// G3 (run 20261201-1556-f925): "3d": true carries the seven-item proposal (3d.md 3.2). mis plan set refuses a ui plan without the 3D
+// decision and a proposal with a missing or malformed item, naming each; a 3D plan needs plan approval, as a risk flag does.
+const PROPOSAL = {
+  tier: { level: 4, belowFails: 'a turntable video cannot be turned by the user' },
+  tech: [{ platform: 'web', name: 'three.js', docs: 'https://threejs.org/docs/', version: 'r170' }],
+  assets: [{ what: 'lamp model', source: 'blender', path: 'assets/lamp.glb' }],
+  installs: ['three'],
+  budget: { fps: 60, assetMB: 5 },
+  fallback: { reducedMotion: 'the lamp stands still', unavailable: 'a still image of the lamp' },
+  checks: { 'qa-3d-drawn': 'run', 'qa-3d-motion': 'run', 'qa-3d-fallback': 'run', 'qa-3d-budget': 'run', 'qa-3d-model': 'run',
+    'qa-3d-input': 'n/a: the lamp only turns by itself', 'qa-3d-game': 'n/a: not a game', 'qa-3d-fps': 'blocked: no device' },
+};
+const PLAN_3D = { ...PLAN, ui: true, '3d': true, '3dProposal': PROPOSAL };
+const MISSING_3D = 'the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)';
+
+test('G3: mis plan set refuses a ui plan without the 3D decision and a 3D plan with a missing or malformed item, naming each; valid decisions are stored', () => {
+  const dir = setup();
+  ok(mis(dir, ['start', '--input', 'x']));
+  const refused = (p) => { const r = mis(dir, ['plan', 'set', '-'], { input: JSON.stringify(p) }); assert.equal(r.code, 1, r.out); return r.err; };
+  const invalid = (err) => `mis plan: plan invalid: ${err}\n`;
+  const proposal = (items) => ({ ...PLAN_3D, '3dProposal': { ...PROPOSAL, ...items } });
+  assert.equal(refused({ ...PLAN, ui: true }), invalid('ui: true needs the 3D decision: "3d": false with "3dReason", or "3d": true with "3dProposal"'));
+  const { tier, budget, ...rest } = PROPOSAL;
+  assert.equal(refused({ ...PLAN_3D, '3dProposal': rest }), invalid('3dProposal is missing: tier, budget'));
+  for (const [items, err] of [
+    [{ tier: { level: 1, belowFails: 'a still image is level 1' } }, '3dProposal.tier must be { level: a whole number 2 to 6, belowFails: a non-empty string }'],
+    [{ tech: [{ ...PROPOSAL.tech[0], docs: 'http://threejs.org/docs/' }] }, '3dProposal.tech must be a non-empty array of { platform, name, docs, version }, all non-empty strings, docs an https URL'],
+    [{ assets: [{ what: 'lamp model', source: 'a web shop' }] }, '3dProposal.assets must be a non-empty array of { what, source, path? }: source code, user, cc0 or blender, path a non-empty string when present'],
+    [{ installs: 'three' }, '3dProposal.installs must be an array of non-empty strings (it may be empty)'],
+    [{ budget: { fps: 0, assetMB: 5 } }, '3dProposal.budget must be { fps: a whole number above 0, assetMB: a number above 0 }'],
+    [{ fallback: { reducedMotion: 'the lamp stands still' } }, '3dProposal.fallback must be { reducedMotion, unavailable }, non-empty strings'],
+    [{ checks: { ...PROPOSAL.checks, 'qa-3d-drawn': 'n/a: nothing is drawn' } }, '3dProposal.checks.qa-3d-drawn must be "run" or "blocked: <reason>" (n/a only for qa-3d-input and qa-3d-game)'],
+  ]) assert.equal(refused(proposal(items)), invalid(err), Object.keys(items)[0]);
+  const { 'qa-3d-fps': fps, ...noFps } = PROPOSAL.checks;
+  assert.equal(refused(proposal({ checks: noFps })), invalid('3dProposal.checks is missing: qa-3d-fps'));
+  assert.equal(refused(proposal({ engine: 'three' })), invalid('unknown key: 3dProposal.engine'));
+  assert.equal(refused({ ...PLAN_3D, '3dReason': 'a lamp' }), invalid('"3dReason" goes only with "3d": false'));
+  assert.equal(refused({ ...UI_PLAN, '3dProposal': PROPOSAL }), invalid('"3dProposal" goes only with "3d": true'));
+  assert.equal(state(dir).plan, null, 'nothing was stored');
+  ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify(PLAN_3D) }));
+  assert.deepEqual([state(dir).plan['3d'], state(dir).plan['3dProposal']], [true, PROPOSAL]);
+  ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify(UI_PLAN) }));
+  assert.deepEqual([state(dir).plan['3d'], state(dir).plan['3dReason']], [false, 'a settings form gains nothing from 3D']);
+});
+
+test('G3: a "3d": true plan in quick mode is raised to standard with its own reason and needs plan approval; mis mode set quick is refused for it', () => {
+  const dir = setup(PLAN_3D);
+  ok(mis(dir, ['start', '--input', 'x']));
+  ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'small']));
+  const r = ok(mis(dir, ['plan', 'set', 'plan.json']));
+  assert.deepEqual([r.mode, r.state], ['standard', 'AWAITING_APPROVAL']);
+  assert.deepEqual(state(dir).modeReasons, ['small', 'raised to standard: a 3D plan ("3d": true)']);
+  no(mis(dir, ['mode', 'set', 'quick', '--reason', 'tiny']), /^mis mode: a 3D plan \("3d": true\) requires standard or full\n$/);
+  assert.equal(state(dir).mode, 'standard');
+  no(mis(dir, ['task', 'T1', 'start']), /plan approval required before execution \(mode standard\)/);
+  // with risk flags too: the risk-flag sentence as before, then the 3D one; the risk-flag refusal comes first
+  const both = setup({ ...PLAN_3D, riskFlags: ['security'] });
+  ok(mis(both, ['start', '--input', 'x']));
+  ok(mis(both, ['mode', 'set', 'quick', '--reason', 'small']));
+  ok(mis(both, ['plan', 'set', 'plan.json']));
+  assert.deepEqual(state(both).modeReasons, ['small', 'raised to standard: risk flags security', 'raised to standard: a 3D plan ("3d": true)']);
+  no(mis(both, ['mode', 'set', 'quick', '--reason', 'tiny']), /risk flags \(security\) require standard or full/);
+  // the plan before the mode: quick is refused, standard is fine
+  const later = setup(PLAN_3D);
+  ok(mis(later, ['start', '--input', 'x']));
+  ok(mis(later, ['plan', 'set', 'plan.json']));
+  no(mis(later, ['mode', 'set', 'quick', '--reason', 'tiny']), /a 3D plan \("3d": true\) requires standard or full/);
+  assert.equal(state(later).mode, null);
+  assert.equal(ok(mis(later, ['mode', 'set', 'standard', '--reason', 'a 3D screen'])).state, 'AWAITING_APPROVAL');
+});
+
+test('G3: mis plan check and mis start --plan read ## 3D: none: gives "3d": false with the reason, a json block the proposal; screens without it are refused', () => {
+  const dir = setup();
+  const doc = (n) => `docs/make-it-ship/plans/${n}.md`, SCREENS = '- Settings screen (web)';
+  const broken = '{ "tier": { "level": 4 }, }';
+  let parseError; try { JSON.parse(broken); } catch (e) { parseError = e.message; }
+  const { budget, ...noBudget } = PROPOSAL;
+  const json = (v) => `\`\`\`json\n${v}\n\`\`\``;
+  write(dir, { [doc('none')]: UI_DOC(SCREENS, 'none: a settings form gains nothing from 3D'), [doc('json')]: UI_DOC(SCREENS, json(JSON.stringify(PROPOSAL, null, 2))),
+    [doc('missing')]: UI_DOC(SCREENS), [doc('broken')]: UI_DOC(SCREENS, json(broken)), [doc('invalid')]: UI_DOC(SCREENS, json(JSON.stringify(noBudget))) });
+  for (const n of ['none', 'json']) assert.equal(ok(mis(dir, ['plan', 'check', doc(n)])).ok, true, n);
+  for (const [n, missing] of [['missing', MISSING_3D], ['broken', `${MISSING_3D}: the json block does not parse: ${parseError}`]]) {
+    const r = mis(dir, ['plan', 'check', doc(n)]);
+    assert.deepEqual([r.code, r.json?.missing], [1, [missing]], n);
+  }
+  const inv = mis(dir, ['plan', 'check', doc('invalid')]);
+  assert.deepEqual([inv.code, inv.json?.errors], [1, ['3dProposal is missing: budget']], 'a parsed proposal goes through validatePlan');
+  no(mis(dir, ['start', '--plan', doc('missing')]), /^mis start: plan document is missing: the 3D decision under ## 3D \("none: <why>" or a json block with the seven items\)\n$/);
+  no(mis(dir, ['start', '--plan', doc('invalid')]), /^mis start: plan invalid: 3dProposal is missing: budget\n$/);
+  no(mis(dir, ['status']), /no active run/);
+  ok(mis(dir, ['start', '--plan', doc('none')]));
+  let s = state(dir);
+  assert.deepEqual([s.plan.ui, s.plan['3d'], s.plan['3dReason'], '3dProposal' in s.plan], [true, false, 'a settings form gains nothing from 3D', false]);
+  ok(mis(dir, ['cancel']));
+  ok(mis(dir, ['start', '--plan', doc('json')]));
+  s = state(dir);
+  assert.deepEqual([s.plan.ui, s.plan['3d'], s.plan['3dProposal']], [true, true, PROPOSAL]);
+  no(mis(dir, ['mode', 'set', 'quick', '--reason', 'small']), /a 3D plan \("3d": true\) requires standard or full/);
+});
+
 test('full mode: product review and design choice are bound to the current plan (a plan change needs both again)', () => {
-  const dir = setup({ ...PLAN, ui: true });
+  const dir = setup(UI_PLAN);
   ok(mis(dir, ['start', '--input', 'x']));
   ok(mis(dir, ['plan', 'set', 'plan.json']));
   ok(mis(dir, ['mode', 'set', 'full', '--reason', 'new app']));
   ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
   ok(mis(dir, ['review', 'add', 'product', 'critic-ok.md']));
   ok(mis(dir, ['note', 'design', '-'], { input: 'variant B' }));
-  write(dir, { 'plan3.json': { ...PLAN, ui: true, goal: 'Add greet with a settings screen' } });
+  write(dir, { 'plan3.json': { ...UI_PLAN, goal: 'Add greet with a settings screen' } });
   ok(mis(dir, ['plan', 'set', 'plan3.json']));
   ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
   no(mis(dir, ['approve', 'plan']), /product review/);
@@ -380,13 +487,13 @@ test('unattended: mis task start is refused with the gate\'s own message while a
 });
 
 test('unattended: a Standard ui plan needs its light design note and a Full run its product review and design note before the approval is recorded', () => {
-  const dir = unattendedRun({ ...PLAN, ui: true });
+  const dir = unattendedRun(UI_PLAN);
   ok(mis(dir, ['review', 'add', 'plan-critic', 'critic-ok.md']));
   no(mis(dir, ['task', 'T1', 'start']), /light design step/);
   ok(mis(dir, ['note', 'design', '-'], { input: LIGHT_NOTE }));
   ok(mis(dir, ['task', 'T1', 'start']));
   assert.equal(autoPlan(state(dir)).length, 1);
-  const full = unattendedRun({ ...PLAN, ui: true }, 'full');
+  const full = unattendedRun(UI_PLAN, 'full');
   ok(mis(full, ['review', 'add', 'plan-critic', 'critic-ok.md']));
   no(mis(full, ['task', 'T1', 'start']), /product review of the current plan is missing/);
   ok(mis(full, ['review', 'add', 'product', 'critic-ok.md']));

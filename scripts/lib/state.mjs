@@ -15,12 +15,13 @@ export function newRunId(now = new Date()) {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}-${randomBytes(2).toString('hex')}`;
 }
 
-// §5.3. BLOCKED/CANCELLED reachable from any non-terminal state.
+// §5.3. BLOCKED/CANCELLED reachable from any non-terminal state. G3 (run 20261201-1556-f925): an amended plan (mis plan set in EXECUTING
+// or VERIFYING) goes back to AWAITING_APPROVAL when it needs approval.
 const NEXT = {
   PLANNING: ['AWAITING_APPROVAL', 'EXECUTING'],
   AWAITING_APPROVAL: ['PLANNING', 'EXECUTING'],
-  EXECUTING: ['VERIFYING'],
-  VERIFYING: ['EXECUTING', 'REPORTED'],
+  EXECUTING: ['VERIFYING', 'AWAITING_APPROVAL'],
+  VERIFYING: ['EXECUTING', 'REPORTED', 'AWAITING_APPROVAL'],
 };
 export const TERMINAL = ['REPORTED', 'BLOCKED', 'CANCELLED'];
 // SPEC_CHANGES (PROPOSALS b): a code review recorded after the report reopens it; nothing else leaves a terminal state.

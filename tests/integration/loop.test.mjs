@@ -277,6 +277,30 @@ test('at plan approval a gate check that did not run (refusal undefined) pauses 
   assert.deepEqual(d, { message: 'Make It Ship loop paused: run R1 is waiting for the user to approve the plan (mis approve plan). The loop resumes after that.' });
 });
 
+// G3 (run 20261201-1556-f925): an amended plan is never approved by the run itself. Before, an unattended run at AWAITING_APPROVAL kept
+// going (its next mis task start recorded the approval); after an amend it takes the attended approval path, by the guard and
+// plan-approval settings.
+test('an unattended run whose plan was amended takes the attended approval path at AWAITING_APPROVAL: it pauses while a gate refuses and is sent to mis approve plan once they pass', () => {
+  const at = (planAmended) => loopDecision({ active: true, task: 'x', iteration: 0, max: 20 }, { state: { runId: 'R1', state: 'AWAITING_APPROVAL', unattended: true, planAmended } }, null, false, false, undefined);
+  assert.deepEqual(at(true), { message: 'Make It Ship loop paused: run R1 is waiting for the user to approve the plan (mis approve plan). The loop resumes after that.' });
+  assert.equal(at(undefined).iterate, 1, 'never amended: it goes on, as before (G10)');
+  const dir = makeRepo(), CRITIC = 'VERDICT: ACCEPT\nBLOCKING: 0\nMAJOR: 0\n\nLooks fine.\n';
+  const m = (args, input) => ok(mis(dir, args, { input }));
+  const plan = (goal) => JSON.stringify({ goal, tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }, { id: 'T2', title: 'u', acceptance: ['b'] }] });
+  m(['loop', 'start', 'x']); m(['start', '--input', 'x', '--unattended']);
+  m(['plan', 'set', '-'], plan('g')); m(['mode', 'set', 'standard', '--reason', 'r']); m(['review', 'add', 'plan-critic', '-'], CRITIC);
+  m(['task', 'T1', 'start']); // records the plan approval itself (G10)
+  assert.equal(m(['plan', 'set', '-'], plan('g, amended')).state, 'AWAITING_APPROVAL');
+  for (const [name, env] of homes()) {
+    const p = stop(dir, {}, env);
+    assert.equal(p?.decision, undefined, `${name}: waits for the user`);
+    assert.match(p.systemMessage, /waiting for plan approval and mis approve plan refuses \(plan-critic review for the current plan is missing/, name);
+  }
+  m(['review', 'add', 'plan-critic', '-'], CRITIC);
+  assert.match(stop(dir).reason, /LOOP 1\/20[\s\S]*is waiting for plan approval and its gates pass\. Show the user the plan, then run mis approve plan, which the user confirms in the guard's dialog\./);
+  assert.match(stop(dir, {}, bothOff()).reason, /LOOP 2\/20[\s\S]*The guard and plan approval are off, so show the user the plan, then run mis approve plan with no question/);
+});
+
 // G27: no limit blocks a run any more, so the loop goes on past a retry or a runtime limit; a BLOCKED run (mis block, or a limit block
 // left from before) pauses for the user in every guard state, with no runtime-limit lift.
 test('the loop goes on past a retry limit and a runtime limit; mis block and a limit block left from before pause for the user, in every guard state', () => {

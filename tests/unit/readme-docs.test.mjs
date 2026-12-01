@@ -345,3 +345,125 @@ test('docs/manual-checks (en, ko): check 12 runs mis 3d blender with a real Blen
   assert.match(sec(en), /^Pass: 1 to 4 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
   assert.match(sec(ko), /^통과: 갖춘 도구로 1부터 4까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
 });
+
+// G3 (run 20261201-1556-f925): Before, the reference had no 3D plan contract; now it has, read the same way in both languages, a 3D
+// decision bullet with its 3D checks and undeclared-3D sub-bullets, an amend bullet, and an edit to each line that the contract changes
+// (the plan and spec bullet, step 4, the unattended runs, step 6, the keywords, the loop). Each part holds the same code spans in both
+// languages, and they name the messages, fields and checks exactly as T1-T4 built them.
+const codeSpans = (t) => [...t.matchAll(/`[^`\n]+`/g)].map((m) => m[0]).sort();
+function contract3d(f, [d3, checks, undeclared, amend, plan, approval, unattended, qa, keywords, loop]) {
+  const t = readFileSync(join(ROOT, f), 'utf8'), line = (s, start) => s.split('\n').find((l) => l.startsWith(start)) ?? '';
+  const block = (start) => { const i = t.indexOf(`\n${start}`); return i < 0 ? '' : t.slice(i + 1, t.indexOf('\n- ', i + 1)); }; // the bullet and its sub-bullets
+  const b = block(d3);
+  return { d3: b.split('\n')[0], checks: line(b, checks), undeclared: line(b, undeclared), amend: block(amend), plan: line(t, plan), approval: line(t, approval),
+    unattended: line(t, unattended), qa: line(t, qa), keywords: line(t, keywords), loop: line(t, loop) };
+}
+const reference3d = () => [
+  contract3d('docs/reference.md', ['- **3D decision:** ', '  - **3D checks:** ', '  - **Undeclared 3D:** ', '- **Amending a running plan:** ', '- **Plan and spec:** ', '4. **Plan critique',
+    '   **Unattended runs:** ', '6. **Verify and QA.** ', '- **Keywords in your prompt:** ', '- **Persistent loop:** ']),
+  contract3d('docs/reference.ko.md', ['- **3D 결정:** ', '  - **3D 검사:** ', '  - **선언하지 않은 3D:** ', '- **실행 중인 계획 고치기:** ', '- **계획과 스펙:** ', '4. **계획 비평',
+    '   **무인 실행:** ', '6. **검증과 QA.** ', '- **프롬프트 키워드:** ', '- **지속 루프:** '])];
+/** Each part is there in both languages with the same code spans, the names are among them, and each [part, en, ko] sentence is in its language. */
+function assertContract([en, ko], parts, names, says) {
+  for (const k of parts) { assert.ok(en[k], `en: ${k}`); assert.ok(ko[k], `ko: ${k}`); assert.deepEqual(codeSpans(ko[k]), codeSpans(en[k]), `${k}: the same code spans in both languages`); }
+  for (const [k, ss] of Object.entries(names)) for (const s of ss) assert.ok(codeSpans(en[k]).includes(s), `${k}: ${s}`);
+  for (const [k, e, kk] of says) { assert.ok(en[k].includes(e), `en ${k}: ${e}`); assert.ok(ko[k].includes(kk), `ko ${k}: ${kk}`); }
+}
+const spansOf = (words) => words.split(' ').map((w) => `\`${w}\``);
+
+// The pinned ## UI sentences (:40) stay word for word and the plan document's ## 3D section follows them; the 3D decision bullet gives
+// the "3d" field with its seven-item proposal (T1), the refusals and the quick raise; step 6's qa-* rule (:22) gains the qa-3d-* exception
+// (T4) and the ui hint (:57) the "3d" decision (T5's keywords.mjs).
+test('docs/reference (en, ko): the ## 3D section of a plan document right after the pinned ## UI sentences, the "3d" field with its seven-item proposal, the quick raise, the qa-3d-* exception to the qa-* rule and the ui hint naming "3d"', () => {
+  const [en, ko] = reference3d();
+  const UI = ['A `## UI` section (or `## 화면`) that lists the screens the work builds or changes gives the plan `ui: true`, which `mis plan check` reports as `ui`; a section that says only `none` (or `없음`) means no UI, and an empty one, `none` with more text on its line, or a single line starting with `N/A`, `해당 없음`, `해당사항 없음` or `No UI` (`- No UI changes` too) is reported missing, never read as no UI: write `none`. A real screen whose name starts that way needs the platform first (`- Web: No UI mode toggle`) or a second screen line.',
+    '작업이 만들거나 바꾸는 화면을 나열한 `## UI`(또는 `## 화면`) 절이 있으면 계획이 `ui: true`가 되고, `mis plan check`가 이를 `ui`로 보여 줍니다. `none`(또는 `없음`)만 쓰면 UI가 없는 것이고, 빈 절, 같은 줄에 다른 말이 붙은 `none`, `N/A`·`해당 없음`·`해당사항 없음`·`No UI`로 시작하는 한 줄(`- No UI changes`도)은 UI 없음으로 읽지 않고 빠진 항목으로 보고합니다. UI가 없으면 `none`이라고 쓰세요. 이름이 그렇게 시작하는 실제 화면이면 플랫폼을 앞에 쓰거나(`- Web: No UI mode toggle`) 화면 줄을 하나 더 쓰세요.'];
+  assert.ok(en.plan.includes(UI[0]), 'en: the ## UI sentences, word for word'); assert.ok(ko.plan.includes(UI[1]), 'ko: the ## UI sentences, word for word');
+  assert.ok(en.plan.includes(`${UI[0]} A plan that lists screens also needs a \`## 3D\` section with its 3D decision (see **3D decision**): `), 'en: ## 3D right after ## UI');
+  assert.ok(ko.plan.includes(`${UI[1]} 화면을 나열한 계획에는 3D 결정을 담은 \`## 3D\` 절도 있어야 합니다(**3D 결정** 참고). `), 'ko: ## 3D right after ## UI');
+  assertContract([en, ko], ['plan', 'd3', 'qa', 'keywords'], {
+    plan: ['`none: <why>`', '`없음: <why>`', '`json`', '`the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)`', '`mis start --plan`'],
+    d3: [...spansOf('tier tech assets installs budget fallback checks code user cc0 blender'), '`"3d": false`', '`"3dReason"`', '`"3d": true`', '`"3dProposal"`', '`{ level, belowFails }`',
+      '`{ platform, name, docs, version }`', '`{ what, source, path }`', '`{ fps, assetMB }`', '`{ reducedMotion, unavailable }`', '`3dProposal is missing: tier, budget`',
+      '`ui: true needs the 3D decision: "3d": false with "3dReason", or "3d": true with "3dProposal"`', '`raised to standard: a 3D plan ("3d": true)`', '`a 3D plan ("3d": true) requires standard or full`'],
+  }, [
+    ['plan', 'one line `none: <why>` (or `없음: <why>`) gives `"3d": false` with that reason as `"3dReason"`, and a fenced code block tagged `json` holding the proposal object gives `"3d": true` with it as `"3dProposal"`',
+      '`none: <why>`(또는 `없음: <why>`) 한 줄이면 그 이유를 `"3dReason"`으로 하는 `"3d": false`가 되고, 제안 객체를 담은 `json` 태그의 코드 블록이면 그 객체를 `"3dProposal"`로 하는 `"3d": true`가 되며'],
+    ['plan', '`mis plan check` reports `the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)` missing and `mis start --plan` refuses the plan.',
+      '`mis plan check`가 `the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)`를 빠진 항목으로 보고하고, `mis start --plan`은 그 계획을 거부합니다.'],
+    ['d3', '`mis plan set` refuses it otherwise (`ui: true needs the 3D decision: "3d": false with "3dReason", or "3d": true with "3dProposal"`)',
+      '기록이 없으면 `mis plan set`이 거부하고(`ui: true needs the 3D decision: "3d": false with "3dReason", or "3d": true with "3dProposal"`)'],
+    ['d3', '`"3d": true` takes `"3dProposal"`, an object with exactly seven keys: `tier`', '`"3d": true`에는 정확히 일곱 키를 가진 객체 `"3dProposal"`을 함께 씁니다: `tier`'],
+    ['d3', 'One error names every missing key (`3dProposal is missing: tier, budget`)', '빠진 키는 오류 하나에 모두 적고(`3dProposal is missing: tier, budget`)'],
+    ['d3', 'A `"3d": true` plan in Quick is raised to Standard, with `raised to standard: a 3D plan ("3d": true)` among the mode reasons, so it needs plan approval, and `mis mode set quick` refuses it (`a 3D plan ("3d": true) requires standard or full`).',
+      'Quick의 `"3d": true` 계획은 모드 이유에 `raised to standard: a 3D plan ("3d": true)`가 붙으며 Standard로 올라가므로 계획 승인이 필요하고, `mis mode set quick`은 이를 거부합니다(`a 3D plan ("3d": true) requires standard or full`).'],
+    ['qa', 'even before it is defined (MISSING). The eight `qa-3d-*` checks are the exception: only a `"3d": true` plan requires them, those its `checks` marks `run`',
+      '(정의하기 전에도 필수이며 그동안 MISSING). 여덟 개의 `qa-3d-*` check는 예외입니다. `"3d": true` 계획이 `checks`에서 `run`으로 표시한 것만 필수이고'],
+    ['keywords', 'gets the short `ui` hint: set `ui: true` and the 3D decision `"3d"` (false with a reason, or true with the seven items) in the plan, the light design step in Standard',
+      '짧은 `ui` 힌트가 붙습니다: 계획에 `ui: true`와 3D 결정 `"3d"`(이유와 함께 false, 또는 일곱 항목과 함께 true), Standard에서는 가벼운 디자인 단계'],
+  ]);
+});
+
+// T4: the eight checks with run, blocked and n/a, required only as a 3D plan marks them run (critic round 1: a required list does not
+// make one required), and mis qa detect's threeDChecks with its limits (proposed without Chrome; review F3: an unreadable run state gives
+// the output as before). T3: the file kinds and dependency names of the undeclared-3D refusal, its two reasons, and what it does not see.
+test('docs/reference (en, ko): the 3D checks (the eight names, run, blocked and n/a, never required by a definition or a required list, mis qa detect threeDChecks) and the undeclared-3D refusal with its file kinds, dependency names and limits', () => {
+  assertContract(reference3d(), ['checks', 'undeclared'], {
+    checks: [...spansOf('qa-3d-drawn qa-3d-motion qa-3d-fallback qa-3d-budget qa-3d-model qa-3d-input qa-3d-game qa-3d-fps run required.quick required.standard required.full threeDChecks needsScript webgl.available webgl.software'),
+      '`blocked: <reason>`', '`n/a: <reason>`', '`required check qa-3d-<x> is not run`', '`판정에는 반영되지 않음`', '`node qa/3d-<x>.mjs`', '`blocked: no device`', '`mis browse webgl`', '`mis android gfx`'],
+    undeclared: [...spansOf('.glb .gltf .usdz .usd .usda .usdc .fbx .obj .blend three @react-three/ @google/model-viewer @types/three three-stdlib io.github.sceneview com.google.android.filament com.google.ar RealityKit SceneKit ARKit libs.versions.toml Podfile Package.swift @import'),
+      '`3D in the change without "3d": true in the plan: <up to ten findings>[ and N more]: amend the plan with mis plan set ("3d": true and the seven items; it goes back to approval), then mis approve plan`',
+      '`the undeclared-3D check could not run (<message>): fix the repository, then mis verdict again`'],
+  }, [
+    ['checks', 'one value: `run`, `blocked: <reason>` (this machine cannot run it) or `n/a: <reason>` (only `qa-3d-input`, a scene without input, and `qa-3d-game`, not a game)',
+      '값 하나를 줍니다: `run`, `blocked: <reason>`(이 컴퓨터에서 돌릴 수 없음), `n/a: <reason>`(입력이 없는 장면의 `qa-3d-input`과 게임이 아닌 앱의 `qa-3d-game`만)'],
+    ['checks', 'In that run each `run` check is required, defined or not (until it has run, the verdict says `required check qa-3d-<x> is not run`)',
+      '그 run에서 `run`인 check는 정의 여부와 상관없이 모두 필수이며, 실행하기 전까지 판정에 `required check qa-3d-<x> is not run`이 나옵니다'],
+    ['checks', 'report section 6 lists it with its reason as not counted (`판정에는 반영되지 않음`), so a plan that marks `qa-3d-fps` blocked can still be VERIFIED',
+      '보고서 6절이 그 이유와 함께 판정에 넣지 않는 항목으로 적으므로(`판정에는 반영되지 않음`), `qa-3d-fps`를 blocked로 둔 계획도 VERIFIED가 될 수 있습니다'],
+    ['checks', 'Nothing else makes one of these eight required: not being defined, and, unlike `qa-a11y` and `qa-layout`, not being named in `required.quick`, `required.standard` or `required.full`.',
+      '그 밖의 어떤 것도 이 여덟 check를 필수로 만들지 않습니다: 정의되어 있어도, 그리고 `qa-a11y`, `qa-layout`과 달리 `required.quick`, `required.standard`, `required.full`에 이름이 있어도 필수가 아닙니다.'],
+    ['checks', 'While the current run is not finished (not REPORTED, BLOCKED or CANCELLED) and its plan has `"3d": true`, `mis qa detect` adds `threeDChecks`',
+      '현재 run이 끝나지 않았고(REPORTED, BLOCKED, CANCELLED가 아님) 그 계획이 `"3d": true`이면 `mis qa detect`가 `threeDChecks`를 덧붙입니다'],
+    ['checks', 'otherwise its entry suggests `blocked: no device`', '대상이 없으면 그 항목은 `blocked: no device`를 제안합니다'],
+    ['checks', 'The web methods are proposed even without Chrome, and a check script cannot report BLOCKED, so a check this machine cannot run is marked `blocked: <reason>` in the plan',
+      '웹 방법은 Chrome이 없어도 제안되는데 check 스크립트는 BLOCKED를 보고할 수 없으므로, 이 컴퓨터에서 돌릴 수 없는 check는 계획에 `blocked: <reason>`으로 적습니다'],
+    ['checks', 'Without such a run, or when the run state cannot be read, `mis qa detect` gives the output as before.', '그런 run이 없거나 run 상태를 읽을 수 없으면 `mis qa detect`의 출력은 전과 같습니다.'],
+    ['undeclared', 'under a plan without `"3d": true`, the verdict looks for 3D in the change from the run\'s base commit to the current tree, untracked files included',
+      '`"3d": true`가 없는 계획에서는 판정이 run의 기준 커밋부터 현재 트리까지의 변경(추적하지 않는 파일 포함)에서 3D를 찾습니다'],
+    ['undeclared', 'A version bump of an existing `three` line counts too, as does a modified `.glb`.', '이미 있던 `three` 줄의 버전을 올리기만 해도, `.glb`를 고치기만 해도 셉니다.'],
+    ['undeclared', 'When the check\'s git diff fails, the reason is `the undeclared-3D check could not run (<message>): fix the repository, then mis verdict again` instead, never a pass.',
+      '이 검사의 git diff가 실패하면 그 대신 `the undeclared-3D check could not run (<message>): fix the repository, then mis verdict again`이 사유가 되며, 통과로 치지 않습니다.'],
+    ['undeclared', 'Not seen: gitignored 3D files, three.js loaded from a CDN or an importmap (JS and TS source is not read), a change only to a lockfile, dependencies in a `Podfile` or `Package.swift`, an Objective-C `@import`, and the added lines of a manifest whose path git quotes',
+      '찾지 못하는 것: gitignore된 3D 파일, CDN이나 importmap으로 불러온 three.js(JS와 TS 소스는 읽지 않음), 잠금 파일만 바뀐 경우, `Podfile`이나 `Package.swift`의 의존성, Objective-C의 `@import`, git이 경로를 따옴표로 감싸는 매니페스트'],
+  ]);
+});
+
+// T2: the amend path back to approval with its rules, and the guard-scope known limit next to it (constraint 2, item Q11); each
+// no-waiting sentence gains the amended-plan exception: step 4 (:19), the unattended runs (:20, with critic round 2 note 11: with plan
+// approval and the guard both off mis approve plan asks nothing, recorded guardOff) and the loop (:58, T5), all kept word for word.
+test('docs/reference (en, ko): amending a running plan (back to approval, kept tasks, PARTIAL until mis approve plan, no lowering to quick, reviews under the amended plan, the guard-scope known limit) and the amended-plan exception after each no-waiting sentence', () => {
+  assertContract(reference3d(), ['amend', 'approval', 'unattended', 'loop'], {
+    amend: [...spansOf('id title acceptance files dependsOn'), '`mis plan set`', '`this is the current plan (same planHash): nothing changed`', '`amended: true`', '`mis approve plan`', '`mis mode set quick`',
+      '`plan changed after approval: mis approve plan`', '`an approved run cannot be lowered to quick`', '`이전 계획 기준(무효)`'],
+    unattended: ['`plan approval required before execution`', '`guardOff`', '`Unattended: the plan was amended during the run, so the approval is no longer recorded automatically (mis approve plan)`'],
+  }, [
+    ['amend', '`mis plan set` also works in EXECUTING and VERIFYING (REPORTED, BLOCKED and CANCELLED still refuse), where it amends the plan',
+      '`mis plan set`은 EXECUTING과 VERIFYING에서도 동작하며(REPORTED, BLOCKED, CANCELLED는 여전히 거부), 이때는 계획을 고칩니다'],
+    ['amend', 'keeps its status and attempts, a new or changed task starts as TODO', '상태와 시도 횟수를 유지하고, 새 작업이나 바뀐 작업은 TODO로 시작하며'],
+    ['amend', 'the run goes back to AWAITING_APPROVAL', 'run은 AWAITING_APPROVAL로 돌아갑니다'],
+    ['amend', 'until a plan approval records the current plan, `mis verdict`, `mis report` and `mis ship` say PARTIAL (`plan changed after approval: mis approve plan`)',
+      '현재 계획을 기록한 계획 승인이 생기기 전까지 `mis verdict`, `mis report`, `mis ship`은 PARTIAL입니다(`plan changed after approval: mis approve plan`)'],
+    ['amend', 'then counts only when it was recorded under the current plan, so the amended criteria get reviewed', '현재 계획에서 기록한 것만 인정되므로 고친 기준도 리뷰를 받습니다'],
+    ['amend', '`mis mode set quick` is refused in a run that was approved or amended (`an approved run cannot be lowered to quick`)', '승인받았거나 고친 run에서는 `mis mode set quick`이 거부되고(`an approved run cannot be lowered to quick`)'],
+    ['amend', 'Known limit: with the guard on, an amend widens the guard\'s file scope at once, because the guard reads the current plan, so edits to the amended plan\'s new files do not ask before the re-approval; the verdict stays PARTIAL until `mis approve plan`.',
+      '알려진 한계: guard가 켜져 있으면 guard가 현재 계획을 읽기 때문에 고치는 즉시 guard의 파일 범위가 넓어지므로, 고친 계획에 새로 들어간 파일은 다시 승인받기 전에도 묻지 않고 고칠 수 있습니다. 판정은 `mis approve plan` 전까지 PARTIAL로 남습니다.'],
+    ['approval', 'as before. The one exception is an amended plan (`mis plan set` during execution, see **Amending a running plan**), which goes back to approval once.',
+      '전처럼 `mis approve continue`로 풉니다. 예외는 고친 계획(실행 중의 `mis plan set`, **실행 중인 계획 고치기** 참고) 하나뿐이며, 이 계획은 승인 단계로 한 번 돌아갑니다.'],
+    ['unattended', 'until then it refuses with the failing gate\'s message. Exception: an amended plan (`mis plan set` during execution, see **Amending a running plan**) goes back to approval once, and an unattended run does not record that approval itself',
+      '그전에는 통과하지 못한 게이트의 메시지로 거부합니다. 예외: 고친 계획(실행 중의 `mis plan set`, **실행 중인 계획 고치기** 참고)은 승인 단계로 한 번 돌아가며, 무인 실행은 그 승인을 스스로 기록하지 않습니다.'],
+    ['unattended', 'only with plan approval and the guard both off does it ask nothing, recorded with no guard question (`guardOff`)', '계획 승인 확인과 guard가 모두 꺼져 있을 때만 묻지 않고 guard 질문 없이 기록됩니다(`guardOff`)'],
+    ['loop', 'it records its own approval. Exception: once its plan is amended (`mis plan set` during execution) it does not record that approval itself, so at plan approval the loop treats it as an attended run.',
+      '계획 승인에서 기다리지 않습니다. 예외: 계획을 고친 뒤(실행 중의 `mis plan set`)에는 그 승인을 스스로 기록하지 않으므로, 계획 승인 단계에서 루프는 이 run을 사용자가 있는 run처럼 다룹니다.'],
+  ]);
+});

@@ -12,6 +12,8 @@ const UNIT = { unit: { argv: ['node', '-e', '0'] } };
 const UI = { 'qa-a11y': { argv: ['node', '-e', '0'] }, 'qa-layout': { argv: ['node', '-e', '0'] } };
 const WEB = { 'index.html': '<!doctype html><title>x</title>\n' };
 const PLAN = { goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] };
+// G3 (run 20261201-1556-f925): a plan with screens records its 3D decision, so the ui fixtures say "3d": false with a reason.
+const UI_PLAN = { ui: true, '3d': false, '3dReason': 'flat screens gain nothing from 3D' };
 
 function run(files, plan, mode) {
   const dir = makeRepo(files);
@@ -24,7 +26,7 @@ const setMode = (dir, mode) => ok(mis(dir, ['mode', 'set', mode, '--reason', 'r'
 const required = (dir) => Object.keys(ok(mis(dir, ['verdict'])).checks).sort();
 
 test('a Standard or Full run with ui: true on a web repo requires qa-a11y and qa-layout before they are defined (MISSING gives PARTIAL); Quick does not', () => {
-  const dir = run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...WEB }, { ui: true }, 'quick');
+  const dir = run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...WEB }, UI_PLAN, 'quick');
   assert.deepEqual(required(dir), ['unit'], 'quick');
   for (const mode of ['standard', 'full']) {
     setMode(dir, mode);
@@ -43,7 +45,7 @@ test('qa-a11y and qa-layout defined: a run without ui: true (Standard, Full, als
     assert.deepEqual(required(dir), ['unit'], `quick ${JSON.stringify(req)}`);
     for (const mode of ['standard', 'full']) { setMode(dir, mode); assert.deepEqual(required(dir), ['qa-web', 'unit'], `${mode} without ui ${JSON.stringify(req)}`); }
   }
-  const noWeb = run({ '.make-it-ship.json': { version: 1, checks: { ...UNIT, ...UI } } }, { ui: true }, 'quick');
+  const noWeb = run({ '.make-it-ship.json': { version: 1, checks: { ...UNIT, ...UI } } }, UI_PLAN, 'quick');
   assert.deepEqual(required(noWeb), ['unit'], 'quick with ui');
   for (const mode of ['standard', 'full']) { setMode(noWeb, mode); assert.deepEqual(required(noWeb), ['qa-a11y', 'qa-layout', 'unit'], `${mode} with ui, no web surface`); }
   const std = run({ '.make-it-ship.json': { version: 1, checks: { ...UNIT, ...UI }, required: { standard: ['unit', 'qa-a11y', 'qa-layout'] } } }, {}, 'standard');
@@ -81,7 +83,7 @@ test('UI files added or edited under a plan without ui: true: mis verdict and mi
 });
 
 test('a ui: true plan gets no UI-file warning', () => {
-  const dir = run({ '.make-it-ship.json': { version: 1, checks: UNIT } }, { ui: true }, 'quick');
+  const dir = run({ '.make-it-ship.json': { version: 1, checks: UNIT } }, UI_PLAN, 'quick');
   write(dir, { 'src/app.tsx': 'export {};\n' });
   assert.deepEqual(ok(mis(dir, ['verdict'])).warnings, []);
 });
@@ -102,7 +104,7 @@ test('the UI-file warning names a non-ASCII path and the new path of a rename', 
 const TAURI = { 'src-tauri/tauri.conf.json': { productName: 't', build: { frontendDist: '../src' } }, 'src/index.html': '<!doctype html><title>x</title>\n' };
 
 test('a Tauri repository (G2): a Standard ui: true run lists qa-web, qa-a11y and qa-layout as missing; a Standard run without ui requires qa-web and unit only', () => {
-  const v = ok(mis(run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...TAURI }, { ui: true }, 'standard'), ['verdict']));
+  const v = ok(mis(run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...TAURI }, UI_PLAN, 'standard'), ['verdict']));
   assert.deepEqual(Object.keys(v.checks).sort(), ['qa-a11y', 'qa-layout', 'qa-web', 'unit']);
   for (const n of ['qa-web', 'qa-a11y', 'qa-layout']) {
     assert.equal(v.checks[n], 'MISSING', n);
@@ -114,5 +116,5 @@ test('a Tauri repository (G2): a Standard ui: true run lists qa-web, qa-a11y and
 // G2, user decision Q2: Android's qa-a11y is only proposed (mis qa detect); unlike the web's (P1), a ui run requires it once it is defined.
 test('an Android app (G2): a Standard ui: true run does not require qa-a11y before it is defined', () => {
   const android = { 'settings.gradle.kts': '', gradlew: '#!/bin/sh\n', 'app/build.gradle.kts': 'plugins { id("com.android.application") }\n' };
-  assert.deepEqual(required(run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...android }, { ui: true }, 'standard')), ['qa-android', 'unit']);
+  assert.deepEqual(required(run({ '.make-it-ship.json': { version: 1, checks: UNIT }, ...android }, UI_PLAN, 'standard')), ['qa-android', 'unit']);
 });

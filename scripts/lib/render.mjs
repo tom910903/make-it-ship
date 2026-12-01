@@ -1,8 +1,9 @@
 // Human-readable status and report (templates/report.md).
 import { readFileSync } from 'node:fs';
-import { evidenceStatus, currentReviews, requiredReviews, verdict } from './verdict.mjs';
+import { evidenceStatus, currentReviews, requiredReviews, verdict, olderPlan } from './verdict.mjs';
 import { renderDebt } from './debt.mjs';
 import { REPORT_DIR } from './tree-hash.mjs';
+import { THREE_D_CHECKS } from './config.mjs';
 
 const latestEvidence = (state) => new Map((state.evidence ?? []).map((e) => [e.check, e]));
 // approvals mis recorded by itself: an unattended run's 'plan' once the gates passed (G10), every run's 'continue' per runtime extension (G27)
@@ -15,7 +16,10 @@ export function renderStatus(s, ctx) {
   L.push(`MIS run ${s.runId} · ${s.state} · mode ${s.mode ?? 'unset'}${s.modeReasons?.length ? ` (${s.modeReasons.join('; ')})` : ''}`);
   if (s.plan) L.push(`Goal: ${s.plan.goal}`);
   if (s.riskFlags?.length) L.push(`Risk flags: ${s.riskFlags.join(', ')}`);
-  if (s.unattended) L.push('Unattended: the plan approval is recorded automatically (by the first mis task <id> start or mis worktree add <id>, once the gates pass)');
+  // G3 (run 20261201-1556-f925): an amended plan is never approved by the run itself, so an amended unattended run asks like an attended one
+  const asks = !s.unattended || s.planAmended === true;
+  if (s.unattended) L.push(asks ? 'Unattended: the plan was amended during the run, so the approval is no longer recorded automatically (mis approve plan)'
+    : 'Unattended: the plan approval is recorded automatically (by the first mis task <id> start or mis worktree add <id>, once the gates pass)');
   L.push(`Runtime extensions: ${autoApprovals(s, 'continue').length} (a run past its deadline extends it itself)`);
   const off = guardOffCount(s); // ctx.guardOn, ctx.planApprovalOn: the settings as mis status read them
   // G21: with either on mis approve plan asks, so only with both off is it recorded with no guard question (approve continue and
@@ -52,7 +56,7 @@ export function renderStatus(s, ctx) {
   const decide = [];
   // G21: mis approve plan asks with the guard or plan approval on, and runs with no guard question only with both off (either way the
   // loop has the agent run it once the gates pass)
-  if (s.state === 'AWAITING_APPROVAL' && !s.unattended) decide.push(`approve the plan (mis approve plan${ctx.guardOn || ctx.planApprovalOn ? '' : '; the guard and plan approval are off, so it runs with no guard question'})`);
+  if (s.state === 'AWAITING_APPROVAL' && asks) decide.push(`approve the plan (mis approve plan${ctx.guardOn || ctx.planApprovalOn ? '' : '; the guard and plan approval are off, so it runs with no guard question'})`);
   for (const q of open) if (q.impact === 'HIGH') decide.push(`answer ${q.id}: ${q.question}`);
   if (s.state === 'BLOCKED') decide.push(`resolve blocker: ${s.blockedReason}`);
   if (decide.length) {
@@ -83,7 +87,8 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
     ? ['| ID | check | 명령(argv) | exit | 기록 당시 | 현재 코드 기준 | 종료 시각 |', '|---|---|---|---|---|---|---|', ...evRows].join('\n')
     : '실행된 check가 없다.';
   const opinions = (s.notes ?? []).filter((n) => n.kind === 'second-opinion').map((n) => `second opinion (다른 모델, 판정에 미반영): ${n.text.trim().split('\n')[0]}`);
-  const basis = (r) => (['plan-critic', 'product'].includes(r.kind)
+  // G3 (run 20261201-1556-f925): after an amend a code review of an older plan no longer counts (verdict.mjs currentReviews)
+  const basis = (r) => (['plan-critic', 'product'].includes(r.kind) || olderPlan(s, r)
     ? (r.planHash === s.planHash ? '현재 계획 기준' : '이전 계획 기준(무효)')
     : (r.treeHash === ctx.treeHash ? '현재 코드 기준' : '이전 코드 기준(무효)'));
   const reviews = (s.reviews ?? []).map((r) => `${r.kind}: blocking ${r.blocking}, major ${r.major} — ${basis(r)} (\`${r.file}\`)`);
@@ -92,6 +97,12 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
     const e = latest.get(name);
     if (!e) unverified.push(`필수 check \`${name}\`: 실행하지 않음`);
     else if (e.status === 'BLOCKED') unverified.push(`필수 check \`${name}\`: 실행 불가 — ${e.reason}`);
+  }
+  // G3 (run 20261201-1556-f925): the 3D checks a "3d": true plan marks blocked: <reason> or n/a: <reason>, never required (requiredChecks)
+  const checks3d = s.plan?.['3d'] === true ? s.plan['3dProposal']?.checks ?? {} : {};
+  for (const n of THREE_D_CHECKS.filter((x) => Object.hasOwn(checks3d, x) && checks3d[x] !== 'run')) {
+    const v = checks3d[n];
+    unverified.push(`3D 검사 \`${n}\`: ${v.startsWith('blocked: ') ? 'BLOCKED' : '해당 없음'} (계획) — ${v.slice(v.indexOf(': ') + 2)}; 판정에는 반영되지 않음`);
   }
   for (const r of v.reasons) if (!r.startsWith('required check ')) unverified.push(r);
   unverified.push(...warnings);
@@ -107,7 +118,7 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
   if (v.verdict !== 'VERIFIED') decisions.push(`판정이 ${v.verdict}이므로 아직 배포 대상이 아니다. 6절의 항목을 먼저 해결해야 한다.`);
   for (const q of (s.interview ?? []).filter((x) => !x.answer)) decisions.push(`미해결 질문 ${q.id} (${q.impact}): ${q.question}`);
   for (const q of (s.interview ?? []).filter((x) => x.answer)) decisions.push(`가정: ${q.id} (${q.impact}) ${q.question} → ${q.answer} (다르면 알려 달라)`);
-  for (const r of (s.reviews ?? []).filter((x) => x.major > 0 && x.treeHash === ctx.treeHash)) decisions.push(`${r.kind} 리뷰의 major 이슈 ${r.major}건 확인 필요 (\`${r.file}\`)`);
+  for (const r of (s.reviews ?? []).filter((x) => x.major > 0 && x.treeHash === ctx.treeHash && !olderPlan(s, x))) decisions.push(`${r.kind} 리뷰의 major 이슈 ${r.major}건 확인 필요 (\`${r.file}\`)`);
   if (s.blockedReason) decisions.push(`차단 사유: ${s.blockedReason}`);
   const lastBench = new Map((s.notes ?? []).filter((n) => n.kind === 'bench').map((n) => [n.check, n]));
   for (const b of lastBench.values()) {
