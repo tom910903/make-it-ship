@@ -22,6 +22,7 @@ Use this file to run the Make It Ship workflow from OpenAI Codex (or any agent t
   - `qa.md`
   - `ship.md`
   - `retro.md`
+  - The phases refer to the run skill's **Questions** rule; it is in `$MIS_HOME/skills/run/SKILL.md` (its hard rules). Read it once at the start. Its rule that what leaves the machine and what is hard to undo are asked holds here too, in Codex the plan approval still comes from the user as below, and the Flow below still asks where it says so.
 
 ## What is different (important)
 - **The guard is not enforced.** Codex has no PreToolUse hook equivalent wired to `scripts/guard.mjs`, so nothing intercepts `git push`, package installs, destructive deletes, config edits, or the approval command. Two consequences:

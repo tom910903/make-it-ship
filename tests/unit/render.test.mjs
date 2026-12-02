@@ -21,7 +21,7 @@ test('status snapshot', () => {
 Goal: Add login
 Risk flags: auth
 Runtime extensions: 0 (a run past its deadline extends it itself)
-Guard: on; plan approval: on
+Guard: on; questions: on
 Tasks (1/2 done):
   [DONE] T1 form
   [IN_PROGRESS] T2 session (attempt 2)
@@ -82,7 +82,7 @@ test('status: an unattended run whose plan was amended lists approve the plan un
   assert.match(out, /^  - plan changed after approval: mis approve plan$/m);
   assert.match(out, /\nReviews on current code:\n  spec  missing\n/, 'the spec review records no planHash, so after the amend it is not of the current plan');
   const off = renderStatus({ ...state, unattended: true, planAmended: true }, { ...ctx, guardOn: false, planApprovalOn: false });
-  assert.match(off, /^  - approve the plan \(mis approve plan; the guard and plan approval are off, so it runs with no guard question\)$/m);
+  assert.match(off, /^  - approve the plan \(mis approve plan; the guard and questions are off, so it runs with no guard question\)$/m);
 });
 
 // G3 (run 20261201-1556-f925), critic round 2 note 5: Before, the report judged a code review by its tree only; after an amend a code
@@ -122,15 +122,16 @@ test('report §6: each 3D check the plan marks blocked or n/a is listed with its
 
 // G13, G21: the guard and plan-approval settings as mis status read them; with either on mis approve plan asks, so only with both off
 // are approvals recorded with no guard question; with the guard off and plan approval on, the continue and config approvals still are
-// (run 20261120-1436-15e6). The approvals recorded with the guard off are counted, whatever the state now.
+// (run 20261120-1436-15e6). The approvals recorded with the guard off are counted, whatever the state now. G41 (run 20261202-0757-da3c):
+// the second setting is questions (off by default), switched by mis setup questions
 test('status: the Guard line shows the guard and the plan-approval setting in each of their four states, and counts the approvals recorded with the guard off', () => {
   const guard = (s, c) => renderStatus(s, c).split('\n').filter((l) => l.startsWith('Guard:'));
   const s = { ...state, approvals: [{ action: 'plan', guardOff: true }, { action: 'config' }, { action: 'continue', auto: true }, { action: 'continue', guardOff: true }] };
   for (const [guardOn, planApprovalOn, g, p] of [
-    [true, true, 'Guard: on', 'plan approval: on'],
-    [true, false, 'Guard: on', 'plan approval: off (mis approve plan still asks while the guard is on)'],
-    [false, true, 'Guard: off (continue and config approvals are recorded with no guard question; mis setup guard on turns it on)', 'plan approval: on (mis approve plan asks even with the guard off)'],
-    [false, false, 'Guard: off (approvals are recorded with no guard question; mis setup guard on turns it on)', 'plan approval: off (mis setup plan-approval on turns it on)'],
+    [true, true, 'Guard: on', 'questions: on'],
+    [true, false, 'Guard: on', 'questions: off (mis approve plan still asks while the guard is on)'],
+    [false, true, 'Guard: off (continue and config approvals are recorded with no guard question; mis setup guard on turns it on)', 'questions: on (mis approve plan asks even with the guard off)'],
+    [false, false, 'Guard: off (approvals are recorded with no guard question; mis setup guard on turns it on)', 'questions: off (mis setup questions on turns it on)'],
   ]) {
     assert.deepEqual(guard(state, { ...ctx, guardOn, planApprovalOn }), [`${g}; ${p}`], `guard ${guardOn}, plan approval ${planApprovalOn}`);
     assert.deepEqual(guard(s, { ...ctx, guardOn, planApprovalOn }), [`${g}; approvals recorded with it off: 2; ${p}`], `guard ${guardOn}, plan approval ${planApprovalOn}`);
@@ -142,5 +143,34 @@ test('status: the Guard line shows the guard and the plan-approval setting in ea
 test('status at plan approval: "Needs your decision" says mis approve plan runs with no guard question only with the guard and plan approval off', () => {
   const line = (guardOn, planApprovalOn) => renderStatus(state, { ...ctx, guardOn, planApprovalOn }).split('\n').filter((l) => l.includes('approve the plan'));
   for (const [g, p] of [[true, true], [true, false], [false, true]]) assert.deepEqual(line(g, p), ['  - approve the plan (mis approve plan)'], `guard ${g}, plan approval ${p}`);
-  assert.deepEqual(line(false, false), ['  - approve the plan (mis approve plan; the guard and plan approval are off, so it runs with no guard question)']);
+  assert.deepEqual(line(false, false), ['  - approve the plan (mis approve plan; the guard and questions are off, so it runs with no guard question)']);
+});
+
+// G41 (run 20261202-0757-da3c): report section 8 names the questions setting. Before, its mis approve plan line named plan approval
+// (계획 승인 확인) and mis setup plan-approval on; now questions (질문 설정) and mis setup questions on, in each of the four states
+test('report §8: the mis approve plan line names the questions setting in each of the four states', () => {
+  const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+  const s = { ...state, plan: { goal: 'Add login', tasks: [{ id: 'T1', title: 'form', status: 'DONE', attempts: 1, acceptance: ['a'] }] } };
+  const line = (guardOn, planApprovalOn) => renderReport(TEMPLATE, { state: s, ctx, verdict: verdict(s, ctx), changes: [], guardOn, planApprovalOn, generatedAt: 'now' })
+    .split('## 8. ')[1].split('## 9. ')[0].split('\n').filter((l) => l.includes('mis approve plan'));
+  const ASKS = '- 질문 설정(questions)이 켜져 있어 `mis approve plan`은 확인 창으로 묻는다.';
+  assert.deepEqual(line(true, true), [ASKS]);
+  assert.deepEqual(line(false, true), [ASKS]);
+  assert.deepEqual(line(true, false), ['- 질문 설정(questions)이 꺼져 있지만 가드가 켜져 있어 `mis approve plan`은 확인 창으로 묻는다.']);
+  assert.deepEqual(line(false, false), ['- 질문 설정(questions)과 가드가 모두 꺼져 있어 `mis approve plan`은 묻지 않고 실행되며 확인 창 없이 기록된다(`mis setup questions on`으로 켜면 묻는다).']);
+});
+
+// G41 (run 20261202-0757-da3c): Before, §8's decision line named the approval gate (승인 단계 질문 대신) and a config approval recorded with
+// no question showed only in the count; now the line says the agent decided instead of asking, and each such config approval has its own
+// line (a config approval the guard asked for, and other approvals, stay in the count only)
+test('report §8: the decisions the agent took instead of asking, and each config approval recorded with no question on its own line', () => {
+  const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+  const s = { ...state, plan: { goal: 'Add login', tasks: [{ id: 'T1', title: 'form', status: 'DONE', attempts: 1, acceptance: ['a'] }] },
+    approvals: [{ action: 'config', configHash: 'h1', at: 't1', guardOff: true }, { action: 'config', configHash: 'h2', at: 't2' }, { action: 'plan', at: 't3', guardOff: true }] };
+  const gateDecisions = [{ id: 'D-1', decision: 'Name it mul', rationale: 'the short name', active: true }, { id: 'D-2', decision: 'Call it times', rationale: 'first idea', active: false, supersededBy: 'D-1' }];
+  const s8 = renderReport(TEMPLATE, { state: s, ctx, verdict: verdict(s, ctx), changes: [], gateDecisions, guardOn: true, planApprovalOn: true, generatedAt: 'now' })
+    .split('## 8. ')[1].split('## 9. ')[0].split('\n');
+  assert.deepEqual(s8.filter((l) => l.includes('에이전트가 정한 결정')), ['- 묻는 대신 에이전트가 정한 결정: Name it mul — the short name (D-1)', '- 묻는 대신 에이전트가 정한 결정: Call it times — first idea (D-2, D-1로 대체됨)']);
+  assert.deepEqual(s8.filter((l) => l.includes('확인 창 없이')), ['- 가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 2건 있다.',
+    '- 확인 창 없이 기록된 설정 승인(`mis approve config`): t1, configHash `h1` — 승인된 `.make-it-ship.json`에서 필수 check가 빠지거나 바뀌지 않았는지 확인해야 한다.']);
 });

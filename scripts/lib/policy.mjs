@@ -618,7 +618,9 @@ export const EXTERNAL_MIS = [
 ];
 // G10 (option B): the one question that lets a run record its own plan approval. mis takes only this
 // exact word, and nothing else sets it (a plan JSON cannot carry it; under MIS_CLI this question refuses it, mis.mjs).
-const UNATTENDED = "mis start --unattended starts an unattended run: it pre-approves this run's plan approval once the plan gates pass (plans with risk flags included); the approval gate's taste decisions are made by the agent and recorded (mis decision add, listed in the report). Still asked: changes to the scope or your stated constraints, push, package installs, sending content to other services, and every other guard question; the loop's --max and its stall pause still end or pause the loop";
+// G41 (run 20261202-0757-da3c): with questions off (the default) every run's agent takes the approval gate's decisions, so it says so.
+// Item Q19: a change to the scope or the stated constraints is asked only with questions on; with it off it is not made
+const UNATTENDED = "mis start --unattended starts an unattended run: it pre-approves this run's plan approval once the plan gates pass (plans with risk flags included); the approval gate's taste decisions are made by the agent and recorded (mis decision add, listed in the report), as in every run while questions is off (the default). Still asked: changes to the scope or your stated constraints (with questions on; with it off they are not made), push, package installs, sending content to other services, and every other guard question; the loop's --max and its stall pause still end or pause the loop";
 // M9-D: local actions that change the project or touch a deployment only after the user confirms (never silently).
 export const APPROVAL_MIS = [
   [['start'], UNATTENDED, { when: '--unattended' }],
@@ -879,7 +881,7 @@ function ttyKeys(words, ctx, dir) {
 function outsideRepoMis(m) {
   if (!m) return allow;
   const [sub, a] = m, has = (f) => m.includes(f);
-  const why = (sub === 'setup' && a !== 'team' && a !== 'guard' && a !== 'plan-approval' && (has('--write') || has('--apply'))) ? 'mis setup --write edits ~/.claude/settings.json and ~/.claude/CLAUDE.md (review the diff from `mis setup` first)'
+  const why = (sub === 'setup' && !['team', 'guard', 'questions', 'plan-approval'].includes(a) && (has('--write') || has('--apply'))) ? 'mis setup --write edits ~/.claude/settings.json and ~/.claude/CLAUDE.md (review the diff from `mis setup` first)'
     : (sub === 'doctor' && has('--fix')) ? 'mis doctor --fix repairs ~/.claude/settings.json and Make It Ship state'
     : (sub === 'mcp-setup' && a === 'add' && has('--write')) ? 'mis mcp-setup add --write registers an MCP server in your Claude Code config'
     : (sub === 'upgrade' && has('--yes')) ? 'mis upgrade --yes updates the installed plugin'
@@ -892,8 +894,8 @@ function outsideRepoMis(m) {
 // Keys of `mis config` that neither run a command nor contact a URL (commands-setup.mjs CONFIG_KEYS without `sensitive`;
 // a test keeps the two equal). Any other key, including an unknown or variable one, asks.
 export const NON_SENSITIVE_CONFIG = ['style.default', 'keywords.disabled', 'subagentMatcher', 'statusLine.preset', 'statusLine.add', 'statusLine.remove', 'statusLine.items', 'update.check', 'maintenance.retainDays',
-  'telemetry.enabled', 'simplifier.enabled', 'simplifier.maxFiles', 'proactive', 'memory.observe', 'memory.importClaudeMem', 'memory.context', 'memory.contextObservations', 'memory.contextMaxChars',
-  'planApproval']; // G21: switching it off asks through its own rule in lastingChange
+  'telemetry.enabled', 'simplifier.enabled', 'simplifier.maxFiles', 'loop.max', 'loop.stallLimit', 'proactive', 'memory.observe', 'memory.importClaudeMem', 'memory.context', 'memory.contextObservations', 'memory.contextMaxChars',
+  'questions', 'planApproval']; // G21, G41: switching them off asks through their own rule in lastingChange
 // No prototype, so only own keys are looked up (G19, run 20261120-1436-15e6): `claude toString add` threw there
 const CLAUDE_CHANGES = { __proto__: null, mcp: ['add', 'add-json', 'add-from-claude-desktop', 'remove', 'reset-project-choices'], plugin: ['install', 'i', 'uninstall', 'remove', 'update', 'enable', 'disable'],
   'plugin marketplace': ['add', 'remove', 'rm', 'update'], config: ['set', 'add', 'remove'] };
@@ -980,9 +982,10 @@ function shellTargets(ws, redirects, dir) {
 
 function lastingChange(ws, m, xargs, redirects, dir, ctx) {
   // G21 (interview Q3), like the guard rule below: any planApproval value but the exact word on asks (mis setup plan-approval alone
-  // only prints it), in a run with the plan-approval marker, so that with the guard off the one default question is not switched off unseen
-  if (m && ((m[0] === 'config' && m[1] === 'set' && m[2] === 'planApproval' && m[3] !== 'on') || (m[0] === 'setup' && m[1] === 'plan-approval' && m[2] !== undefined && m[2] !== 'on'))) {
-    return marked(ask('this turns plan approval off: mis approve plan would then run with no question — needs your approval'), ctx.activeRun);
+  // only prints it), in a run with the plan-approval marker, so that with the guard off the one default question is not switched off unseen.
+  // G41 (run 20261202-0757-da3c): the setting is questions now (off by default), and the old names write it, so all of them ask this
+  if (m && ((m[0] === 'config' && m[1] === 'set' && ['questions', 'planApproval'].includes(m[2]) && m[3] !== 'on') || (m[0] === 'setup' && ['questions', 'plan-approval'].includes(m[1]) && m[2] !== undefined && m[2] !== 'on'))) {
+    return marked(ask('this turns questions off: the agent would then take the recommended default where it would ask, and mis approve plan would run with no question — needs your approval'), ctx.activeRun);
   }
   const why = (() => {
     if (m) {
@@ -1007,7 +1010,7 @@ function lastingChange(ws, m, xargs, redirects, dir, ctx) {
     return null;
   })();
   const r = why ? ask(`${why} — a lasting change outside this repository; needs your approval`) : allow;
-  // G21: a key the guard cannot read ($K) may be planApproval: in a run its ask (a key the guard cannot check) carries the marker
+  // G21, G41: a key the guard cannot read ($K) may be questions or planApproval: in a run its ask (a key the guard cannot check) carries the marker
   return marked(r, ctx.activeRun && r.decision === 'ask' && m?.[0] === 'config' && m[1] === 'set' && /[$`{*?[\s]/.test(m[2] ?? ''));
 }
 

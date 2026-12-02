@@ -24,13 +24,15 @@ export function writeLoop(cwd, s) {
   return s;
 }
 
-export function startLoop(cwd, task, max = 20, session = null) {
+// G41 (run 20261202-0757-da3c): Before, every loop paused after 3 continues without progress; now the loop file keeps the stall limit it
+// started with (mis loop start passes loop.stallLimit), which loopDecision reads
+export function startLoop(cwd, task, max = 20, session = null, stallLimit = STALL_LIMIT) {
   if (!task) throw new Error('usage: mis loop start [--max N] <task>');
   if (!Number.isInteger(max) || max < 1) throw new Error('--max must be a positive integer');
   if (readLoop(cwd).active) throw new Error('a loop is already active (mis loop status / mis loop cancel)');
   let inRepo = true; try { stateRoot(cwd); } catch { inRepo = false; }
   if (!inRepo && !session) throw new Error('outside a git repository a loop must be started from a Claude Code session');
-  return writeLoop(cwd, { active: true, task, iteration: 0, max, startedAt: new Date().toISOString(), session });
+  return writeLoop(cwd, { active: true, task, iteration: 0, max, stallLimit, startedAt: new Date().toISOString(), session });
 }
 
 /** The loop holds only its own session: bind it on first sight, ignore other sessions. */
@@ -54,6 +56,9 @@ export function endLoop(cwd, why) {
 }
 
 export const STALL_LIMIT = 3;
+/** G41 (run 20261202-0757-da3c): v when it is a positive whole number, else fallback. A loop limit that is not one (a hand-edited
+ *  loop.max or loop.stallLimit, or a loop file's stallLimit, such as "x" or 0) is ignored where it is used. */
+export const limitOr = (v, fallback) => (Number.isInteger(v) && v >= 1 ? v : fallback);
 
 /** Did this run produce new evidence for a loop that started at `since`? A report after the loop started, preceded
  *  by a check after the loop started (or by the run itself starting after it). Re-reporting an old run is not enough. */
@@ -74,7 +79,7 @@ export function loopDecision(loop, run, v, reentrant = false, fresh = false, ref
   const state = run?.state.state;
   if (state === 'REPORTED' && v?.verdict === 'VERIFIED' && fresh) return { end: 'verified', message: `Make It Ship loop finished: run ${run.state.runId} is REPORTED with verdict VERIFIED.` };
   // G21: once mis approve plan's gates pass, the loop sends an attended run's agent on to it in every guard state (the guard's dialog
-  // asks unless the guard and plan approval are both off); a refusing gate, a gate check that did not run and every BLOCKED run
+  // asks unless the guard and questions, G41's name for plan approval, are both off); a refusing gate, a gate check that did not run and every BLOCKED run
   // wait for the user (G27: no limit blocks a run any more, so a limit block is one left from before)
   // G10: an unattended run records its own approval (its first mis task start), so nothing waits for the user there; G3 (run
   // 20261201-1556-f925): an amended plan is never approved by the run itself, so from its amend on the run takes the attended path
@@ -88,7 +93,9 @@ export function loopDecision(loop, run, v, reentrant = false, fresh = false, ref
   // No progress between re-entrant stops → pause instead of nagging (the host also caps consecutive blocks).
   const sig = JSON.stringify([run?.state.runId, state, run?.state.plan?.tasks?.map((t) => t.status), run?.state.evidence?.length, run?.state.reviews?.length, v?.verdict, v?.reasons]);
   const stall = reentrant && loop.sig === sig ? (loop.stall ?? 0) + 1 : 0;
-  if (stall >= STALL_LIMIT) return { save: { sig, stall: 0 }, message: `Make It Ship loop paused: no progress after ${STALL_LIMIT} continues (run ${state ?? 'not started'}, verdict ${v?.verdict ?? 'n/a'}). Tell the user what blocks progress; the loop resumes on the next stop after a change, or cancel it with mis loop cancel.` };
+  // G41: a loop file from before has no stallLimit and keeps 3; used as it is, 0 would pause at every stop and "x" never
+  const limit = limitOr(loop.stallLimit, STALL_LIMIT);
+  if (stall >= limit) return { save: { sig, stall: 0 }, message: `Make It Ship loop paused: no progress after ${limit} continues (run ${state ?? 'not started'}, verdict ${v?.verdict ?? 'n/a'}). Tell the user what blocks progress; the loop resumes on the next stop after a change, or cancel it with mis loop cancel.` };
   const n = loop.iteration + 1;
   const status = !run || state === 'CANCELLED'
     ? 'There is no active run yet: invoke /make-it-ship:run with the task.'
@@ -97,7 +104,7 @@ export function loopDecision(loop, run, v, reentrant = false, fresh = false, ref
     : approve && (guardOn() || planApprovalOn())
     ? `Run ${run.state.runId} is waiting for plan approval and its gates pass. Show the user the plan, then run mis approve plan, which the user confirms in the guard's dialog. If the user declined it, do not run it again: ask the user what to change.`
     : approve
-    ? `Run ${run.state.runId} is waiting for plan approval and its gates pass. The guard and plan approval are off, so show the user the plan, then run mis approve plan with no question (recorded with no guard question).`
+    ? `Run ${run.state.runId} is waiting for plan approval and its gates pass. The guard and questions are off, so show the user the plan, then run mis approve plan with no question (recorded with no guard question).`
     : `Run ${run.state.runId} is ${state}, verdict ${v?.verdict ?? 'unknown'}${v?.reasons?.length ? `: ${v.reasons.slice(0, 5).join('; ')}` : ''}. Continue from there (/make-it-ship:resume if unsure); write the report with mis report once the verdict is VERIFIED.`;
   return { iterate: n, save: { sig, stall }, block: `[MAKE IT SHIP LOOP ${n}/${loop.max}] The work is not verified yet, so keep going.\nTask: ${loop.task}\n${status}\nThe loop ends by itself when the run is REPORTED with verdict VERIFIED. If the user asks to stop, run mis loop cancel.` };
 }

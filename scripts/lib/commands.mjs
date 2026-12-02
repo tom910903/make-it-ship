@@ -66,10 +66,23 @@ const LEVEL_ORDER = { HIGH: 3, MED: 2, LOW: 1 };
 export const fail = (msg) => { throw new Error(msg); };
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
+// G41 (run 20261202-0757-da3c): newRunId's form (state.mjs). Security review F4: Before, report, ship and worktree add put the runId read
+// from the run's state into the folders they write, so a state directory a .git file (gitdir:) moved out of .git could hold a state whose
+// runId ../.. led out of the repository; now such a run writes nothing (mis resume checks its argument the same way, F2)
+const RUN_ID = /^\d{8}-\d{4}-[0-9a-f]{4}$/;
+const runFolder = (s) => (RUN_ID.test(s.runId) ? s.runId : fail('the run state names no run id of the form 20261202-0757-da3c, so nothing is written'));
+// Security review F6: Before, a current file naming another folder (../ to another repository's run) made every recording command write
+// that run; now a run counts only in its own run id's folder under the state directory
+const ownFolder = (run) => {
+  runFolder(run.state);
+  if (run.dir !== join(run.root, 'runs', run.state.runId)) fail('the run state is not the run its folder names, so nothing is written');
+  return run;
+};
+
 function requireRun(cwd) {
   const run = loadRun(cwd);
   if (!run) fail('no active run (start one with `mis start --input <file|text>`)');
-  return run;
+  return ownFolder(run);
 }
 
 function mutate(cwd, fn) {
@@ -653,9 +666,9 @@ function changedLayoutGaps(root, tree, changes) {
   return layoutViolations(all, layout).missingTranslation.filter((m) => changed.has(m.file));
 }
 
-/** G10: decisions an unattended run's agent took in place of the approval gate's questions (`mis decision add` with
- *  "source": "approval-gate", recorded at or after the run started), listed in the report, never dropped silently: a line that
- *  is not a JSON object (a merge conflict, `null`) neither stops the report nor vanishes, its number is listed instead. */
+/** G10: decisions the run's agent took instead of asking (`mis decision add` with "source": "approval-gate", recorded at or after
+ *  the run started), listed in the report (G41, run 20261202-0757-da3c: every run's; before, only an unattended run's), never dropped
+ *  silently: a line that is not a JSON object (a merge conflict, `null`) neither stops the report nor vanishes, its number is listed instead. */
 function gateDecisions(root, since) {
   const f = join(root, REPORT_DIR, 'decisions.jsonl'), events = [], unreadable = [];
   (existsSync(f) ? readFileSync(f, 'utf8').split('\n') : []).forEach((l, i) => {
@@ -666,9 +679,11 @@ function gateDecisions(root, since) {
   return { decisions: activeDecisions(events).filter((d) => d.source === 'approval-gate' && d.at >= since), unreadable };
 }
 
+
 function report(args, cwd) {
   return mutate(cwd, (run) => {
     const s = run.state;
+    const folder = runFolder(s);
     const root = repoRoot(cwd);
     const ctx = verdictContext(run, cwd);
     const v = judge(s, ctx);
@@ -678,10 +693,10 @@ function report(args, cwd) {
     }
     if (s.state === 'EXECUTING') transition(s, 'VERIFYING');
     if (s.state === 'VERIFYING') transition(s, 'REPORTED');
-    const rel = `${REPORT_DIR}/${s.runId}/report.md`;
-    mkdirSync(join(root, REPORT_DIR, s.runId), { recursive: true });
+    const rel = `${REPORT_DIR}/${folder}/report.md`;
+    mkdirSync(join(root, REPORT_DIR, folder), { recursive: true });
     const changes = changedFiles(root, s.baseCommit, ctx.treeHash);
-    const gate = s.unattended ? gateDecisions(root, s.startedAt) : { decisions: [], unreadable: [] };
+    const gate = gateDecisions(root, s.startedAt);
     writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root),
       gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, guardOn: guardOn(), planApprovalOn: planApprovalOn(), generatedAt: new Date().toISOString() }));
     s.lastReport = { path: rel, verdict: v.verdict, treeHash: ctx.treeHash };
@@ -737,9 +752,13 @@ function note([kind, ...rest], cwd) {
   });
 }
 
-function resume([runId], cwd) {
+function resume([runId, ...more], cwd) {
+  // G41 (run 20261202-0757-da3c), security review F2: Before, any word was joined to the state directory, so a path made a state.json
+  // written in the working tree the current run; now only a run id of newRunId's form (state.mjs), refused before loadRun
+  if (more.length || (runId !== undefined && !RUN_ID.test(runId))) fail('usage: mis resume [<run id>]: a run id looks like 20261202-0757-da3c (mis status shows it)');
   const run = loadRun(cwd, runId);
   if (!run) fail(runId ? `no run ${runId}` : 'no run to resume');
+  ownFolder(run); // F6: the current file may name another folder
   setCurrent(run);
   return mutate(cwd, (r) => {
     const s = r.state;
@@ -804,6 +823,7 @@ function worktree([sub, id], cwd) {
   if (gitOut(root, 'status', '--porcelain')) fail('main working tree has uncommitted changes; commit them first so task worktrees start from the same code');
   return mutate(cwd, (run) => {
     const s = run.state;
+    runFolder(s); // the worktree folder and branch carry the run id (F4)
     const t = s.plan?.tasks.find((x) => x.id === id);
     if (!t) fail(`no task ${id} in plan`);
     s.worktrees ??= {}; // own keys (G30, run 20261127-1221-9b6d): a task named toString or constructor has no worktree until add
@@ -844,6 +864,7 @@ function worktree([sub, id], cwd) {
 function ship(args, cwd) {
   return mutate(cwd, (run) => {
     const s = run.state;
+    const folder = runFolder(s);
     const root = repoRoot(cwd);
     const ctx = verdictContext(run, cwd);
     const v = judge(s, ctx);
@@ -851,8 +872,8 @@ function ship(args, cwd) {
     const bridge = bridgeScan(root);
     if (bridge.length) { v.reasons.push(`iOS debug bridge code remains in ${bridge.join(', ')} (remove it: templates/ios-debug-bridge/README.md)`); if (v.verdict === 'VERIFIED') v.verdict = 'PARTIAL'; }
     const { ready, markdown } = renderShip({ root, state: s, verdict: v, ctx, changes: changedFiles(root, s.baseCommit, ctx.treeHash), debt: shortcutDebt(root) });
-    const rel = `${REPORT_DIR}/${s.runId}/ship.md`;
-    mkdirSync(join(root, REPORT_DIR, s.runId), { recursive: true });
+    const rel = `${REPORT_DIR}/${folder}/ship.md`;
+    mkdirSync(join(root, REPORT_DIR, folder), { recursive: true });
     writeFileSync(join(root, rel), markdown + '\n');
     return { event: { type: 'ship', ready, verdict: v.verdict }, result: { ready, verdict: v.verdict, reasons: v.reasons, path: rel } };
   });

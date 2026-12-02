@@ -147,10 +147,12 @@ test('approve plan: gated by HIGH ambiguity and plan critic bound to current pla
 
 // G13: with the guard off no guard question was shown, so mis approve marks the record and its event guardOff (apart from G10's auto).
 // G21: mis approve plan asks whenever the guard or plan approval (on by default) is on, so it is marked only with both off; mis approve
-// config and continue keep the guard's mark.
+// config and continue keep the guard's mark. G41 (run 20261202-0757-da3c): the setting is questions, off by default, so an empty home
+// marks all three, and the guard-off-only home turns questions on
 test('mis approve plan, config and continue: guardOff: true and no auto where no question was shown (plan: guard and plan approval off; config, continue: guard off); else no key', () => {
   const home = (config) => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); if (config) writeFileSync(join(h, 'config.json'), config); return { env: { MIS_STATE_HOME: h } }; };
-  for (const [why, opts, planOff, restOff] of [['the guard on (the test home)', {}, false, false], ['an empty home: the guard off, plan approval on', home(), false, true],
+  for (const [why, opts, planOff, restOff] of [['the guard on (the test home)', {}, false, false], ['the guard off, questions on', home('{"questions":"on"}'), false, true],
+    ['an empty home: the guard and questions off (the defaults)', home(), true, true],
     ['plan approval off too', home('{"planApproval":"off"}'), true, true], ['the guard on, plan approval off', home('{"guard":"on","planApproval":"off"}'), false, false]]) {
     const dir = setup();
     write(dir, { '.make-it-ship.json': { ...CFG, limits: { maxAttemptsPerTask: 1 } } }); // before mis start: the run's config

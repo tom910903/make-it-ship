@@ -90,27 +90,38 @@ test('G13: doctor session keeps the trace\'s shown field, so an ask the guard di
   assert.deepEqual(ok(mis(h.home, ['doctor', 'session'], { env: h.env })).recentHooks.map((e) => e.shown), [false, undefined]);
 });
 
+// G41 (run 20261202-0757-da3c): the check is questions now (before, plan-approval, on by default): off by default, on for questions "on"
+// or a legacy planApproval "on", warned for another value or a broken config.json, as the guard's check warns
 test('G21: doctor shows plan approval next to the guard, and its guard entry says nothing asks only when plan approval is off too', () => {
   const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['true'] } } } });
   const h = fakeHome(); // its MIS_STATE_HOME does not exist yet: the defaults
+  const p = join(h.state, 'config.json');
   const entries = (config) => {
     if (config !== undefined) { mkdirSync(h.state, { recursive: true }); writeFileSync(join(h.state, 'config.json'), config); }
     const by = Object.fromEntries(ok(mis(dir, ['doctor'], { env: h.env })).checks.map((c) => [c.name, c]));
-    return [by['plan-approval'], by.guard];
+    assert.equal(by['plan-approval'], undefined, 'the check is named questions');
+    return [by.questions, by.guard];
   };
-  const [on, guard] = entries();
-  assert.deepEqual([on.status, guard.status], ['ok', 'ok']);
-  assert.match(on.detail, /^on \(the default\): mis approve plan asks even with the guard off; mis setup plan-approval off turns it off/);
-  assert.match(guard.detail, /^off \(the default\): [^;]*only plan approval asks[\s\S]*mis setup guard on/);
-  assert.doesNotMatch(guard.detail, /nothing asks/);
+  const [def, defGuard] = entries();
+  assert.deepEqual([def.status, defGuard.status], ['ok', 'ok']);
+  assert.match(def.detail, /^off \(the default\): [^;]*mis approve plan runs with no question while the guard is off;[\s\S]*mis setup questions on turns it on$/);
+  assert.match(defGuard.detail, /^off \(the default\): nothing asks before risky actions, the denies stay; mis setup guard on turns it on/, 'the defaults: nothing asks');
+  for (const config of ['{"questions":"on"}', '{"planApproval":"on"}']) {
+    const [on, guard] = entries(config);
+    assert.deepEqual([on.status, guard.status], ['ok', 'ok'], config);
+    assert.match(on.detail, /^on: [^;]*mis approve plan asks even with the guard off; mis setup questions off turns it off$/, config);
+    assert.match(guard.detail, /^off \(the default\): [^;]*only mis approve plan asks[\s\S]*mis setup guard on/, config);
+    assert.doesNotMatch(guard.detail, /nothing asks/, config);
+  }
   const [off, bothOff] = entries('{"planApproval":"off"}');
-  assert.match(off.detail, /^off: mis approve plan runs with no question when the guard is off; mis setup plan-approval on turns it on/);
+  assert.match(off.detail, /^off \(the default\): [^;]*mis approve plan runs with no question while the guard is off;[\s\S]*mis setup questions on turns it on$/);
   assert.match(bothOff.detail, /^off \(the default\): nothing asks before risky actions, the denies stay; mis setup guard on turns it on/);
-  assert.match(entries('{"planApproval":"off"').at(0).detail, /^on \(the default\)/, 'a broken config.json: on');
+  assert.deepEqual(entries('{"questions":"off"').at(0), { name: 'questions', status: 'warn', detail: `on, because ${p} is not a readable JSON object; fix or remove it` }, 'a broken config.json: on');
   // a value other than on or off counts as on: warned, as the guard's entry warns for its own value
-  for (const [config, value] of [['{"planApproval":false}', 'false'], ['{"planApproval":"OFF"}', '"OFF"']]) {
+  for (const [config, key, value] of [['{"planApproval":false}', 'planApproval', 'false'], ['{"planApproval":"OFF"}', 'planApproval', '"OFF"'],
+    ['{"questions":false}', 'questions', 'false'], ['{"questions":"OFF","planApproval":"off"}', 'questions', '"OFF"']]) {
     const [w] = entries(config);
     assert.equal(w.status, 'warn', config);
-    assert.equal(w.detail, `on, because planApproval is ${value} in ${join(h.state, 'config.json')} and only "on" and "off" count; mis setup plan-approval on|off sets it`, config);
+    assert.equal(w.detail, `on, because ${key} is ${value} in ${p} and only "on" and "off" count; mis setup questions on|off sets it`, config);
   }
 });

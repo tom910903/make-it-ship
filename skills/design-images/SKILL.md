@@ -11,6 +11,6 @@ description: Make It Ship AI design mockups (absorbs gstack design/ binary and t
 
 1. Write a brief: audience, screen purpose, content, constraints (brand colors, platform, density).
 2. `mis design variants "<brief>" --count 3` (or `generate` for one). Files land in `design/variants/`.
-3. `mis design compare` writes `design/variants/board.html`; open it (`mis browse goto file://<path>`, screenshot) and ask the user to pick and comment.
+3. `mis design compare` writes `design/variants/board.html`; open it (`mis browse goto file://<path>`, screenshot) and ask the user to pick and comment (with questions off, pick the recommended variant and record it by the run skill's **Questions** rule).
 4. `mis design iterate <responseId|variant.png> "<feedback>"` refines a pick; `mis design evolve <screenshot.png> "<brief>"` starts from the current UI. `mis design gallery` lists everything.
 5. The chosen mockup is a reference, not code: implement it in the design phase and check with `mis visual-verdict`.

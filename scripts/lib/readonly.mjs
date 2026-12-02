@@ -2,12 +2,18 @@
 // A Bash call is auto-allowed only when it is one plain read-only command by the guard's own shell parser AND the guard
 // allows it with and without an active run AND no user `permissions.ask` rule covers it AND every path it names is
 // inside the repository (symlinks resolved) and not secret-like (M9 r1 D3). Anything else: no decision.
+// G41 (run 20261202-0757-da3c): Before, only those; now also this plugin's own mis commands in one exact form (ownMis), and neither
+// is approved for a request to run outside the sandbox or in plan, auto, dontAsk or an unknown permission mode.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { delimiter, isAbsolute, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseShell } from './shell.mjs';
 import { classify, realish } from './policy.mjs';
+import { guardOn, planApprovalOn } from './home.mjs';
+import { loadRun, TERMINAL } from './state.mjs';
+import { loadConfig } from './config.mjs';
 
 // Any shell metacharacter (pipes, lists, redirects, substitutions, variables, escapes, groups, newlines) → no decision.
 const META = /[;&|<>`$\\\n\r(){}]/;
@@ -43,11 +49,19 @@ const SECRET = /^(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|
 const FIND_PATTERNS = new Set(['-name', '-iname', '-path', '-ipath', '-wholename', '-iwholename', '-regex', '-iregex', '-lname', '-ilname']);
 const GLOB = /[*?[\]]/;
 
+const secret = (p) => p.split(/[/:]/).some((c) => SECRET.test(c));
+
+/** One path word: not secret-like, and its real path is inside `root` with no secret-like component. */
+function pathSafe(w, cwd, root) {
+  if (secret(w)) return false;
+  const real = realish(resolve(cwd, w.replace(/^~(?=\/|$)/, homedir())));
+  return (real + sep).startsWith(root + sep) && !real.slice(root.length).split(sep).some((c) => SECRET.test(c));
+}
+
 /** Every path a read-only command names stays inside `root` (real paths) and none is secret-like. */
 // shortcut: a recursive grep of an in-repo directory may still read a secret file inside it (rg skips hidden/ignored
 // files, grep -r does not); checking every file under the directory would be needed to close that.
 function pathsSafe(name, args, cwd, root) {
-  const secret = (p) => p.split(/[/:]/).some((c) => SECRET.test(c));
   if (name === 'git') return !args.includes('--no-index') && !args.some(secret); // git itself refuses paths outside the repository
   const words = [];
   for (let i = 0; i < args.length; i++) {
@@ -57,12 +71,8 @@ function pathsSafe(name, args, cwd, root) {
     words.push(a);
   }
   const pattern = ['grep', 'rg'].includes(name) && !args.some((a) => /^(-e|-f|--regexp|--file)(=|$)/.test(a)) ? args.find((x) => !x.startsWith('-')) : undefined;
-  return words.every((w) => {
-    if (w !== pattern && GLOB.test(w)) return false; // the shell expands it to names we cannot see (cat .e* → .env)
-    if (secret(w)) return false;
-    const real = realish(resolve(cwd, w.replace(/^~(?=\/|$)/, homedir())));
-    return (real + sep).startsWith(root + sep) && !real.slice(root.length).split(sep).some((c) => SECRET.test(c));
-  });
+  // a glob: the shell expands it to names we cannot see (cat .e* → .env)
+  return words.every((w) => (w === pattern || !GLOB.test(w)) && pathSafe(w, cwd, root));
 }
 
 /** Repository root of cwd (real path), or cwd itself outside a repository. */
@@ -70,13 +80,31 @@ function rootOf(cwd) {
   try { return realish(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { return realish(resolve(cwd)); }
 }
 
-/** User `permissions.ask` rules for Bash (user, project, local settings). A matching rule keeps the prompt. */
-function askedByUser(cmd, cwd) {
-  const dirs = [process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')];
-  const files = [join(dirs[0], 'settings.json'), join(cwd, '.claude', 'settings.json'), join(cwd, '.claude', 'settings.local.json')];
+// G41 (run 20261202-0757-da3c): Claude Code's managed settings file by platform, at the paths it documents (no environment variable
+// moves it). shortcut: its managed-settings.d/ drop-ins, a macOS profile, the Windows registry and server-managed settings are not read.
+export const MANAGED_SETTINGS = Object.freeze({ darwin: '/Library/Application Support/ClaudeCode/managed-settings.json',
+  linux: '/etc/claude-code/managed-settings.json', win32: 'C:\\Program Files\\ClaudeCode\\managed-settings.json' });
+
+/** The settings files whose ask rules count: the managed file, the user's, cwd's project files and, from a subdirectory, the git top
+ *  level's (G41; before, only the user's and cwd's). G41, quality review M4: the managed path can be given (tests); the default is the
+ *  platform's. G41, security review F3: Before, from a nested repository (a submodule, a vendored clone) the project Claude Code was
+ *  started in went unread; now its files count too (CLAUDE_PROJECT_DIR, which Claude Code gives hooks). They can only add ask rules. */
+export function settingsFiles(cwd, root, managed = MANAGED_SETTINGS[process.platform] ?? MANAGED_SETTINGS.linux) {
+  const project = (d) => [join(d, '.claude', 'settings.json'), join(d, '.claude', 'settings.local.json')];
+  const started = process.env.CLAUDE_PROJECT_DIR;
+  return [managed, join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json'),
+    ...project(cwd), ...(cwd === root ? [] : project(root)), ...(started && started !== cwd && started !== root ? project(started) : [])];
+}
+
+/** User `permissions.ask` rules for Bash in `files`. A matching rule keeps the prompt; with strict (a mis command, G41) so does a file
+ *  that exists but cannot be read or parsed. */
+export function askedByUser(cmd, files, strict = false) {
   for (const f of files) {
     let rules = [];
-    try { rules = JSON.parse(readFileSync(f, 'utf8'))?.permissions?.ask ?? []; } catch { continue; }
+    try {
+      rules = JSON.parse(readFileSync(f, 'utf8'))?.permissions?.ask ?? [];
+      if (!Array.isArray(rules)) throw new Error('permissions.ask is not a list');
+    } catch (e) { if (strict && !['ENOENT', 'ENOTDIR'].includes(e.code)) return true; continue; }
     for (const r of rules) {
       if (r === 'Bash') return true;
       const m = String(r).match(/^Bash\((.*)\)$/);
@@ -88,17 +116,115 @@ function askedByUser(cmd, cwd) {
   return false;
 }
 
-/** PermissionRequest hook output, or null (no decision: the normal permission prompt). */
-export function permissionDecision(input) {
-  if (input?.tool_name !== 'Bash') return null;
-  const cmd = String(input.tool_input?.command ?? '').trim();
-  const cwd = input.cwd || process.cwd();
-  if (!readOnlyCommand(cmd)) return null;
-  const [name, ...args] = parseShell(cmd).commands[0].argv;
-  if (!pathsSafe(name, args, cwd, rootOf(cwd))) return null;
-  for (const activeRun of [true, false]) {
-    if (classify({ tool_name: 'Bash', tool_input: { command: cmd }, cwd }, { repoRoot: cwd, activeRun, currentBranch: null }).decision !== 'allow') return null;
+const guardAllows = (command, cwd, root, runs) =>
+  runs.every((activeRun) => classify({ tool_name: 'Bash', tool_input: { command }, cwd }, { repoRoot: root, activeRun, currentBranch: null }).decision === 'allow');
+
+// G41 (run 20261202-0757-da3c, decision 4): this plugin's own mis commands that classify() allows in and out of a run.
+const SAFE = new Set(['status', 'verdict', 'report', 'check', 'task', 'review add', 'plan set', 'plan check', 'mode set', 'interview add',
+  'interview resolve', 'note', 'decision add', 'decision search', 'start', 'resume', 'goal list', 'goal add', 'goal done', 'doctor', 'version',
+  'help', 'loop status', 'qa detect', 'parallel plan', 'learn list', 'learn search', 'worktree add', 'worktree merge', 'bench', 'ship']);
+// These exact argv only while questions and the guard both read off; classify() asks for them in a run, so only out of one counts.
+const GATES = [['approve', 'plan'], ['approve', 'config'], ['init', '--write']].map((a) => JSON.stringify(a));
+// Subcommands mis reads a file argument of: every word after them (after its kind for note, whose dep takes text) is checked.
+const READS = new Set(['plan set', 'plan check', 'interview add', 'decision add', 'review add', 'note']);
+// Outside quoted spans: a shell metacharacter, a home or glob expansion, a comment, or a word starting with = (zsh, the Bash tool's
+// shell on macOS, expands =cmd to a command's path). G41, security review open question 3 (Q20): and ^, a glob under zsh's extendedglob.
+const UNSAFE = /[;&|<>`$\\\n\r(){}~*?[\]#^]|(?:^|[ \t=])=/;
+const HEREDOC = /[ \t]<<'([A-Za-z_][A-Za-z0-9_]*)'[ \t]*$/;
+const MODES = [undefined, null, 'default', 'acceptEdits', 'bypassPermissions'];
+const RUN_ID = /^\d{8}-\d{4}-[0-9a-f]{4}$/; // newRunId's form (state.mjs), as mis resume checks it
+const OWN_MIS = fileURLToPath(new URL('../mis.mjs', import.meta.url));
+const switchOn = (read) => { try { return read(); } catch { return true; } };
+
+/** s with each quoted span as _, the spans found left to right; null for an unterminated quote or a double-quoted span holding $, a
+ *  backtick, a backslash or '. G41, quality review M3a (Q16): Before, a double-quoted span was kept and checked like unquoted text; now
+ *  it is blanked too, since inside double quotes bash and zsh expand only those (and the closing quote): ( ) ; ? # = ~ * [ ] are text.
+ *  G41, security review F5: an empty span ("" or '') is nothing, since zsh still reads ""=cmd as a word starting with =. */
+function outsideQuotes(s) {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const q = s[i];
+    if (q !== "'" && q !== '"') { out += q; continue; }
+    const j = s.indexOf(q, i + 1);
+    if (j < 0 || (q === '"' && /[$`\\']/.test(s.slice(i + 1, j)))) return null;
+    out += j === i + 1 ? '' : '_';
+    i = j;
   }
-  if (askedByUser(cmd, cwd)) return null;
-  return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
+  return out;
+}
+
+/** The real path of the first executable node on PATH (read now; an empty or relative entry counts from cwd), or null. */
+function firstNode(cwd) {
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    const p = resolve(cwd, dir, 'node');
+    try { if (statSync(p).isFile()) { accessSync(p, constants.X_OK); return realpathSync(p); } } catch { /* the shell looks further */ }
+  }
+  return null;
+}
+
+/** check and bench: an active run whose .make-it-ship.json still has the hash mis start recorded (an approved change does not count). */
+function startConfig(cwd, root) {
+  try { const run = loadRun(cwd); return !!run && !TERMINAL.includes(run.state.state) && loadConfig(root).configHash === run.state.configHash; } catch { return false; }
+}
+
+/** G41: one command running this plugin's own mis.mjs with a listed subcommand, in the exact form of run 20261202-0757-da3c (critic
+ *  rounds 1-4). The heredoc is checked here, not with shell.mjs's delimiter parsing, which reads <<'MIS'x unlike bash (Q13). */
+function ownMis(raw, cwd, managed) {
+  if (!raw.startsWith('node ') || /[\0\r]/.test(raw)) return false;
+  const lines = raw.split('\n');
+  const hd = lines[0].match(HEREDOC);
+  if (hd && lines.at(-1) === '') lines.pop(); // exactly one newline after the terminator
+  if (hd ? lines.length < 2 || lines.at(-1) !== hd[1] || lines.slice(1, -1).includes(hd[1]) : lines.length > 1) return false;
+  const head = hd ? lines[0].slice(0, hd.index) : lines[0]; // only the heredoc body is exempt from the checks
+  const plain = outsideQuotes(head);
+  if (plain === null || UNSAFE.test(plain)) return false;
+  const text = lines.join('\n'), { commands } = parseShell(text);
+  if (commands.length !== 1 || commands[0].redirects?.length || commands[0].heredoc !== (hd ? lines.slice(1, -1).join('\n') : undefined)) return false;
+  const [node, path, ...words] = commands[0].argv;
+  // node, then the path bare or double-quoted: no assignment before node, no node option after it. G41, security review F1 (Q20): Before,
+  // the path was read against cwd, so --title=x/../<rel> or a data: URL ending in //../../<rel> normalized onto mis.mjs while node ran
+  // other code; now it must be absolute (so never an option) and is never resolved against cwd
+  if (node !== 'node' || !path || !isAbsolute(path) || ![`node ${path}`, `node "${path}"`].some((h) => head === h || head.startsWith(`${h} `))) return false;
+  try { if (realpathSync(path) !== realpathSync(OWN_MIS)) return false; } catch { return false; }
+  const root = rootOf(cwd), file = (w) => w === '-' || (!GLOB.test(w) && pathSafe(w, cwd, root));
+  let runs = [true, false];
+  if (GATES.includes(JSON.stringify(words))) {
+    if (switchOn(planApprovalOn) || switchOn(guardOn)) return false;
+    runs = [false];
+  } else {
+    const n = SAFE.has(`${words[0]} ${words[1]}`) ? 2 : SAFE.has(words[0]) && !words[0].includes(' ') ? 1 : 0;
+    const sub = words.slice(0, n).join(' '), rest = words.slice(n);
+    if (!n || (sub === 'doctor' && rest.some((w) => w.startsWith('--fix')))) return false;
+    // G41, security review F2: Before, resume took any word, which mis joined to its state directory (a path made a state.json in the
+    // working tree the current run); now none, or one run id
+    if (sub === 'resume' && (rest.length > 1 || (rest.length === 1 && !RUN_ID.test(rest[0])))) return false;
+    // start: never --unattended (mis refuses other spellings); --input may name any path (mis keeps only its sha256 and a ref)
+    const plans = rest.flatMap((w, i) => (w === '--plan' ? [rest[i + 1] ?? ''] : w.startsWith('--plan=') ? [w.slice(7)] : []));
+    if (sub === 'start' && (rest.some((w) => /unattended/i.test(w)) || !plans.every(file))) return false;
+    if (READS.has(sub) && !(sub === 'note' && rest[0] === 'dep') && !rest.slice(sub === 'note' ? 1 : 0).every(file)) return false;
+    if ((sub === 'check' || sub === 'bench') && !startConfig(cwd, root)) return false;
+  }
+  if (!guardAllows(text, cwd, root, runs) || askedByUser(text, settingsFiles(cwd, root, managed), true)) return false;
+  // a repository-local node (node_modules/.bin first on PATH) would run instead of the user's
+  const bin = firstNode(cwd);
+  return bin !== null && !(bin + sep).startsWith(root + sep);
+}
+
+/** PermissionRequest hook output, or null (no decision: the normal permission prompt). `managed`: the managed settings path (G41, for
+ *  tests; hooks.mjs gives none, so the platform's counts). */
+export function permissionDecision(input, { managed } = {}) {
+  if (input?.tool_name !== 'Bash') return null;
+  // G41: a request to run outside Claude Code's sandbox stays the user's call, and so does every permission mode but these
+  if (input.tool_input?.dangerouslyDisableSandbox || !MODES.includes(input.permission_mode)) return null;
+  const raw = String(input.tool_input?.command ?? '');
+  const cmd = raw.trim();
+  const cwd = input.cwd || process.cwd();
+  const allow = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
+  if (!readOnlyCommand(cmd)) return ownMis(raw, cwd, managed) ? allow : null;
+  const root = rootOf(cwd);
+  const [name, ...args] = parseShell(cmd).commands[0].argv;
+  if (!pathsSafe(name, args, cwd, root)) return null;
+  if (!guardAllows(cmd, cwd, root, [true, false])) return null; // G41: with the git top level as repoRoot, as guard.mjs does
+  if (askedByUser(cmd, settingsFiles(cwd, root, managed))) return null;
+  return allow;
 }

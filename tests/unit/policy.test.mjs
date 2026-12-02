@@ -708,8 +708,11 @@ test('mis start --unattended asks with and without a run, also through forms tha
   }
   const q = classify(bash('mis start --input x --unattended'), ctx).reason;
   for (const re of [/plan approval once the plan gates pass/, /risk flags included/,
-    /taste decisions are made by the agent and recorded/, /changes to the scope or your stated constraints/, /the loop's --max and its stall pause/,
-    /push, package installs, sending content to other services, and every other guard question/]) assert.match(q, re);
+    // G41, item Q19: a scope or constraint change is asked only with questions on; with it off it is not made
+    /taste decisions are made by the agent and recorded/, /Still asked: changes to the scope or your stated constraints \(with questions on; with it off they are not made\), push,/, /the loop's --max and its stall pause/,
+    /push, package installs, sending content to other services, and every other guard question/,
+    // G41 (run 20261202-0757-da3c): with questions off (the default) every run's agent takes those decisions, not only an unattended one
+    /taste decisions are made by the agent and recorded \(mis decision add, listed in the report\), as in every run while questions is off \(the default\)\. Still asked:/]) assert.match(q, re);
   // G27: every run extends its runtime limit itself and goes on past a task at its retry limit: neither is the unattended start's
   assert.doesNotMatch(q, /runtime|retry limit|time cap/);
   const hidden = classify(bash('mis start --input x $F'), { ...ctx, activeRun: false }).reason;
@@ -1015,6 +1018,23 @@ test('G21: in a run mis approve plan is marked through every form that reaches i
   for (const cmd of ['mis approve continue', 'mis approve config', `${P} approve continue`]) assert.deepEqual(classify(bash(cmd), ctx), APPROVE, cmd);
   const proposal = classify(bash('mis approve proposal p1'), ctx);
   assert.deepEqual([proposal.decision, 'planApproval' in proposal], ['ask', false]);
+});
+
+// G41 (run 20261202-0757-da3c): questions replaces plan approval (G21) as the setting that makes mis approve plan ask with the guard off.
+// Before, only planApproval and setup plan-approval had the off-during-a-run question, and setup questions --write asked as mis setup
+// --write; now setting questions to anything but on asks the same question, marked in a run, through every name of the setting
+test('G41: setting questions to anything but on asks with the plan-approval marker in a run, by its own name and its old one; switching it on and printing it pass', () => {
+  const OFF = 'make-it-ship: this turns questions off: the agent would then take the recommended default where it would ask, and mis approve plan would run with no question — needs your approval';
+  const P = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  for (const cmd of ['mis config set questions off', `mis config set questions '"off"'`, 'mis config set questions true', 'mis config set questions $V', "mis config set questions ''",
+    'mis setup questions off', "mis setup questions ''", `${P} setup questions off`, 'mis setup questions off --write', 'mis setup questions --write',
+    'mis setup plan-approval off', 'mis config set planApproval off']) {
+    assert.deepEqual(classify(bash(cmd), ctx), { decision: 'ask', reason: OFF, planApproval: true }, cmd);
+    assert.deepEqual(classify(bash(cmd), noRun), { decision: 'ask', reason: OFF }, `${cmd}: without a run nothing is marked`);
+  }
+  for (const cmd of ['mis config set questions on', 'mis setup questions on', 'mis setup questions', `${P} setup questions on`, 'mis config get questions', 'mis setup questions on --write']) {
+    for (const c of [ctx, noRun]) assert.deepEqual(classify(bash(cmd), c), { decision: 'allow' }, cmd);
+  }
 });
 
 test('G21: the marker survives another ask chosen in the same or an earlier command, a storedWrite replacement and a merge inside mis wait; the reason ends once with the note', () => {

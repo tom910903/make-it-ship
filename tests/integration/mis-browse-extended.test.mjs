@@ -26,9 +26,10 @@ const ok = (r) => { assert.equal(r.code, 0, `exit ${r.code}\n${r.err}${r.out}`);
 const failed = (r, re) => { assert.notEqual(r.code, 0, r.out); assert.match(r.err, re); return r; };
 const blocked = (r) => failed(r, /BLOCKED: no Chrome, Chromium or Edge/);
 // G15: the daemon and the CLI refusals say what each guard state does (the daemon cannot read the guard setting); G21 (run
-// 20261120-1436-15e6): the CLI refusal (mis.mjs) also names mis approve plan, which plan approval asks about with the guard off
+// 20261120-1436-15e6): the CLI refusal (mis.mjs) also names mis approve plan, which plan approval asks about with the guard off;
+// G41 (run 20261202-0757-da3c): that setting is questions, off by default
 const STATES = /\(with the guard on it asks the user; with it off \(the default\) nothing asks first, so do it only when the user asked for it in this conversation\)$/m;
-const CLI_STATES = /\(with the guard on it asks the user; with it off \(the default\) nothing asks first except mis approve plan while plan approval is on, so do it only when the user asked for it in this conversation\)$/m;
+const CLI_STATES = /\(with the guard on it asks the user; with it off \(the default\) nothing asks first except mis approve plan while questions is on \(off by default\), so do it only when the user asked for it in this conversation\)$/m;
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const until = (fn, what, ms = 30000) => {
   const end = Date.now() + ms;

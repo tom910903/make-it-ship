@@ -54,8 +54,11 @@ test('quick run end-to-end: no review → PARTIAL; with review → VERIFIED; rep
   assert.match(guardNote, /mis approve[^\n]*MIS_STATE_HOME[^\n]*`mis setup guard on && mis approve plan`[^\n]*달라질 수 있다\. /, 'G13 accepted limit (Q11): an environment prefix, or the same command changing the setting first');
   // G21: the accepted limits of the plan-approval question, the list in scripts/lib/home.mjs (planApprovalOn)
   for (const re of [/훅의 시간 제한/, /저장소 밖에서 시작한 세션의 `cd <저장소> && mis approve plan`/, /한 명령으로 쓴 `mis start … && mis approve plan`/,
-    /승인과 같은 명령 안의 설정 변경이나 `MIS_STATE_HOME`·`HOME` 접두사/, /`~\/\.make-it-ship\/config\.json`을 직접 고치는 것과 run 밖에서 계획 승인 확인을 끄는 것\(둘 다 가드가 켜져 있을 때만 묻는다\)/,
+    /승인과 같은 명령 안의 설정 변경이나 `MIS_STATE_HOME`·`HOME` 접두사/, /`~\/\.make-it-ship\/config\.json`을 직접 고치는 것과 run 밖에서 질문 설정을 끄는 것\(둘 다 가드가 켜져 있을 때만 묻는다\)/,
     /계획 승인을 미리 승인하는 `mis start --unattended`/,
+    // G41 (run 20261202-0757-da3c): before, the note named a plan-approval confirmation that always asked; now the questions setting,
+    // off by default, which makes mis approve plan ask only while it is on
+    /8절의 가드·질문 설정 상태는 `mis report`가/, /질문 설정\(`questions`, 기본값은 꺼짐\)이 켜져 있으면 가드가 꺼져 있어도 `mis approve plan`을 묻는데, 이 확인이 받아들인 한계는 다음과 같다: 훅의 시간 제한/,
     // the final reviews of run 20261120-0732-208a: wrappers the guard does not follow, tools other than Bash, hosts with no hooks
     /가드가 따라가지 못하는 래퍼 명령\(`npx`, `find -exec`, `watch`, `script` 등, 가드가 켜져 있어도 묻지 않는다\)/, /Bash가 아닌 도구가 띄운 프로그램\(플러그인의 `python_repl` 등\)/,
     /훅이 돌지 않는 호스트\(Codex 어댑터, `disableAllHooks`; 이때 `mis approve plan`은 물은 것으로 기록된다\)\./]) assert.match(guardNote, re);
@@ -84,11 +87,15 @@ test('human status, block and cancel', () => {
   const out = ok(mis(dir, ['status']));
   assert.match(out, /EXECUTING · mode quick/);
   assert.match(out, /\[IN_PROGRESS\] T1 mul/);
-  assert.match(out, /^Guard: on; plan approval: on$/m, 'G13: the guard is on in the test home (G21: plan approval is on by default)');
-  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })), /^Guard: off \(continue and config approvals are recorded with no guard question; mis setup guard on turns it on\); plan approval: on \(mis approve plan asks even with the guard off\)$/m, 'an empty home: guard off, plan approval on');
+  // G41 (run 20261202-0757-da3c): the second setting is questions, off by default (before, plan approval, on by default)
+  assert.match(out, /^Guard: on; questions: off \(mis approve plan still asks while the guard is on\)$/m, 'G13: the guard is on in the test home (G41: questions is off by default)');
+  const qOn = mkdtempSync(join(tmpdir(), 'mis-home-'));
+  writeFileSync(join(qOn, 'config.json'), '{"questions":"on"}');
+  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: qOn } })), /^Guard: off \(continue and config approvals are recorded with no guard question; mis setup guard on turns it on\); questions: on \(mis approve plan asks even with the guard off\)$/m, 'guard off, questions on');
   const both = mkdtempSync(join(tmpdir(), 'mis-home-'));
   writeFileSync(join(both, 'config.json'), '{"planApproval":"off"}');
-  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: both } })), /^Guard: off \(approvals are recorded with no guard question; mis setup guard on turns it on\); plan approval: off \(mis setup plan-approval on turns it on\)$/m, 'both off: status reads the setting');
+  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: both } })), /^Guard: off \(approvals are recorded with no guard question; mis setup guard on turns it on\); questions: off \(mis setup questions on turns it on\)$/m, 'both off: status reads the setting');
+  assert.match(ok(mis(dir, ['status'], { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } })), /^Guard: off \(approvals are recorded with no guard question; mis setup guard on turns it on\); questions: off \(mis setup questions on turns it on\)$/m, 'an empty home: the defaults, both off');
   const b = ok(mis(dir, ['block', 'needs', 'hardware']));
   assert.equal(b.state, 'BLOCKED');
   assert.equal(ok(mis(dir, ['verdict'])).verdict, 'BLOCKED');
@@ -108,12 +115,29 @@ test('report section 8: the push/PR/deploy line follows the guard state at repor
   ok(mis(dir, ['task', 'T1', 'done']));
   const a = s8(ok(mis(dir, ['report'], off)));
   assert.match(a, /^- 가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 1건 있다\.$/m);
-  assert.match(a, /^- 가드가 꺼져 있어 원격 push·PR·배포 전에 아무것도 묻지 않는다[^\n]*mis setup guard on/m);
+  // G41 (run 20261202-0757-da3c): Before, with the guard off the line said nothing asks before a remote push, PR or deploy; now the
+  // agent asks in both questions settings unless the user directly asked for that action. Quality review N2: and the line still warns
+  // that no dialog comes first
+  assert.match(a, /^- 가드가 꺼져 있어 원격 push·PR·배포 전에 확인 창이 뜨지 않는다\. 에이전트는 질문 설정과 관계없이 그 전에 사용자에게 먼저 묻는다\(사용자가 이 대화에서 그 작업을 직접 요청했으면 묻지 않는다; `mis setup guard on`으로 켜면 가드도 확인 창으로 묻는다\)\.$/m);
   assert.doesNotMatch(a, /사용자 승인 후에만 수행한다\./);
   const b = s8(ok(mis(dir, ['report'])));
   assert.match(b, /^- 가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 1건 있다\.$/m, 'counted from the records, whatever the state now');
   assert.match(b, /^- 원격 push·PR·배포는 사용자 승인 후에만 수행한다\.$/m);
-  assert.doesNotMatch(b, /아무것도 묻지 않는다/);
+  assert.doesNotMatch(b, /가드가 꺼져 있어/);
+});
+
+// G41 (run 20261202-0757-da3c), critic round 1 M4: Before, a config approval recorded with no question showed only in the count; now
+// each is named on its own line, from the records whatever the guard state at report time, and one the guard asked for is not named.
+test('report section 8: each config approval recorded with no question is named on its own line, besides the count', () => {
+  const dir = quickRun(), off = { env: { MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) } }; // an empty home: the guard is off
+  ok(mis(dir, ['approve', 'config'], off));
+  ok(mis(dir, ['approve', 'config']));
+  ok(mis(dir, ['task', 'T1', 'done']));
+  const a = ok(mis(dir, ['status', '--json'])).state.approvals.find((x) => x.action === 'config' && x.guardOff);
+  const named = (opts) => readFileSync(join(dir, ok(mis(dir, ['report'], opts)).path), 'utf8').split('## 8. ')[1].split('## 9. ')[0].split('\n').filter((l) => l.includes('설정 승인'));
+  const LINE = `- 확인 창 없이 기록된 설정 승인(\`mis approve config\`): ${a.at}, configHash \`${a.configHash}\` — 승인된 \`.make-it-ship.json\`에서 필수 check가 빠지거나 바뀌지 않았는지 확인해야 한다.`;
+  assert.deepEqual(named(off), [LINE], 'the guard off at report time');
+  assert.deepEqual(named(), [LINE], 'the guard on at report time: named from the records');
 });
 
 // G21: section 8 states the plan-approval setting at report time (report() reads planApprovalOn()): with it or the guard on,
@@ -123,11 +147,14 @@ test('report section 8: the plan-approval line says mis approve plan asks with p
   const home = (config) => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); if (config) writeFileSync(join(h, 'config.json'), config); return { env: { MIS_STATE_HOME: h } }; };
   const line = (opts) => readFileSync(join(dir, ok(mis(dir, ['report'], opts)).path), 'utf8').split('## 8. ')[1].split('## 9. ')[0].split('\n').filter((l) => l.includes('mis approve plan'));
   ok(mis(dir, ['task', 'T1', 'done']));
-  const ASKS = '- 계획 승인 확인이 켜져 있어 `mis approve plan`은 확인 창으로 묻는다.';
-  assert.deepEqual(line(home()), [ASKS], 'an empty home: the guard off, plan approval on (the default)');
-  assert.deepEqual(line({}), [ASKS], 'the test home: the guard on, plan approval on');
-  assert.deepEqual(line(home('{"guard":"on","planApproval":"off"}')), ['- 계획 승인 확인이 꺼져 있지만 가드가 켜져 있어 `mis approve plan`은 확인 창으로 묻는다.']);
-  assert.deepEqual(line(home('{"planApproval":"off"}')), ['- 계획 승인 확인과 가드가 모두 꺼져 있어 `mis approve plan`은 묻지 않고 실행되며 확인 창 없이 기록된다(`mis setup plan-approval on`으로 켜면 묻는다).']);
+  // G41 (run 20261202-0757-da3c): the line names the questions setting (질문 설정), off by default (before, 계획 승인 확인, on by default)
+  const ASKS = '- 질문 설정(questions)이 켜져 있어 `mis approve plan`은 확인 창으로 묻는다.';
+  const BOTH_OFF = '- 질문 설정(questions)과 가드가 모두 꺼져 있어 `mis approve plan`은 묻지 않고 실행되며 확인 창 없이 기록된다(`mis setup questions on`으로 켜면 묻는다).';
+  assert.deepEqual(line(home('{"questions":"on"}')), [ASKS], 'the guard off, questions on');
+  assert.deepEqual(line(home('{"guard":"on","questions":"on"}')), [ASKS], 'the guard on, questions on');
+  assert.deepEqual(line(home('{"guard":"on","planApproval":"off"}')), ['- 질문 설정(questions)이 꺼져 있지만 가드가 켜져 있어 `mis approve plan`은 확인 창으로 묻는다.']);
+  assert.deepEqual(line(home('{"planApproval":"off"}')), [BOTH_OFF]);
+  assert.deepEqual(line(home()), [BOTH_OFF], 'an empty home: the defaults, both off');
 });
 
 test('plan and review can be piped on stdin (no temp files in the repo)', () => {
@@ -265,6 +292,17 @@ test('report of an unattended run: section 8 says so, counts the automatic plan 
   const a8 = readFileSync(join(attended, ok(mis(attended, ['report'])).path), 'utf8').split('## 8. ')[1].split('## 9. ')[0];
   assert.doesNotMatch(a8, /무인 실행/, 'an attended report has no such line');
   assert.ok(a8.includes(`\n- 실행 시간 상한을 넘겨 mis가 묻지 않고 기한을 1번 연장했다(새 기한: ${JSON.parse(readFileSync(f2, 'utf8')).deadlineAt}).\n`), a8);
+});
+
+// G41 (run 20261202-0757-da3c): Before, section 8 listed the decisions taken in place of the approval gate's questions only for an
+// unattended run; now every run lists the decisions its agent took instead of asking (mis decision add, "source": "approval-gate").
+test('report section 8 of an attended run: the decisions the agent took instead of asking are listed, and a run without one has no such line', () => {
+  const dir = quickRun();
+  ok(mis(dir, ['task', 'T1', 'done']));
+  const s8 = () => readFileSync(join(dir, ok(mis(dir, ['report'])).path), 'utf8').split('## 8. ')[1].split('## 9. ')[0];
+  assert.doesNotMatch(s8(), /에이전트가 정한 결정/, 'no decision: no such line');
+  const d = ok(mis(dir, ['decision', 'add', JSON.stringify({ decision: 'Name it mul', rationale: 'the short name the request uses', source: 'approval-gate' })])).recorded;
+  assert.match(s8(), new RegExp(`^- 묻는 대신 에이전트가 정한 결정: Name it mul — the short name the request uses \\(${d.id}\\)$`, 'm'));
 });
 
 // G10 fix M1: one unreadable line (a merge conflict, a `null`) must not stop the report or drop decisions silently.

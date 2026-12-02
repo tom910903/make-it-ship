@@ -35,6 +35,31 @@ test('SessionStart: skill discipline, always-on rules, style at the session leve
   assert.match(off.ctx, /make-it-ship:run/, 'discipline stays even when style is off');
 });
 
+// G41 (run 20261202-0757-da3c): SessionStart reads the questions setting. Before, an unclear request was always asked about; now with
+// questions off (the default, an empty home) the agent takes the likeliest reading and records it in a run, and asks only before what
+// leaves the machine or is hard to undo; with questions on (or a legacy planApproval "on") it asks as before. The question format
+// (hooks-tracking.test.mjs) is the same in both
+test('G41: SessionStart with questions off (the default) takes the likeliest reading of an unclear request; with questions on it asks before building', () => {
+  const dir = makeRepo(), ctx = (config) => {
+    const h = home();
+    if (config) writeFileSync(join(h, 'config.json'), config);
+    return hook('SessionStart', { source: 'startup', cwd: dir }, { MIS_STATE_HOME: h }).ctx;
+  };
+  const FORMAT = /restate the decision in one line, give your recommendation and why, then 2-4 concrete options \(AskUserQuestion when available\)\.$/m;
+  const off = ctx();
+  assert.match(off, /^- Unclear request: take the likeliest reading and state it in one line in the reply; inside a run also record it \(mis interview add, then mis interview resolve\); outside a run nothing is written to the repository\.$/m);
+  assert.match(off, /^- Asking the user \(with questions off, only before what leaves the machine or is hard to undo, unless the user asked for that action\): restate the decision/m);
+  assert.match(off, FORMAT);
+  assert.doesNotMatch(off, /ask before building/);
+  for (const config of ['{"questions":"on"}', '{"planApproval":"on"}']) {
+    const on = ctx(config);
+    assert.match(on, /^- Unclear request: ask before building, one question at a time, only what changes the result\.$/m, config);
+    assert.match(on, /^- Asking the user: restate the decision/m, config);
+    assert.match(on, FORMAT, config);
+    assert.doesNotMatch(on, /likeliest reading/, config);
+  }
+});
+
 test('SessionStart: an active run is announced with the resume command', () => {
   const dir = makeRepo();
   mis(dir, ['start', '--input', 'x']);

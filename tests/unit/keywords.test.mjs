@@ -248,3 +248,15 @@ test('mis test-prompt shows the ui hint and mis help lists its rule', () => {
   assert.deepEqual(mis(dir, ['test-prompt', 'an array of ar values'], { env }).json.matches, []);
   assert.match(mis(dir, ['help', 'keywords'], { env }).out, /`ui` — .*화면.*\(\?:AR\|VR\)/);
 });
+
+// G41 (run 20261202-0757-da3c): Before, these hints told the agent to ask (the interview questions first, taste decisions left to the
+// user, which office-hours mode, the plan to the user for approval); now they point to the run skill's Questions rule, which asks
+// only with questions on. Item Q15: the deep-interview hint too (before, "asking only high-impact questions one at a time").
+test('G41: the ralphthon, autoplan, office-hours, ralplan and deep-interview hints point to the Questions rule instead of asking', () => {
+  for (const [name, p] of [['ralphthon', 'ralphthon a todo app'], ['autoplan', 'autoplan the export plan'], ['office-hours', 'office hours for my idea'], ['plan-consensus', 'ralplan the migration'],
+    ['interview', 'deep interview me about the feature']]) {
+    const { context } = detectKeywords(p).find((k) => k.name === name);
+    assert.match(context, /the Questions rule of \/make-it-ship:run/, name);
+    assert.doesNotMatch(context, /Ask the interview questions first|taste decisions left to the user|ask which if unclear|to the user for approval/, name);
+  }
+});

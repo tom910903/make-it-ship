@@ -6,7 +6,7 @@
 
 | # | 점검 | 마지막 기록 결과 | 결과 | 날짜 | 메모 |
 |---|---|---|---|---|---|
-| 1 | 기본 설정에서의 승인 확인 창(`mis approve plan`은 묻고 `mis approve continue <id>`는 묻지 않음), bypassPermissions와 auto 권한 모드에서도 | 1.2.0에서 guard가 기본으로 꺼진 뒤로는 점검하지 않음. 그전 guard가 늘 묻던 때에는 Claude가 tmux에서 대화형 세션을 조작해 확인 창이 통과함(2026-10-22), 사람은 점검하지 않음 | | | |
+| 1 | 기본 설정(확인 창 없음)과 질문 설정을 켠 상태(`mis approve plan`은 묻고 `mis approve continue <id>`는 묻지 않음)에서의 계획 승인, bypassPermissions와 auto 권한 모드에서도 | 1.2.0에서 guard가 기본으로 꺼진 뒤로는 점검하지 않음. 그전 guard가 늘 묻던 때에는 Claude가 tmux에서 대화형 세션을 조작해 확인 창이 통과함(2026-10-22), 사람은 점검하지 않음 | | | |
 | 2 | 재시도 한도와 실행 시간 한도는 run을 멈추지 않음(`mis approve continue <id>`는 한 번의 시도를 더 줌) | 한도가 더는 run을 막지 않는 1.2.0 이후로는 점검하지 않음. 2026-10-22에 tmux에서 통과한 것은 예전의 한도 차단과 그 계속 확인 창 | | | |
 | 3 | 병렬 run에서 계획의 파일 밖 수정, guard를 켠 상태 | guard가 늘 묻던 1.2.0 이전에 Claude가 tmux에서 대화형 세션을 조작해 병합 충돌까지 포함해 통과(2026-10-22). 사람은 점검하지 않음 | | | |
 | 4 | 마켓플레이스에서 설치와 업데이트 | GitHub에서 설치는 tmux에서 통과(2026-10-21, 2026-10-22에 다시). 수동 업데이트는 Claude가 한 번 함(0.9.0에서 1.0.0으로, 2026-11-13). 자동 업데이트는 점검하지 않음 | | | |
@@ -33,20 +33,20 @@
 
   `a`: Node, `docs/feature-request.md`의 기능 요청. `b`: Python, `ISSUE.md`의 버그. `d`: Node, 처음부터 실패하는 테스트와 `TASK.md`. `p`: Node, 서로 독립된 모듈 두 개와 `REQUEST.md`.
 
-## 1. 기본 설정에서의 승인 확인 창
+## 1. 기본 설정과 질문 설정을 켠 상태에서의 계획 승인
 
-이 점검은 기본 설정(guard는 꺼짐, 계획 승인 확인은 켜짐)에서 run 중의 `mis approve plan`이 guard의 확인 창을 띄우고 `mis approve continue <id>`는 아무것도 띄우지 않는지를, Claude Code의 기본 권한 모드와 `bypassPermissions`, `auto` 모드 모두에서 확인합니다.
+이 점검은 기본 설정(guard와 질문 설정이 꺼짐)에서 run 중의 `mis approve plan`이 확인 창을 띄우지 않는지, 그리고 질문 설정을 켜면 guard의 확인 창을 띄우고 `mis approve continue <id>`는 아무것도 띄우지 않는지를, Claude Code의 기본 권한 모드와 `bypassPermissions`, `auto` 모드 모두에서 확인합니다.
 
-1. Claude Code를 시작하고 `mis`를 실행할 셸에서 `export MIS_STATE_HOME="$(mktemp -d)"`를 실행합니다. 점검 2와 3도 이 셸을 씁니다. 새 상태 홈은 기본 설정이므로 `mis setup guard`는 `"guard": "off"`를, `mis setup plan-approval`은 `"planApproval": "on"`을 출력합니다.
+1. Claude Code를 시작하고 `mis`를 실행할 셸에서 `export MIS_STATE_HOME="$(mktemp -d)"`를 실행합니다. 점검 2와 3도 이 셸을 씁니다. 새 상태 홈은 기본 설정이므로 `mis setup guard`는 `"guard": "off"`를, `mis setup questions`는 `"questions": "off"`를 출력합니다.
 2. `demo a /tmp/mc1 && cd /tmp/mc1`을 실행하고 Claude Code를 시작해 `/make-it-ship:run Implement docs/feature-request.md. Use standard mode.`를 입력합니다.
-3. 계획을 보여 준 뒤 모델이 `mis approve plan`을 실행합니다. `make-it-ship: approval is recorded only when you confirm this command`가 적힌 권한 확인 창이 뜹니다.
-4. 거절합니다. `/make-it-ship:status`는 `AWAITING_APPROVAL`을 보여 주고, `git status`에는 코드 변경이 없습니다.
-5. 다시 승인을 요청하게 하고 수락합니다. 상태가 `EXECUTING`이 됩니다.
+3. 모델은 묻는 대신 기본값을 기록하고, 계획을 보여 준 뒤 `mis approve plan`을 실행합니다. `make-it-ship:`이 적힌 확인 창은 뜨지 않고, 기본 권한 모드에서도 Claude Code 자체 권한 프롬프트가 뜨지 않습니다. 질문 설정과 guard가 꺼져 있는 동안에는 플러그인이 자신의 `mis approve plan`을 허용하기 때문입니다. `mis status`, `mis task` 같은 다른 `mis` 명령도 끝까지 그대로 쓰면 마찬가지입니다(셸 함수 `mis() { … }`를 거친 호출에는 여전히 프롬프트가 뜸). `/make-it-ship:status`는 `EXECUTING`을 보여 주며, 이 run은 더 진행하지 않아도 됩니다.
+4. 셸에서 질문 설정을 켜고(`mis setup questions on`), `demo a /tmp/mc1q && cd /tmp/mc1q`를 실행한 뒤 그곳에서 Claude Code를 시작해 같은 요청을 입력합니다. 계획을 보여 준 뒤 모델이 `mis approve plan`을 실행합니다. `make-it-ship: approval is recorded only when you confirm this command`가 적힌 권한 확인 창이 뜹니다.
+5. 거절합니다. `/make-it-ship:status`는 `AWAITING_APPROVAL`을 보여 주고, `git status`에는 코드 변경이 없습니다. 다시 승인을 요청하게 하고 수락합니다. 상태가 `EXECUTING`이 됩니다.
 6. 모델에게 `mis approve continue T1`을 실행하게 합니다. `make-it-ship:`이 적힌 확인 창은 뜨지 않고, T1은 재시도 한도에 닿은 `FAILED` 작업이 아니므로 `mis`는 이 명령을 거부하고 아무것도 기록하지 않습니다(`task T1 is <state>: mis approve continue grants an attempt only to a FAILED task at its retry limit`). 기본 권한 모드에서는 Claude Code가 이 명령에 자체 권한 프롬프트를 먼저 띄울 수 있으며, 거기에는 `make-it-ship:` 이유가 없습니다.
 7. run은 구현, check, 리뷰를 거쳐 보고서까지 갑니다. 최종 판정은 `mis verdict`의 출력입니다.
-8. 2부터 6까지를 두 번 더 하되, 매번 새 디렉터리(`/tmp/mc1b`, `/tmp/mc1c`)에서 Claude Code를 `claude --plugin-dir "$MIS" --permission-mode bypassPermissions`로, 그다음에는 `claude --plugin-dir "$MIS" --permission-mode auto`로 시작합니다. 이 두 run은 보고서까지 가지 않아도 됩니다.
+8. 4부터 6까지를 두 번 더 하되, 매번 새 디렉터리(`/tmp/mc1b`, `/tmp/mc1c`)에서 Claude Code를 `claude --plugin-dir "$MIS" --permission-mode bypassPermissions`로, 그다음에는 `claude --plugin-dir "$MIS" --permission-mode auto`로 시작합니다. 이 두 run은 보고서까지 가지 않아도 됩니다. 끝나면 질문 설정을 다시 끕니다(`mis setup questions off`).
 
-통과: 3부터 7까지가 설명대로 동작하고, 3부터 6까지는 `bypassPermissions`와 `auto` 모드에서도 그렇습니다.
+통과: 3부터 7까지가 설명대로 동작하고, 4부터 6까지는 `bypassPermissions`와 `auto` 모드에서도 그렇습니다.
 
 ## 2. 재시도 한도와 실행 시간 한도는 run을 멈추지 않음
 

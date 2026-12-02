@@ -13,6 +13,6 @@ mis review add plan-critic - <<'MIS'
 MIS
 ```
 
-3. If BLOCKING > 0 or VERDICT is REVISE/REJECT: fix the plan, `mis plan set -` again, and run the critic again. The critic review is bound to the plan hash, so any plan change needs a new critique. Stop after 3 rounds and show the user the remaining disagreement as a decision.
+3. If BLOCKING > 0 or VERDICT is REVISE/REJECT: fix the plan, `mis plan set -` again, and run the critic again. The critic review is bound to the plan hash, so any plan change needs a new critique. Stop after 3 rounds and show the user the remaining disagreement as a decision; with questions off it is not a pick: apply the critic's own fix (the more restrictive choice) and run the critic again, or `mis block` with the disagreement (the run skill's **Questions** rule), recording each review only as the critic's verbatim output.
 4. MAJOR findings you choose not to fix: tell the user why when you present the plan.
 5. Risky plans (auth, payment, pii, migration, destructive): the plan must include failure scenarios and tests for them; the critic treats their absence as BLOCKING.

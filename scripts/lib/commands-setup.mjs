@@ -56,20 +56,21 @@ function setupGuard([v, ...rest]) {
   return { guard: guardOn() ? 'on' : 'off', status, detail };
 }
 
-/** G21: the plan-approval switch, written at once like the guard's; alone it prints the state and the command that changes it. */
-function setupPlanApproval([v, ...rest]) {
-  if (rest.length || (v !== undefined && v !== 'on' && v !== 'off')) fail('usage: mis setup plan-approval [on|off] (writes at once: no --write, no further words)');
-  if (v) config(['set', 'planApproval', v]);
-  const { status, detail } = planApprovalCheck();
-  return { planApproval: planApprovalOn() ? 'on' : 'off', status, detail };
+/** G21, G41 (run 20261202-0757-da3c): the questions switch, written at once like the guard's; alone it prints the state and the command
+ *  that changes it. Before, this was setup plan-approval writing planApproval; now that name is an alias of setup questions. */
+function setupQuestions([v, ...rest]) {
+  if (rest.length || (v !== undefined && v !== 'on' && v !== 'off')) fail('usage: mis setup questions [on|off] (writes at once: no --write, no further words)');
+  if (v) config(['set', 'questions', v]);
+  const { status, detail } = questionsCheck();
+  return { questions: planApprovalOn() ? 'on' : 'off', status, detail };
 }
 
 function setup(args, cwd) {
   if (args[0] === 'team') return setupTeam(args.slice(1), cwd);
   if (args[0] === 'routing') return setupRouting(args, cwd);
   if (args[0] === 'guard') return setupGuard(args.slice(1));
-  if (args[0] === 'plan-approval') return setupPlanApproval(args.slice(1));
-  if (args[0] !== undefined && !args[0].startsWith('--')) fail('usage: mis setup [--write] | setup team [--write] | setup routing [--write] | setup guard [on|off] | setup plan-approval [on|off]');
+  if (args[0] === 'questions' || args[0] === 'plan-approval') return setupQuestions(args.slice(1));
+  if (args[0] !== undefined && !args[0].startsWith('--')) fail('usage: mis setup [--write] | setup team [--write] | setup routing [--write] | setup guard [on|off] | setup questions [on|off]');
   const { changes, review } = planSetup();
   const reviewNote = review.length ? 'These lines refer to plugins Make It Ship replaces; edit them by hand if they no longer apply.' : undefined;
   if (!args.includes('--write') && !args.includes('--apply')) {
@@ -158,21 +159,24 @@ function stateCheck(cwd) {
 /** G13: the guard's state and the command that changes it; warn when it is on only because config.json is broken or holds another value. */
 function guardCheck() {
   const g = readHome('config.json')?.guard, p = join(homeDir(), 'config.json');
-  // G21: with plan approval on (its default) mis approve plan still asks
-  if (!guardOn()) return { name: 'guard', status: 'ok', detail: planApprovalOn() ? 'off (the default): no question before risky actions, only plan approval asks (mis approve plan), and the denies stay; mis setup guard on turns it on'
+  // G21, G41 (run 20261202-0757-da3c): with questions on (off by default; before, plan approval, on by default) mis approve plan still asks
+  if (!guardOn()) return { name: 'guard', status: 'ok', detail: planApprovalOn() ? 'off (the default): no question before risky actions, only mis approve plan asks (questions is on), and the denies stay; mis setup guard on turns it on'
     : 'off (the default): nothing asks before risky actions, the denies stay; mis setup guard on turns it on' };
   if (g === 'on') return { name: 'guard', status: 'ok', detail: 'on: risky actions ask you first; mis setup guard off turns it off (that asks first)' };
   // an object without guard is off above, so no guard here means the file is not a readable JSON object
   return { name: 'guard', status: 'warn', detail: g === undefined ? `on, because ${p} is not a readable JSON object; fix or remove it` : `on, because guard is ${JSON.stringify(g)} in ${p} and only "on" and "off" count; mis setup guard on|off sets it` };
 }
 
-/** G21: the plan-approval state (on unless config.json holds planApproval "off") and the command that changes it; warn when another
- *  value makes it on, as guardCheck does (a broken config.json is warned about there). */
-function planApprovalCheck() {
-  const v = readHome('config.json')?.planApproval, p = join(homeDir(), 'config.json');
-  if (!planApprovalOn()) return { name: 'plan-approval', status: 'ok', detail: 'off: mis approve plan runs with no question when the guard is off; mis setup plan-approval on turns it on' };
-  if (v === undefined || v === 'on') return { name: 'plan-approval', status: 'ok', detail: 'on (the default): mis approve plan asks even with the guard off; mis setup plan-approval off turns it off' };
-  return { name: 'plan-approval', status: 'warn', detail: `on, because planApproval is ${JSON.stringify(v)} in ${p} and only "on" and "off" count; mis setup plan-approval on|off sets it` };
+/** G41 (run 20261202-0757-da3c): the questions state and the command that changes it, warned like guardCheck when it is on only
+ *  because config.json is broken or holds another value. Before, this was the plan-approval check (on unless planApproval "off"). */
+function questionsCheck() {
+  const c = readHome('config.json'), p = join(homeDir(), 'config.json');
+  if (!planApprovalOn()) return { name: 'questions', status: 'ok', detail: 'off (the default): where a phase would ask, the agent takes the recommended default and records it, and mis approve plan runs with no question while the guard is off; what leaves the machine or is hard to undo is still asked; mis setup questions on turns it on' };
+  // the value home.mjs read: questions, else the planApproval an earlier version wrote
+  const [k, v] = c?.questions !== undefined ? ['questions', c.questions] : ['planApproval', c?.planApproval];
+  if (v === 'on') return { name: 'questions', status: 'ok', detail: 'on: the agent asks you where a phase says to ask, and mis approve plan asks even with the guard off; mis setup questions off turns it off' };
+  // an object without either is off above, so no value here means the file is not a readable JSON object
+  return { name: 'questions', status: 'warn', detail: v === undefined ? `on, because ${p} is not a readable JSON object; fix or remove it` : `on, because ${k} is ${JSON.stringify(v)} in ${p} and only "on" and "off" count; mis setup questions on|off sets it` };
 }
 
 async function sessionDiag(cwd) {
@@ -214,7 +218,7 @@ async function doctor(args, cwd) {
   r.checks.push({ name: 'statusLine', status: isOurStatusLine(sl) ? 'ok' : 'warn', detail: !sl ? 'not set (mis setup)' : isOurStatusLine(sl) ? sl : `another status line is set: ${sl} (mis setup chains it after ours)` });
   r.checks.push(stateCheck(cwd));
   r.checks.push(guardCheck());
-  r.checks.push(planApprovalCheck());
+  r.checks.push(questionsCheck());
   const agents = AGENTS.filter(onPath); // PATH presence only: never run another model's CLI
   r.checks.push({ name: 'coding-agents', status: 'ok', detail: agents.length ? `on PATH: ${agents.join(', ')}` : 'none on PATH' });
   const put = (c) => { const i = r.checks.findIndex((x) => x.name === c.name); if (i >= 0) r.checks[i] = c; else r.checks.push(c); };
@@ -266,8 +270,8 @@ const bool = (v) => typeof v === 'boolean';
 /**
  * Keys of ~/.make-it-ship/config.json: validator, one-line doc, and `sensitive` when the value is a command Make It Ship
  * runs or a URL it contacts, or the guard switch (the guard asks before `mis config set` of those, of guard for any value
- * but on; policy.mjs NON_SENSITIVE_CONFIG lists the rest; planApproval is among them, and a policy rule of its own asks before
- * any value but on). Groups adding a setting, or a hook reading a new key, register it here.
+ * but on; policy.mjs NON_SENSITIVE_CONFIG lists the rest; questions and its old name planApproval are among them, and a policy
+ * rule of their own asks before any value but on). Groups adding a setting, or a hook reading a new key, register it here.
  */
 export const CONFIG_KEYS = {
   'style.default': { check: (v) => ['off', 'lite', 'full', 'ultra'].includes(v), doc: 'coding style level new sessions start with (off|lite|full|ultra; default full)' },
@@ -285,6 +289,10 @@ export const CONFIG_KEYS = {
   'telemetry.endpoint': { check: (v) => v === null || (typeof v === 'string' && /^https?:\/\//.test(v)), sensitive: true, doc: 'URL that mis telemetry sync uploads events to' },
   'simplifier.enabled': { check: bool, doc: 'Stop hook asks for a code-simplifier pass once per set of edited source files (default false)' },
   'simplifier.maxFiles': { check: (v) => Number.isInteger(v) && v >= 1, doc: 'most recent edited files handed to the simplifier (default 10)' },
+  // G41 (run 20261202-0757-da3c): the loop limits, before fixed at 20 (or --max) and 3; mis loop start ignores a hand-edited value that is
+  // not a positive whole number
+  'loop.max': { check: (v) => Number.isInteger(v) && v >= 1, doc: 'a positive whole number (default 20): the continues a persistent loop gets before it stops, read by mis loop start (its --max N overrides it for that loop)' },
+  'loop.stallLimit': { check: (v) => Number.isInteger(v) && v >= 1, doc: 'a positive whole number (default 3): the continues in a row without progress after which a persistent loop pauses, read by mis loop start' },
   'memory.observe': { check: bool, doc: 'record one local observation per tool use for mis memory and memory_search (default true; secrets masked, never uploaded)' },
   'memory.summarize': { check: bool, sensitive: true, doc: 'at the end of each turn run claude -p (no tools) to summarize the turn into memories, like claude-mem; costs model tokens (default true)' },
   'memory.model': { check: (v) => v === null || (typeof v === 'string' && /^[\w.-]+$/.test(v)), sensitive: true, doc: 'model of the memory summarizer (default claude-haiku-4-5)' },
@@ -293,8 +301,10 @@ export const CONFIG_KEYS = {
   'memory.contextObservations': { check: (v) => Number.isInteger(v) && v >= 1, doc: 'memories shown at session start (default 50)' },
   'memory.contextMaxChars': { check: (v) => Number.isInteger(v) && v >= 500, doc: 'size budget of the session-start memory block (default 6000)' },
   proactive: { check: bool, doc: 'session start asks for a one-line next-skill suggestion when a piece of work ends (default true)' },
-  guard: { check: (v) => v === 'on' || v === 'off', sensitive: true, doc: 'on or off (default off): on, the guard asks you before risky actions; off, only plan approval asks (unless planApproval is off) and the denies stay (mis setup guard on|off sets it too)' },
-  planApproval: { check: (v) => v === 'on' || v === 'off', doc: 'on or off (default on): on, mis approve plan asks you even with the guard off; off, it runs with no question when the guard is off (mis setup plan-approval on|off sets it too)' },
+  guard: { check: (v) => v === 'on' || v === 'off', sensitive: true, doc: 'on or off (default off): on, the guard asks you before risky actions; off, it asks nothing but mis approve plan while questions is on, and the denies stay (mis setup guard on|off sets it too)' },
+  // G41 (run 20261202-0757-da3c): questions replaces planApproval (on by default, G21); config set writes questions for either name
+  questions: { check: (v) => v === 'on' || v === 'off', doc: 'on or off (default off): on, the agent asks you where a phase says to ask and mis approve plan asks even with the guard off; off, the agent takes the recommended default and records it, and mis approve plan runs with no question while the guard is off (mis setup questions on|off sets it too)' },
+  planApproval: { check: (v) => v === 'on' || v === 'off', doc: 'on or off: the old name of questions; setting it sets questions (as mis setup plan-approval on|off does), and a planApproval written by an earlier version counts only while questions is not set' },
 };
 
 function config([sub, key, raw]) {
@@ -302,8 +312,8 @@ function config([sub, key, raw]) {
     const c = globalConfig();
     if (!key) return { config: c, keys: Object.keys(CONFIG_KEYS), docs: Object.fromEntries(Object.entries(CONFIG_KEYS).map(([k, s]) => [k, `${s.doc}${s.sensitive ? ' (changing it asks first when the guard is on; nothing asks when it is off)' : ''}`])) };
     if (!Object.hasOwn(CONFIG_KEYS, key)) fail(`unknown key ${key} (known: ${Object.keys(CONFIG_KEYS).join(', ')})`);
-    // G13, G21: the state the guard uses (on for a broken config.json), where the merged config would say nothing
-    const states = { guard: guardOn, planApproval: planApprovalOn }, state = Object.hasOwn(states, key) ? states[key] : undefined;
+    // G13, G21, G41: the state the guard uses (on for a broken config.json), where the merged config would say nothing
+    const states = { guard: guardOn, questions: planApprovalOn, planApproval: planApprovalOn }, state = Object.hasOwn(states, key) ? states[key] : undefined;
     return { key, value: state ? (state() ? 'on' : 'off') : key.split('.').reduce((o, k) => o?.[k], c) ?? null };
   }
   if (sub !== 'set' || !key || raw === undefined) fail('usage: mis config get [key] | set <key> <value>');
@@ -311,12 +321,13 @@ function config([sub, key, raw]) {
   let v; try { v = JSON.parse(raw); } catch { v = raw; }
   if (!CONFIG_KEYS[key].check(v)) fail(`invalid value for ${key}: ${raw} (${CONFIG_KEYS[key].doc})`);
   const c = readHome('config.json', {}) ?? {};
-  const parts = key.split('.');
+  const name = key === 'planApproval' ? 'questions' : key; // G41: the old name writes questions, which home.mjs reads first
+  const parts = name.split('.');
   let o = c;
   for (const p of parts.slice(0, -1)) o = o[p] = o[p] && typeof o[p] === 'object' ? o[p] : {};
   o[parts.at(-1)] = v;
   writeHome('config.json', c);
-  return { key, value: v };
+  return { key: name, value: v };
 }
 
 function version() {

@@ -66,7 +66,8 @@ test('G13: setting the guard to anything but on, and rm or mv of ~/.make-it-ship
 // G21: turning plan approval off asks like turning the guard off, and in a run with the plan-approval marker (the hook shows it with
 // the guard off); a key the guard cannot read may be planApproval, so its ask gains the marker
 test('G21: setting plan approval to anything but on asks with the marker in a run; switching it on and printing it pass', () => {
-  const OFF = 'make-it-ship: this turns plan approval off: mis approve plan would then run with no question — needs your approval';
+  // G41 (run 20261202-0757-da3c): planApproval and setup plan-approval now write questions, so the question names it
+  const OFF = 'make-it-ship: this turns questions off: the agent would then take the recommended default where it would ask, and mis approve plan would run with no question — needs your approval';
   const offs = [`${M} config set planApproval off`, `${M} config set planApproval '"off"'`, `${M} config set planApproval true`, `${M} config set planApproval $V`,
     `${M} config set planApproval ''`, `${M} setup plan-approval off`, `${M} setup plan-approval ''`, 'mis setup plan-approval off', `${M} setup plan-approval off --write`];
   expectAll('ask', offs);
@@ -80,6 +81,30 @@ test('G21: setting plan approval to anything but on asks with the marker in a ru
     assert.match(x.reason, /stores a command or URL that Make It Ship runs or contacts later \(or a key the guard cannot check\)/, c);
     assert.equal(x.planApproval, r.activeRun && c.includes('$K') ? true : undefined, `${c} run=${r.activeRun}`);
   }
+});
+
+// G41 (run 20261202-0757-da3c): questions joins the config keys the guard lets through, paired with the schema (turning it off asks
+// through its own rule, policy.test.mjs); planApproval stays as its old name. Before, mis config set questions asked as an unknown key
+// and mis setup questions on --write as mis setup --write
+test('G41: questions and planApproval are non-sensitive keys of the config schema; switching questions on and printing it pass', () => {
+  for (const k of ['questions', 'planApproval']) {
+    assert.ok(Object.hasOwn(CONFIG_KEYS, k), `${k} in CONFIG_KEYS`);
+    assert.notEqual(CONFIG_KEYS[k].sensitive, true, k);
+    assert.ok(NON_SENSITIVE_CONFIG.includes(k), `${k} in NON_SENSITIVE_CONFIG`);
+  }
+  expectAll('allow', [`${M} config set questions on`, `${M} setup questions on`, `${M} setup questions`, 'mis setup questions on', `${M} config get questions`,
+    `${M} setup questions on --write`]);
+});
+
+// G41 (run 20261202-0757-da3c): the loop limits join the config keys the guard lets through, paired with the schema (the test above at
+// the top). Before, mis config set loop.max asked as a key the guard cannot check
+test('G41: loop.max and loop.stallLimit are non-sensitive keys of the config schema; setting and printing them pass', () => {
+  for (const k of ['loop.max', 'loop.stallLimit']) {
+    assert.ok(Object.hasOwn(CONFIG_KEYS, k), `${k} in CONFIG_KEYS`);
+    assert.notEqual(CONFIG_KEYS[k].sensitive, true, k);
+    assert.ok(NON_SENSITIVE_CONFIG.includes(k), `${k} in NON_SENSITIVE_CONFIG`);
+  }
+  expectAll('allow', [`${M} config set loop.max 30`, `${M} config set loop.stallLimit 5`, 'mis config set loop.max 30', `${M} config get loop.stallLimit`]);
 });
 
 // Claude Code's file tools expand only a leading ~, so $HOME in their path is a literal directory name under cwd

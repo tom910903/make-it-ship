@@ -6,7 +6,7 @@ English | [한국어](manual-checks.ko.md)
 
 | # | Check | Last recorded result | Result | Date | Notes |
 |---|---|---|---|---|---|
-| 1 | Approval dialog with the default settings (`mis approve plan` asks, `mis approve continue <id>` does not), also in the bypassPermissions and auto permission modes | Not checked since 1.2.0 turned the guard off by default; before, when the guard always asked, the dialog passed with Claude driving an interactive session in tmux (2026-10-22), not checked by a person | | | |
+| 1 | Plan approval with the default settings (no dialog) and with questions on (`mis approve plan` asks, `mis approve continue <id>` does not), also in the bypassPermissions and auto permission modes | Not checked since 1.2.0 turned the guard off by default; before, when the guard always asked, the dialog passed with Claude driving an interactive session in tmux (2026-10-22), not checked by a person | | | |
 | 2 | The retry and runtime limits do not stop the run (`mis approve continue <id>` grants one attempt) | Not checked since 1.2.0, where a limit no longer blocks the run; what passed in tmux on 2026-10-22 was the old limit block and its continue dialog | | | |
 | 3 | Edit outside the plan's files in a parallel run, with the guard on | Passed before 1.2.0, when the guard always asked, with Claude driving an interactive session in tmux, merge conflict included (2026-10-22); not checked by a person | | | |
 | 4 | Install and update from the marketplace | Install from GitHub passed in tmux (2026-10-21, again 2026-10-22); manual update done once by Claude (0.9.0 to 1.0.0, 2026-11-13); auto-update not checked | | | |
@@ -33,20 +33,20 @@ English | [한국어](manual-checks.ko.md)
 
   `a`: Node, a feature request in `docs/feature-request.md`. `b`: Python, a bug in `ISSUE.md`. `d`: Node, a test that fails from the start and `TASK.md`. `p`: Node, two independent modules and `REQUEST.md`.
 
-## 1. Approval dialog with the default settings
+## 1. Plan approval with the default settings and with questions on
 
-This check confirms that with the default settings (the guard off, plan approval on) `mis approve plan` during a run shows the guard's dialog and `mis approve continue <id>` shows none, in Claude Code's default permission mode and in the `bypassPermissions` and `auto` modes.
+This check confirms that with the default settings (the guard and questions off) `mis approve plan` during a run shows no dialog, and that with questions on it shows the guard's dialog while `mis approve continue <id>` shows none, in Claude Code's default permission mode and in the `bypassPermissions` and `auto` modes.
 
-1. `export MIS_STATE_HOME="$(mktemp -d)"` in the shell you start Claude Code and run `mis` from; checks 2 and 3 use this shell too. A fresh state home has the default settings: `mis setup guard` prints `"guard": "off"` and `mis setup plan-approval` prints `"planApproval": "on"`.
+1. `export MIS_STATE_HOME="$(mktemp -d)"` in the shell you start Claude Code and run `mis` from; checks 2 and 3 use this shell too. A fresh state home has the default settings: `mis setup guard` prints `"guard": "off"` and `mis setup questions` prints `"questions": "off"`.
 2. `demo a /tmp/mc1 && cd /tmp/mc1`, start Claude Code and enter `/make-it-ship:run Implement docs/feature-request.md. Use standard mode.`
-3. After showing the plan, the model runs `mis approve plan`. A permission dialog appears with `make-it-ship: approval is recorded only when you confirm this command`.
-4. Decline. `/make-it-ship:status` shows `AWAITING_APPROVAL`, and `git status` shows no code change.
-5. Ask for the approval again and accept. The state becomes `EXECUTING`.
+3. The model records its defaults instead of asking, shows the plan and runs `mis approve plan`: no dialog with `make-it-ship:` appears, and in the default permission mode no permission prompt of Claude Code's either, since the plugin approves its own `mis approve plan` while questions and the guard are off, as it does its other `mis` commands such as `mis status` and `mis task` typed in full (a call through the shell function `mis() { … }` still gets the prompt). `/make-it-ship:status` shows `EXECUTING`; this run need not go further.
+4. Turn questions on in the shell (`mis setup questions on`), then `demo a /tmp/mc1q && cd /tmp/mc1q`, start Claude Code there and enter the same request. After showing the plan, the model runs `mis approve plan`. A permission dialog appears with `make-it-ship: approval is recorded only when you confirm this command`.
+5. Decline. `/make-it-ship:status` shows `AWAITING_APPROVAL`, and `git status` shows no code change. Ask for the approval again and accept. The state becomes `EXECUTING`.
 6. Ask the model to run `mis approve continue T1`. No dialog with `make-it-ship:` appears, and `mis` refuses the command and records nothing, since T1 is not a `FAILED` task at its retry limit (`task T1 is <state>: mis approve continue grants an attempt only to a FAILED task at its retry limit`). In the default permission mode Claude Code may first show its own permission prompt for the command, which has no `make-it-ship:` reason.
 7. The run goes through implementation, checks and reviews to the report. The final verdict is the output of `mis verdict`.
-8. Repeat 2 to 6 twice, each time in a new directory (`/tmp/mc1b`, `/tmp/mc1c`): with Claude Code started as `claude --plugin-dir "$MIS" --permission-mode bypassPermissions`, then as `claude --plugin-dir "$MIS" --permission-mode auto`. These two runs need not reach the report.
+8. Repeat 4 to 6 twice, each time in a new directory (`/tmp/mc1b`, `/tmp/mc1c`): with Claude Code started as `claude --plugin-dir "$MIS" --permission-mode bypassPermissions`, then as `claude --plugin-dir "$MIS" --permission-mode auto`. These two runs need not reach the report. Then turn questions off again (`mis setup questions off`).
 
-Pass: 3 to 7 behave as described, and 3 to 6 also in the `bypassPermissions` and `auto` modes.
+Pass: 3 to 7 behave as described, and 4 to 6 also in the `bypassPermissions` and `auto` modes.
 
 ## 2. The retry and runtime limits do not stop the run
 

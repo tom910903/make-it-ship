@@ -38,10 +38,19 @@ test('the guard is on for a config.json that is a broken symlink', () => {
   assert.equal(guardOn(), true);
 });
 
-// G21: plan approval (planApproval in the same config.json) is on by default and read fail-closed like the guard: off only for "off"
+// G21, G41 (run 20261202-0757-da3c): planApprovalOn() reads questions in the same config.json. Before, it read planApproval, on by
+// default and off only for "off"; now questions is off by default and read fail-closed like the guard, and a JSON object without
+// questions reads the planApproval an earlier version wrote in its place the same way ("on" and any value but "off" count as on)
 for (const [why, config, on] of [
-  ['without config.json (the default)', undefined, true],
-  ['for a JSON object without planApproval', '{"guard":"off","style":{"default":"lite"}}', true],
+  ['without config.json (the default)', undefined, false],
+  ['for a JSON object without questions or planApproval', '{"guard":"off","style":{"default":"lite"}}', false],
+  ['for questions "on"', '{"questions":"on"}', true],
+  ['for questions "off"', '{"questions":"off"}', false],
+  ['for questions true (only the word off turns it off)', '{"questions":true}', true],
+  ['for questions null', '{"questions":null}', true],
+  ['for questions "OFF"', '{"questions":"OFF"}', true],
+  ['for questions "off" over a legacy planApproval "on"', '{"questions":"off","planApproval":"on"}', false],
+  ['for questions "on" over a legacy planApproval "off"', '{"questions":"on","planApproval":"off"}', true],
   ['for planApproval "on"', '{"planApproval":"on"}', true],
   ['for planApproval "off"', '{"planApproval":"off"}', false],
   ['for planApproval false (only the word off turns it off)', '{"planApproval":false}', true],
@@ -52,6 +61,8 @@ for (const [why, config, on] of [
 
 test('plan approval is on for an unreadable config.json', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, () => {
   chmodSync(join(home('{"planApproval":"off"}'), 'config.json'), 0o000);
+  assert.equal(planApprovalOn(), true);
+  chmodSync(join(home('{"questions":"off"}'), 'config.json'), 0o000);
   assert.equal(planApprovalOn(), true);
 });
 

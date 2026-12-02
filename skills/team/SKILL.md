@@ -26,7 +26,7 @@ Claude tmux workers run `claude --plugin-dir <this plugin> --allowedTools Bash,R
 ## Stage 1 — plan
 
 1. `mis start --input "<task>"`, then the run phases discover → interview (only if ambiguous) → plan (`skills/run/phases/plan.md`). Every task needs `files` (ownership) and `dependsOn`; split until tasks in one wave share no files.
-2. `mis mode set ...`, plan-critique for standard/full, then `mis approve plan` (its question, the guard's dialog shown by default even with the guard off, is the user's approval; with the guard and plan approval both off it runs with no question and is recorded with no guard question). No worker starts before approval.
+2. `mis mode set ...`, plan-critique for standard/full, then `mis approve plan` (with questions on or the guard on, its question, the guard's dialog, is the user's approval; with the guard and questions both off, the default, it runs with no question and is recorded with no guard question). No worker starts before approval.
 3. `mis parallel plan` prints the waves. Write a 5-line stage handoff (decided / rejected / risks / files / remaining) with the `shared_memory_write` tool (namespace `team-<run id>`, key `handoff-<stage>`); subagent briefs and the next stages read it with `shared_memory_read`, so context survives compaction.
 
 ## Stage 2 — exec (one wave at a time)

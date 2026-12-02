@@ -21,7 +21,7 @@ try {
     const q = (w) => `'${String(w).replace(/'/g, `'\\''`)}'`;
     const env = ['MIS_SKILL_TEST_CMD', 'MIS_TEAM_WORKER_CMD'].filter((k) => process.env[k]).map((k) => `${k}=set `).join('');
     const r = classify({ tool_name: 'Bash', tool_input: { command: `${env}mis ${[name, ...args].map(q).join(' ')}` }, cwd: process.cwd() }, { repoRoot: process.cwd(), activeRun: true }); // check and bench run inside a run: run-level rules (approve, init --write) apply
-    if (r.decision !== 'allow') throw new Error(`cannot run inside a check script (MIS_CLI is set), because the guard cannot see what a check script runs (${r.reason}); run it yourself (with the guard on it asks the user; with it off (the default) nothing asks first except mis approve plan while plan approval is on, so do it only when the user asked for it in this conversation)`);
+    if (r.decision !== 'allow') throw new Error(`cannot run inside a check script (MIS_CLI is set), because the guard cannot see what a check script runs (${r.reason}); run it yourself (with the guard on it asks the user; with it off (the default) nothing asks first except mis approve plan while questions is on (off by default), so do it only when the user asked for it in this conversation)`);
   }
   // --strict (review 2026-11-10, ISSUE-005): the result in the exit code for CI; without it 0 as before (skills read the JSON)
   const strict = STRICT[name] && args.includes('--strict');

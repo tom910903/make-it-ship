@@ -36,7 +36,7 @@ triggers: [<2-5 short phrases a prompt would contain>, ...]
 Triggers: specific phrases (at least 3 characters, ideally 2+ words), lower case, one line. Check them: `mis test-prompt "<a realistic prompt>"` must list the skill, and an unrelated prompt must not.
 
 ## 4. Save (ask the scope)
-Show the draft and ask: project (`.make-it-ship/skills`, this repository only — default) or user (`~/.make-it-ship/skills`, every project). Then:
+Show the draft and ask: project (`.make-it-ship/skills`, this repository only — default) or user (`~/.make-it-ship/skills`, every project); with questions off, take the project scope, the default (the run skill's **Questions** rule). Then:
 ```
 mis skill add - --scope <project|user>   # SKILL.md text on stdin; lint runs first, nothing is written on an error
 ```

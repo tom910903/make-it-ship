@@ -100,9 +100,12 @@ export function missingDeliverables(text, cwd, root) {
 
 // ---- F5 drift / F6 simplifier (Stop). Precedence lives in hooks.mjs Stop: loop > drift > simplifier > context warning.
 export const DRIFT_MAX = 2;
-/** Block a stop while a run is EXECUTING, has required checks, and no evidence matches the current tree. */
+/** Block a stop while a run is EXECUTING, has required checks, has no task TODO or IN_PROGRESS, and no evidence matches the current tree. */
 export function driftDecision(run, ctx, sess) {
   if (run?.state.state !== 'EXECUTING' || !ctx?.required?.length) return null;
+  // G41 (run 20261202-0757-da3c): Before, a stop between tasks got the reminder and spent its count before the work was done; now an
+  // open task gives no decision (not a reset), so the count is kept until the tasks are done.
+  if (run.state.plan?.tasks?.some((t) => t.status === 'TODO' || t.status === 'IN_PROGRESS')) return null;
   const current = (run.state.evidence ?? []).some((e) => e.treeHash === ctx.treeHash && e.configHash === ctx.configHash);
   if (current) return { reset: true };
   const n = sess.drift?.runId === run.state.runId ? sess.drift.n : 0;

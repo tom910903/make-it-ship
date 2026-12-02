@@ -3,7 +3,7 @@ import { currentStyle, setStyle, normalizeStyle } from './style.mjs';
 import { globalConfig, setGlobalConfig, homeDir, envSession } from './home.mjs';
 import { detectKeywords, styleSwitch, learnedSkills, promptContext } from './keywords.mjs';
 import { repoRoot } from './tree-hash.mjs';
-import { readLoop, startLoop, cancelLoop } from './loop.mjs';
+import { readLoop, startLoop, cancelLoop, limitOr, STALL_LIMIT } from './loop.mjs';
 import { readHome, writeHome } from './home.mjs';
 import { HUD_GROUPS, HUD_ITEMS, PRESETS, isCustom, isItem, isPreset, presetName, resolveHudItems } from './hud-items.mjs';
 import { lastInput } from './hud-sources.mjs';
@@ -113,9 +113,12 @@ function testPrompt(args, cwd) {
 
 function loop([sub, ...rest], cwd) {
   if (sub === 'start') {
-    let max = 20;
+    // G41 (run 20261202-0757-da3c): Before, --max or 20, and a stall limit of 3; now --max, else loop.max, else 20, and loop.stallLimit,
+    // else 3. A setting that is not a positive whole number is ignored; a --max that is not one is still refused (startLoop).
+    const c = globalConfig().loop ?? {};
+    let max = limitOr(c.max, 20);
     if (rest[0] === '--max') { max = Number(rest[1]); rest = rest.slice(2); }
-    return startLoop(cwd, rest.join(' ').trim(), max, envSession());
+    return startLoop(cwd, rest.join(' ').trim(), max, envSession(), limitOr(c.stallLimit, STALL_LIMIT));
   }
   if (sub === 'cancel') return cancelLoop(cwd, envSession());
   if (sub === 'status' || sub === undefined) return readLoop(cwd);

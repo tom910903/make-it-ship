@@ -11,14 +11,16 @@ import { makeRepo, mis, git, write, ROOT } from '../helpers.mjs';
 import { stateRoot, loadRun } from '../../scripts/lib/state.mjs';
 import { tools } from '../../scripts/mcp/tools/knowledge.mjs';
 import { disciplineText } from '../../scripts/lib/discipline.mjs';
-import { directiveCandidates, missingDeliverables, mergeHotPaths, DRIFT_MAX } from '../../scripts/lib/tracking.mjs';
+import { directiveCandidates, missingDeliverables, mergeHotPaths, DRIFT_MAX, driftDecision } from '../../scripts/lib/tracking.mjs';
 import { ONE_ROW_ITEMS } from '../../scripts/lib/hud-items.mjs';
 import { sessionKind } from '../../scripts/lib/timeline.mjs';
+import { MANAGED_SETTINGS } from '../../scripts/lib/readonly.mjs';
 
 const HOOKS = join(ROOT, 'scripts', 'hooks.mjs');
 const home = () => mkdtempSync(join(tmpdir(), 'mis-home-'));
 const CC = mkdtempSync(join(tmpdir(), 'mis-cc-')); // CLAUDE_CONFIG_DIR: never the real ~/.claude
-const hookEnv = (env) => { const e = { ...process.env, CLAUDE_CONFIG_DIR: CC }; delete e.CLAUDE_CODE_SESSION_ID; delete e.MIS_TEAM_ID; delete e.CI; delete e.GITHUB_ACTIONS; Object.assign(e, env); delete e.NODE_TEST_CONTEXT; return e; };
+// G41 (run 20261202-0757-da3c): CLAUDE_PROJECT_DIR adds that project's ask rules to the PermissionRequest hook, so a developer shell's is dropped
+const hookEnv = (env) => { const e = { ...process.env, CLAUDE_CONFIG_DIR: CC }; delete e.CLAUDE_CODE_SESSION_ID; delete e.MIS_TEAM_ID; delete e.CI; delete e.GITHUB_ACTIONS; delete e.CLAUDE_PROJECT_DIR; Object.assign(e, env); delete e.NODE_TEST_CONTEXT; return e; };
 const hook = (event, input, env = {}) => {
   const r = spawnSync(process.execPath, [HOOKS, event], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8', env: hookEnv(env) });
   let json = null; try { json = JSON.parse(r.stdout); } catch { /* none */ }
@@ -74,7 +76,8 @@ test('SubagentStop blocks once when files the agent reports creating are missing
   assert.deepEqual(missingDeliverables('Added Node.js support and wrote a socket.io client.', dir, dir), [], 'names are not files');
 });
 
-test('PermissionRequest hook allows plain read-only Bash, says nothing otherwise, fails open', () => {
+// G41 (run 20261202-0757-da3c), quality review M4: the hook reads this machine's managed settings file, whose ask rules may cover git status
+test('PermissionRequest hook allows plain read-only Bash, says nothing otherwise, fails open', { skip: existsSync(MANAGED_SETTINGS[process.platform] ?? MANAGED_SETTINGS.linux) && 'a Claude Code managed settings file is on this machine' }, () => {
   const dir = makeRepo(), E = { MIS_STATE_HOME: home() };
   const pr = (command) => hook('PermissionRequest', { hook_event_name: 'PermissionRequest', session_id: 'S', cwd: dir, tool_name: 'Bash', tool_input: { command } }, E);
   assert.deepEqual(pr('git status').json, { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
@@ -108,13 +111,15 @@ test('PreToolUse reminders are context only (never a decision) and fail open', (
   assert.match(hj.PostToolUse[0].matcher, /TodoWrite/);
 });
 
-// A repo with a run in EXECUTING and one required check, edited in session S.
+// A repo with a run in EXECUTING, its one task done (G41: the check reminder waits while a task is open), and one required check,
+// edited in session S.
 function executingRun() {
   const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { ok: { argv: ['node', '-e', '0'] } } }, 'src/a.js': 'x\n' });
   assert.equal(mis(dir, ['start', '--input', 'x']).code, 0);
   assert.equal(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'], files: ['src/a.js'] }] }) }).code, 0);
   assert.equal(mis(dir, ['mode', 'set', 'quick', '--reason', 'r']).code, 0);
   assert.equal(mis(dir, ['task', 'T1', 'start']).code, 0);
+  assert.equal(mis(dir, ['task', 'T1', 'done']).code, 0);
   assert.equal(loadRun(dir).state.state, 'EXECUTING');
   return dir;
 }
@@ -184,6 +189,32 @@ test('stop precedence: an active loop owns the stop; drift beats the simplifier;
   assert.equal(mis(dir, ['check', 'ok']).code, 0);
   assert.equal(hook('Stop', { session_id: 'S', cwd: dir, stop_hook_active: true }, E).json?.decision, undefined, 'simplifier never on a re-entrant stop');
   assert.match(hook('Stop', { session_id: 'S', cwd: dir }, E).json.reason, /SIMPLIFY[\s\S]*src\/b\.js/, 'a new set of files asks again');
+});
+
+// G41 (run 20261202-0757-da3c): Before, a stop between tasks got the check reminder, so its two reminders were spent before the work
+// was done; now it waits while a task is TODO or IN_PROGRESS, keeps its count meanwhile, and reminds as before once none is open.
+test('G41: the Stop-hook check reminder waits while a task is IN_PROGRESS or TODO and comes as before once none is open', () => {
+  const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { ok: { argv: ['node', '-e', '0'] } } }, 'src/a.js': 'x\n' }), E = { MIS_STATE_HOME: home() };
+  const tasks = [{ id: 'T1', title: 't', acceptance: ['a'], files: ['src/a.js'] }, { id: 'T2', title: 'u', acceptance: ['b'], files: ['src/b.js'] }];
+  assert.equal(mis(dir, ['start', '--input', 'x']).code, 0);
+  assert.equal(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks }) }).code, 0);
+  assert.equal(mis(dir, ['mode', 'set', 'quick', '--reason', 'r']).code, 0);
+  assert.equal(mis(dir, ['task', 'T1', 'start']).code, 0);
+  edit(dir, E);
+  const stop = () => hook('Stop', { session_id: 'S', cwd: dir }, E);
+  assert.equal(stop().out, '', 'T1 IN_PROGRESS: no reminder');
+  assert.equal(mis(dir, ['task', 'T1', 'done']).code, 0);
+  assert.equal(stop().out, '', 'T2 TODO: no reminder');
+  for (const a of ['start', 'done']) assert.equal(mis(dir, ['task', 'T2', a]).code, 0);
+  assert.match(stop().json?.reason ?? '', /EXECUTING and no check has run[\s\S]*\(1\/2;/, 'no task open: the reminder as before, none of its count spent');
+});
+
+test('G41: driftDecision gives no decision while a task is TODO or IN_PROGRESS, so a spent count is kept, not reset by a current check', () => {
+  const run = (status) => ({ state: { state: 'EXECUTING', runId: 'R', plan: { tasks: [{ id: 'T1', status: 'DONE' }, { id: 'T2', status }] }, evidence: [{ treeHash: 'now', configHash: 'c' }] } });
+  const ctx = (treeHash) => ({ required: ['ok'], treeHash, configHash: 'c' }), sess = { drift: { runId: 'R', n: 1 } };
+  for (const status of ['TODO', 'IN_PROGRESS']) for (const tree of ['now', 'later']) assert.equal(driftDecision(run(status), ctx(tree), sess), null, `${status}, ${tree === 'now' ? 'a check on the current code' : 'no check on the current code'}`);
+  assert.deepEqual(driftDecision(run('DONE'), ctx('now'), sess), { reset: true }, 'none open, a check on the current code: the count resets as before');
+  assert.equal(driftDecision(run('FAILED'), ctx('later'), sess)?.save.n, 2, 'none open (a FAILED task is not open): the kept count goes on');
 });
 
 test('the simplifier is off by default', () => {

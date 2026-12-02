@@ -8,7 +8,7 @@ Where `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mi
 
 **With an argument** (`preset full`, `add git cost`, `remove style`, `set …`, `reset`): run `mis hud <argument>`, show its `preview` in a code block and say in one line what changed.
 
-**Without an argument**, walk the user through it. Never ask them to type a part name or a command.
+**Without an argument**, walk the user through it. Never ask them to type a part name or a command. With questions off (the run skill's **Questions** rule), ask nothing: run `mis hud` once, keep the current preset (the recommended option), show the three presets' previews and say in one line that the user can name a preset or the parts to change.
 
 1. Run `mis hud` once. Its JSON has the current `preset`, `add`, `remove` and `items`, the `groups` (each part with `on` and `doc`), the three `presets` with a rendered `preview` each, and `previewSource`. When that is the sample input (no status line refresh seen yet), say the previews use sample values.
 2. One AskUserQuestion call with two questions:

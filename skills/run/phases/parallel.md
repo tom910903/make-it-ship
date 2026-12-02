@@ -2,7 +2,7 @@
 
 Absorbs: OMC ultrawork · Superpowers dispatching-parallel-agents, using-git-worktrees. OMC team / omc-teams (staged pipeline, tmux workers) live in `/make-it-ship:team` (`skills/team/SKILL.md`), project-session-manager in `/make-it-ship:session`.
 
-Use only when the plan has 2+ tasks that are truly independent (different files, no shared state) and the user agreed to parallel work. Otherwise implement sequentially.
+Use only when the plan has 2+ tasks that are truly independent (different files, no shared state) and the user agreed to parallel work (with questions off, only when the user asked for it: sequential is the default, by the run skill's **Questions** rule). Otherwise implement sequentially.
 
 1. Every task needs `files` (its ownership) and `dependsOn` where relevant. `mis parallel plan` prints waves: tasks in one wave do not share files and have their dependencies done.
 2. The main working tree must be committed (task worktrees start from `HEAD`). In a run, do not wait for the user: with uncommitted changes in the tree, implement sequentially instead of committing them.

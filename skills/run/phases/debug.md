@@ -21,7 +21,7 @@ MIS
 
    Once the hypothesis names the files, lock the fix to them: `mis debug scope <file|dir…>` (with the guard on it then asks before any edit outside them; with it off nothing asks, so stay inside them yourself; `mis debug scope --clear` when done). Skip it when the bug genuinely spans the repository.
 7. If the task was marked failed: `mis task <id> retry`. Then fix test-first: a regression test that fails without the fix, the single root-cause fix (smallest diff, no "while I'm here"), then `mis check` again.
-8. **Three failed hypotheses → stop.** Question the approach. In a run, do not wait for the user: leave it failed (`mis task <id> fail` when its task is still IN_PROGRESS; a failing check stays failed), say in one line what you tried, and go on with the other tasks; the report lists it. Outside a run, ask the user: new direction, escalate to a human, or instrument and wait.
+8. **Three failed hypotheses → stop.** Question the approach. In a run, do not wait for the user: leave it failed (`mis task <id> fail` when its task is still IN_PROGRESS; a failing check stays failed), say in one line what you tried, and go on with the other tasks; the report lists it. Outside a run, with questions on, ask the user: new direction, escalate to a human, or instrument and wait; with questions off, stop there and say what you tried and which of these you recommend (the run skill's **Questions** rule).
 
 Never weaken or delete a test to make it pass. Never say "this should fix it" — `mis check` decides.
 

@@ -44,19 +44,14 @@ export function setGlobalConfig(patch) {
  * Accepted limit (Q11): the hook and mis approve each read it through their own environment (MIS_STATE_HOME), so an
  * environment prefix can make them differ; the threat model is careless mistakes (policy.mjs:2).
  */
-export function guardOn() {
-  let p, c;
-  try { p = join(homeDir(), 'config.json'); c = JSON.parse(readFileSync(p, 'utf8')); } catch (e) {
-    if (e.code !== 'ENOENT') return true;
-    try { lstatSync(p); return true; } catch (l) { return l.code !== 'ENOENT'; } // ENOENT through a broken symlink: on
-  }
-  return !isObject(c) || (c.guard !== undefined && c.guard !== 'off');
-}
+export function guardOn() { return switchOn((c) => c.guard); }
 
 /**
- * G21: does mis approve plan ask even with the guard off (planApproval in config.json)? On by default and fail-closed: off only
- * for a JSON object with planApproval "off"; on without the file, without the key, for "on", any other value, JSON that is not
- * an object, invalid JSON and any read error. guard.mjs shows the asks classify() marks planApproval: true (only during a run).
+ * G41 (run 20261202-0757-da3c): does Make It Ship ask (questions in config.json)? Before, this read planApproval (G21), on by default
+ * and off only for "off"; now it reads questions as guardOn() reads guard: off by default and fail-closed. A JSON object without
+ * questions reads the planApproval an earlier version wrote in its place the same way ("on" and any value but "off" count as on), and
+ * nothing rewrites the file. On, the skills ask where a phase says to, and mis approve plan asks even with the guard off: guard.mjs shows
+ * the asks classify() marks planApproval: true (only during a run).
  * Accepted limits of that question: the hook timeout (G22); a session whose cwd is outside the repository (no active run in the
  * hook's context) running cd <repo> && mis approve plan; the one-command form mis start … && mis approve plan, which the hook sees
  * before the run exists (not marked; with the guard on it was not asked at b83cc57 either); a settings change or a MIS_STATE_HOME
@@ -67,8 +62,19 @@ export function guardOn() {
  * program started by a tool other than Bash, such as the plugin's python_repl; and hosts that run no hooks (the Codex adapter,
  * disableAllHooks), where mis approve plan is recorded as asked.
  */
-export function planApprovalOn() {
-  try { const c = JSON.parse(readFileSync(join(homeDir(), 'config.json'), 'utf8')); return !(isObject(c) && c.planApproval === 'off'); } catch { return true; }
+export function planApprovalOn() { return switchOn((c) => (c.questions !== undefined ? c.questions : c.planApproval)); }
+
+// G13, G41: a switch in config.json, read fail-closed: off only without the file (a broken symlink counts as a file), for a JSON object
+// whose value(c) is undefined, or for "off"; on for any other value, JSON that is not an object, invalid JSON and any other read error
+function switchOn(value) {
+  let p, c;
+  try { p = join(homeDir(), 'config.json'); c = JSON.parse(readFileSync(p, 'utf8')); } catch (e) {
+    if (e.code !== 'ENOENT') return true;
+    try { lstatSync(p); return true; } catch (l) { return l.code !== 'ENOENT'; } // ENOENT through a broken symlink: on
+  }
+  if (!isObject(c)) return true;
+  const v = value(c);
+  return v !== undefined && v !== 'off';
 }
 
 export const homeExists = () => existsSync(homeDir());

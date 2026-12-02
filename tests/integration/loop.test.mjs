@@ -16,10 +16,12 @@ const stop = (cwd, extra = {}, extraEnv = {}) => {
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim() ? JSON.parse(r.stdout) : null;
 };
-const guardOff = () => ({ MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) }); // an empty home: the guard is off, plan approval on (its default)
-const bothOff = () => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); writeFileSync(join(h, 'config.json'), '{"planApproval":"off"}'); return { MIS_STATE_HOME: h }; };
+// G41 (run 20261202-0757-da3c): questions (before, plan approval) is off by default, so the guard-off home turns it on and an empty home
+// is the both-off state
+const guardOff = () => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); writeFileSync(join(h, 'config.json'), '{"questions":"on"}'); return { MIS_STATE_HOME: h }; }; // the guard off, questions on
+const bothOff = () => ({ MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) }); // an empty home: the guard and questions off (the defaults)
 // the three guard states, each with its home ({}: the test home, the guard on)
-const homes = () => [['guard on', {}], ['guard off', guardOff()], ['guard and plan approval off', bothOff()]];
+const homes = () => [['guard on', {}], ['guard off, questions on', guardOff()], ['guard and questions off (the defaults)', bothOff()]];
 const CFG = { version: 1, checks: { unit: { argv: ['node', '-e', '0'] } } };
 
 test('mis loop: start / status / cancel', () => {
@@ -118,6 +120,12 @@ test('SessionStart announces an active loop', () => {
   const env = { ...process.env, MIS_STATE_HOME: mkdtempSync(join(tmpdir(), 'mis-home-')) }; delete env.NODE_TEST_CONTEXT;
   const r = spawnSync(process.execPath, [HOOKS, 'SessionStart'], { input: JSON.stringify({ cwd: dir }), encoding: 'utf8', env });
   assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /active Make It Ship loop.*port the parser.*0\/9.*mis loop cancel/s);
+  // G41 (run 20261202-0757-da3c): before, it always said to ask the user and run mis loop cancel; now only with questions on, and with
+  // questions off (the default) the agent cancels only when the user asks to stop
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /\(0\/9 continues used\)\. Keep working toward a REPORTED, VERIFIED run; run mis loop cancel only when the user asks to stop\./);
+  writeFileSync(join(env.MIS_STATE_HOME, 'config.json'), '{"questions":"on"}');
+  const on = spawnSync(process.execPath, [HOOKS, 'SessionStart'], { input: JSON.stringify({ cwd: dir }), encoding: 'utf8', env });
+  assert.match(JSON.parse(on.stdout).hookSpecificOutput.additionalContext, /\(0\/9 continues used\)\. Keep working toward a REPORTED, VERIFIED run, or ask the user and run mis loop cancel\./);
 });
 
 test('the loop belongs to the session that started it', () => {
@@ -225,7 +233,7 @@ test('Stop keeps an unattended run going at AWAITING_APPROVAL instead of pausing
   assert.match(off.reason, /LOOP 2\/20/, 'the guard off: as before');
   assert.doesNotMatch(off.reason, /approve plan/);
   const both = stop(dir, {}, bothOff());
-  assert.match(both.reason, /LOOP 3\/20/, 'the guard and plan approval off: as before');
+  assert.match(both.reason, /LOOP 3\/20/, 'the guard and questions off: as before');
   assert.doesNotMatch(both.reason, /approve plan/);
   ok(mis(dir, ['interview', 'add', JSON.stringify({ question: 'Which IdP?', impact: 'HIGH' })]));
   const refused = stop(dir);
@@ -262,8 +270,8 @@ test('at plan approval the loop has the agent show the plan and run mis approve 
   };
   const ASKS = /is waiting for plan approval and its gates pass\. Show the user the plan, then run mis approve plan, which the user confirms in the guard's dialog\. If the user declined it, do not run it again: ask the user what to change\./;
   assert.doesNotMatch(goes(states[0][1], 1, ASKS), /no question|no guard question/, 'the guard on');
-  assert.doesNotMatch(goes(states[1][1], 2, ASKS), /no question|no guard question/, 'the guard off, plan approval on');
-  assert.doesNotMatch(goes(states[2][1], 3, /is waiting for plan approval and its gates pass\. The guard and plan approval are off, so show the user the plan, then run mis approve plan with no question \(recorded with no guard question\)\./), /guard's dialog/);
+  assert.doesNotMatch(goes(states[1][1], 2, ASKS), /no question|no guard question/, 'the guard off, questions on');
+  assert.doesNotMatch(goes(states[2][1], 3, /is waiting for plan approval and its gates pass\. The guard and questions are off, so show the user the plan, then run mis approve plan with no question \(recorded with no guard question\)\./), /guard's dialog/);
   // the guard on and plan approval off: the guard still asks, so the dialog message
   const onOnly = mkdtempSync(join(tmpdir(), 'mis-home-'));
   writeFileSync(join(onOnly, 'config.json'), '{"guard":"on","planApproval":"off"}');
@@ -298,7 +306,7 @@ test('an unattended run whose plan was amended takes the attended approval path 
   }
   m(['review', 'add', 'plan-critic', '-'], CRITIC);
   assert.match(stop(dir).reason, /LOOP 1\/20[\s\S]*is waiting for plan approval and its gates pass\. Show the user the plan, then run mis approve plan, which the user confirms in the guard's dialog\./);
-  assert.match(stop(dir, {}, bothOff()).reason, /LOOP 2\/20[\s\S]*The guard and plan approval are off, so show the user the plan, then run mis approve plan with no question/);
+  assert.match(stop(dir, {}, bothOff()).reason, /LOOP 2\/20[\s\S]*The guard and questions are off, so show the user the plan, then run mis approve plan with no question/);
 });
 
 // G27: no limit blocks a run any more, so the loop goes on past a retry or a runtime limit; a BLOCKED run (mis block, or a limit block
@@ -340,4 +348,64 @@ test('the loop goes on past a retry limit and a runtime limit; mis block and a l
     }
     assert.equal(ok(mis(dir, ['loop', 'status'])).iteration, 0, kind);
   }
+});
+
+// G41 (run 20261202-0757-da3c): the loop limits are settings. Before, mis loop start took --max or 20 and every loop paused after 3
+// re-entrant stops without progress; now --max, else loop.max, else 20, and loop.stallLimit, else 3, which the loop file keeps.
+// A home whose config.json holds these loop settings: mis loop start reads them, the Stop hook reads the loop file.
+const loopHome = (loop) => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); writeFileSync(join(h, 'config.json'), JSON.stringify({ loop })); return { MIS_STATE_HOME: h }; };
+
+test('G41: mis loop start takes --max when given, else the loop.max setting (LOOP 1/30), else 20', () => {
+  const env = loopHome({ max: 30 }), dir = makeRepo();
+  assert.equal(ok(mis(dir, ['loop', 'start', 'x'], { env })).max, 30);
+  assert.match(stop(dir).reason, /LOOP 1\/30/);
+  const given = makeRepo();
+  assert.equal(ok(mis(given, ['loop', 'start', '--max', '5', 'x'], { env })).max, 5, '--max wins over loop.max');
+  assert.match(stop(given).reason, /LOOP 1\/5/);
+  assert.equal(mis(makeRepo(), ['loop', 'start', '--max', '0', 'x'], { env }).code, 1, 'an invalid --max is still refused');
+});
+
+test('G41: with loop.stallLimit 5 the loop pauses after 5 re-entrant stops without progress, not 3', () => {
+  const dir = makeRepo();
+  ok(mis(dir, ['loop', 'start', 'x'], { env: loopHome({ stallLimit: 5 }) }));
+  ok(mis(dir, ['start', '--input', 'x']));
+  assert.equal(stop(dir).decision, 'block', 'first stop of the turn');
+  for (let i = 1; i <= 4; i++) assert.equal(stop(dir, { stop_hook_active: true }).decision, 'block', `re-entrant stop ${i}`);
+  const p = stop(dir, { stop_hook_active: true });
+  assert.equal(p?.decision, undefined);
+  assert.match(p.systemMessage, /no progress after 5 continues/);
+});
+
+// critic minor 11 and r2 minor 1: a hand-edited value that is not a positive whole number is ignored where mis loop start reads it
+test('G41: a hand-edited loop.max or loop.stallLimit that is not a positive whole number is ignored (20 and 3), as is no setting', () => {
+  const dir = makeRepo();
+  for (const loop of [{ max: 'x', stallLimit: 0 }, { max: 0, stallLimit: 'x' }, { max: 2.5, stallLimit: -1 }, { max: '30', stallLimit: '5' }, 'x', null, undefined]) {
+    const l = ok(mis(dir, ['loop', 'start', 'x'], { env: loopHome(loop) }));
+    assert.deepEqual([l.max, l.stallLimit], [20, 3], JSON.stringify(loop));
+    ok(mis(dir, ['loop', 'cancel']));
+  }
+  const bad = makeRepo();
+  ok(mis(bad, ['loop', 'start', 'x'], { env: loopHome({ max: 'x', stallLimit: 0 }) }));
+  assert.match(stop(bad).reason, /LOOP 1\/20/);
+  for (let i = 1; i <= 2; i++) assert.equal(stop(bad, { stop_hook_active: true }).decision, 'block', `re-entrant stop ${i}`);
+  assert.match(stop(bad, { stop_hook_active: true }).systemMessage, /no progress after 3 continues/);
+});
+
+// G41 (run 20261202-0757-da3c): loopDecision reads the stall limit from the loop file. One written before G41 has none and keeps 3, and
+// so does one that is not a positive whole number (critic minor 11: used as it is, 0 paused at every stop and "x" never paused).
+test('G41: loopDecision pauses after the loop file\'s stallLimit; without one, or with one that is not a positive whole number, after 3', () => {
+  // the number of re-entrant stops without progress before the loop pauses, applying each decision as the Stop hook does
+  const pausesAfter = (extra) => {
+    let l = { active: true, task: 'x', iteration: 0, max: 20, ...extra };
+    for (let n = 0; n < 10; n++) {
+      const d = loopDecision(l, null, null, n > 0);
+      if (!d.iterate) { assert.match(d.message, new RegExp(`no progress after ${n} continues`)); return n; }
+      l = { ...l, ...d.save, iteration: d.iterate };
+    }
+    return 'never';
+  };
+  assert.equal(pausesAfter({}), 3, 'a loop file from before G41');
+  assert.equal(pausesAfter({ stallLimit: 5 }), 5);
+  assert.equal(pausesAfter({ stallLimit: 1 }), 1);
+  for (const stallLimit of [0, -1, 2.5, 'x', '5', null, true]) assert.equal(pausesAfter({ stallLimit }), 3, JSON.stringify(stallLimit));
 });

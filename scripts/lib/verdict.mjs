@@ -80,7 +80,8 @@ export function verdict(state, ctx) {
   if (ctx.configChangedUnapproved) {
     partial.push(state.state === 'REPORTED'
       ? '.make-it-ship.json changed after the report: a reported run is final (only a later code review reopens it) — start a follow-up run (mis start) to verify with the new config'
-      : '.make-it-ship.json changed during the run without approval (ask the user: mis approve config)');
+      // G41 (run 20261202-0757-da3c): before, it said to ask the user in every case; with questions off the agent decides (run skill)
+      : '.make-it-ship.json changed during the run without approval (mis approve config: with questions on ask the user first; with it off approve only a change that adds a check or that the user asked for)');
   }
   if (ctx.dependencyChanged && !(state.notes ?? []).some((n) => n.kind === 'dep')) partial.push('dependency manifest changed without a recorded reason (mis note dep)');
   // G3 (run 20261201-1556-f925): 3D files or dependencies under a plan without "3d": true (verdictContext); a failed diff never reads as none

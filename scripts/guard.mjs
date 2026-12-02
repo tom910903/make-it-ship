@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // PreToolUse hook entry. Prints a decision only for ask/deny. On an error the deny-only scan of the raw text decides first (G19);
-// otherwise the error asks with the guard on and is recorded with it off, except that with plan approval on a command naming approve
-// still asks (G21). With the guard off (G13) only denies print, and the asks classify() marks planApproval while plan approval is on
-// (G21), except to a team worker (MIS_TEAM_ID), which keeps every ask.
+// otherwise the error asks with the guard on and is recorded with it off, except that with questions on (G41; plan approval in G21) a
+// command naming approve still asks. With the guard off (G13) only denies print, and the asks classify() marks planApproval while
+// questions is on (G21, G41), except to a team worker (MIS_TEAM_ID), which keeps every ask.
 import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -15,8 +15,8 @@ const TEAM_WORKER = Boolean(process.env.MIS_TEAM_ID);
 // nothing is ever allowed explicitly). A team worker keeps every ask: in print mode nobody sees it, so it blocks as before.
 // An exception reading the setting counts as on: thrown up here it would end the hook, denies included.
 const SHOW_ASKS = TEAM_WORKER || (() => { try { return guardOn(); } catch { return true; } })();
-// G21: plan approval (on by default) prints the asks classify() marks planApproval: true (only in a run) even with the guard off,
-// read the same way: an exception counts as on
+// G21, G41 (run 20261202-0757-da3c): questions (off by default; before, plan approval, on by default) prints the asks classify() marks
+// planApproval: true (only in a run) even with the guard off, read the same way: an exception counts as on
 const PLAN_APPROVAL = (() => { try { return planApprovalOn(); } catch { return true; } })();
 const out = (permissionDecision, permissionDecisionReason) =>
   console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } }));
@@ -79,8 +79,9 @@ try {
   // is classified again with it. G22 (run 20261120-1436-15e6): not for a deny, nor for a classification its work budget or depth
   // limit cut short (an ask anyway), and only for what the hook's 15 s leave after the time it has spent (start-up, git, the first
   // classification, the parse below) and a second classification like the first, at most 8 s: with none left, neither runs.
-  // Skipped when no ask would be printed (G13): its result only feeds an ask. With plan approval on, a command naming approve may
-  // print a push ask that the plan-approval marker joined (G21), so it runs then too, only in a run (nothing is marked without one).
+  // Skipped when no ask would be printed (G13): its result only feeds an ask. With questions on (G41; plan approval in G21), a command
+  // naming approve may print a push ask that the plan-approval marker joined (G21), so it runs then too, only in a run (nothing is marked
+  // without one).
   // Parsed commands, not raw text: a heredoc body (a review that mentions git push) must not trigger a git log -p.
   const isPush = (c) => c.argv[0]?.endsWith('git') && c.argv.includes('push');
   if (r.decision !== 'deny' && !guardLimits().length && (SHOW_ASKS || (PLAN_APPROVAL && ctx.activeRun && /\bapprove\b/.test(String(input.tool_input?.command ?? '')))) && input.tool_name === 'Bash' && ctx.inRepo && /\bpush\b/.test(String(input.tool_input?.command ?? ''))
@@ -106,9 +107,10 @@ try {
   // another tool, a run-state path among its input's strings) decides first, in its own try, so that its own error cannot end the hook
   const input = (() => { try { return JSON.parse(raw); } catch { return null; } })();
   const denied = (() => { try { return denyOnError(input, branch); } catch { return null; } })();
-  // G21, the one exception to G19's path, with or without a run (apart from "without a run nothing is marked"): with plan approval
-  // on, a command whose text holds the word approve may be a plan approval, so its fail-closed ask is printed even with the guard
-  // off and an approval recorded as asked had its question shown. Input that is not valid JSON has no text: nothing is printed.
+  // G21, the one exception to G19's path, with or without a run (apart from "without a run nothing is marked"): with questions on
+  // (G41; plan approval in G21), a command whose text holds the word approve may be a plan approval, so its fail-closed ask is printed
+  // even with the guard off and an approval recorded as asked had its question shown. Input that is not valid JSON has no text: nothing
+  // is printed.
   const approval = PLAN_APPROVAL && (() => { try { return /\bapprove\b/.test(String(JSON.parse(raw).tool_input?.command ?? '')); } catch { return false; } })();
   if (denied) out('deny', denied.reason);
   else if (SHOW_ASKS || approval) out('ask', `make-it-ship guard error (fail-closed): ${e.message}`);

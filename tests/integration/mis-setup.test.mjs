@@ -197,20 +197,22 @@ test('G13: config get guard returns the state the guard uses, also when config.j
   }
 });
 
-// G21: plan approval is a setting beside the guard: on by default, written at once, read fail-closed
+// G21: plan approval is a setting beside the guard: on by default, written at once, read fail-closed. G41 (run 20261202-0757-da3c):
+// the setting is now questions (off by default); setup plan-approval and config set planApproval are its old names and write questions
 test('G21: setup plan-approval and config set planApproval write on or off at once; other values and further words are refused; setup plan-approval alone prints the state', () => {
-  const h = fakeHome(), file = () => JSON.parse(readFileSync(join(h.state, 'config.json'), 'utf8')).planApproval;
+  const h = fakeHome(), read = () => JSON.parse(readFileSync(join(h.state, 'config.json'), 'utf8')), file = () => read().questions;
   const alone = ok(mis(h.home, ['setup', 'plan-approval'], { env: h.env }));
-  assert.equal(alone.planApproval, 'on');
-  assert.match(alone.detail, /^on \(the default\): mis approve plan asks even with the guard off[\s\S]*mis setup plan-approval off/);
+  assert.equal(alone.questions, 'off');
+  assert.match(alone.detail, /^off \(the default\): [^;]*mis approve plan runs with no question while the guard is off;[\s\S]*mis setup questions on turns it on$/);
   assert.equal(existsSync(h.state), false, 'printing the state writes nothing');
-  assert.equal(ok(mis(h.home, ['setup', 'plan-approval', 'off'], { env: h.env })).planApproval, 'off');
+  assert.equal(ok(mis(h.home, ['setup', 'plan-approval', 'off'], { env: h.env })).questions, 'off');
   assert.equal(file(), 'off');
-  assert.match(ok(mis(h.home, ['setup', 'plan-approval'], { env: h.env })).detail, /^off: mis approve plan runs with no question when the guard is off[\s\S]*mis setup plan-approval on/);
+  assert.match(ok(mis(h.home, ['setup', 'plan-approval'], { env: h.env })).detail, /^off \(the default\): [^;]*mis approve plan runs with no question while the guard is off;[\s\S]*mis setup questions on turns it on$/);
   ok(mis(h.home, ['setup', 'plan-approval', 'on'], { env: h.env }));
   assert.equal(file(), 'on');
   ok(mis(h.home, ['config', 'set', 'planApproval', 'off'], { env: h.env }));
   assert.equal(file(), 'off');
+  assert.equal(read().planApproval, undefined, 'the old names write questions, never planApproval');
   for (const bad of [['config', 'set', 'planApproval', 'true'], ['config', 'set', 'planApproval', '"OFF"'], ['setup', 'plan-approval', 'maybe'],
     ['setup', 'plan-approval', 'off', '--write'], ['setup', 'plan-approval', '--write'], ['setup', 'plan-approval', 'on', 'now']]) {
     const r = mis(h.home, bad, { env: h.env });
@@ -218,19 +220,82 @@ test('G21: setup plan-approval and config set planApproval write on or off at on
     assert.match(r.err, /\bon\b.*\boff\b/, bad.join(' '));
   }
   assert.equal(file(), 'off', 'refused values wrote nothing');
-  assert.match(mis(h.home, ['setup', 'nope'], { env: h.env }).err, /setup plan-approval \[on\|off\]/, 'the setup usage names it');
-  assert.match(ok(mis(h.home, ['config', 'get'], { env: h.env })).docs.planApproval, /^on or off \(default on\): on, mis approve plan asks you even with the guard off/);
+  assert.match(mis(h.home, ['setup', 'nope'], { env: h.env }).err, /setup questions \[on\|off\]/, 'the setup usage names it');
+  assert.match(ok(mis(h.home, ['config', 'get'], { env: h.env })).docs.planApproval, /^on or off: the old name of questions; setting it sets questions/);
   assert.doesNotMatch(ok(mis(h.home, ['config', 'get'], { env: h.env })).docs.guard, /nothing asks first/, 'the guard key no longer says nothing asks');
 });
 
 test('G21: config get planApproval returns the state the guard uses, also when config.json is broken', () => {
   const h = fakeHome(), get = () => ok(mis(h.home, ['config', 'get', 'planApproval'], { env: h.env })).value;
-  assert.equal(get(), 'on', 'no config.json: the default');
+  assert.equal(get(), 'off', 'no config.json: the default (G41: questions, off)');
   mkdirSync(h.state, { recursive: true });
-  for (const [config, want] of [['{"planApproval":"off",', 'on'], ['{"planApproval":false}', 'on'], ['{"planApproval":"off"}', 'off'], ['{"guard":"off"}', 'on']]) {
+  for (const [config, want] of [['{"planApproval":"off",', 'on'], ['{"planApproval":false}', 'on'], ['{"planApproval":"off"}', 'off'], ['{"guard":"off"}', 'off'],
+    ['{"planApproval":"on"}', 'on'], ['{"questions":"on","planApproval":"off"}', 'on']]) {
     writeFileSync(join(h.state, 'config.json'), config);
     assert.equal(get(), want, config);
   }
+});
+
+// G41 (run 20261202-0757-da3c): questions is a setting beside the guard, off by default, written at once like it and read fail-closed.
+// Before, it did not exist: mis setup questions printed the setup usage and mis config set|get questions failed as an unknown key
+test('G41: setup questions and config set questions write on or off at once; other values and further words are refused; setup questions alone prints the state; config get questions reads it fail-closed', () => {
+  const h = fakeHome(), read = () => JSON.parse(readFileSync(join(h.state, 'config.json'), 'utf8'));
+  const get = () => ok(mis(h.home, ['config', 'get', 'questions'], { env: h.env })).value;
+  const OFF = 'off (the default): where a phase would ask, the agent takes the recommended default and records it, and mis approve plan runs with no question while the guard is off; what leaves the machine or is hard to undo is still asked; mis setup questions on turns it on';
+  const ON = 'on: the agent asks you where a phase says to ask, and mis approve plan asks even with the guard off; mis setup questions off turns it off';
+  assert.equal(get(), 'off', 'no config.json: the default');
+  assert.deepEqual(ok(mis(h.home, ['setup', 'questions'], { env: h.env })), { questions: 'off', status: 'ok', detail: OFF });
+  assert.equal(existsSync(h.state), false, 'printing the state writes nothing');
+  assert.deepEqual(ok(mis(h.home, ['setup', 'questions', 'on'], { env: h.env })), { questions: 'on', status: 'ok', detail: ON });
+  assert.equal(read().questions, 'on');
+  assert.deepEqual(ok(mis(h.home, ['setup', 'questions'], { env: h.env })), { questions: 'on', status: 'ok', detail: ON });
+  ok(mis(h.home, ['setup', 'questions', 'off'], { env: h.env }));
+  assert.equal(read().questions, 'off');
+  assert.deepEqual(ok(mis(h.home, ['config', 'set', 'questions', 'on'], { env: h.env })), { key: 'questions', value: 'on' });
+  assert.equal(read().questions, 'on');
+  assert.deepEqual(ok(mis(h.home, ['config', 'set', 'planApproval', 'off'], { env: h.env })), { key: 'questions', value: 'off' }, 'the old name answers with the key it wrote');
+  assert.deepEqual(read(), { questions: 'off' });
+  for (const bad of [['config', 'set', 'questions', 'true'], ['config', 'set', 'questions', '"ON"'], ['config', 'set', 'questions', 'maybe'], ['setup', 'questions', 'maybe'],
+    ['setup', 'questions', 'on', '--write'], ['setup', 'questions', '--write'], ['setup', 'questions', 'on', 'now']]) {
+    const r = mis(h.home, bad, { env: h.env });
+    assert.equal(r.code, 1, bad.join(' '));
+    assert.match(r.err, /\bon\b.*\boff\b/, bad.join(' '));
+  }
+  assert.deepEqual(read(), { questions: 'off' }, 'refused values wrote nothing');
+  const { docs, keys } = ok(mis(h.home, ['config', 'get'], { env: h.env }));
+  assert.ok(keys.includes('questions') && keys.includes('planApproval'), keys.join());
+  assert.equal(docs.questions, 'on or off (default off): on, the agent asks you where a phase says to ask and mis approve plan asks even with the guard off; off, the agent takes the recommended default and records it, and mis approve plan runs with no question while the guard is off (mis setup questions on|off sets it too)');
+  assert.equal(docs.guard, 'on or off (default off): on, the guard asks you before risky actions; off, it asks nothing but mis approve plan while questions is on, and the denies stay (mis setup guard on|off sets it too) (changing it asks first when the guard is on; nothing asks when it is off)');
+  // the state the guard uses: fail-closed like the guard's, a written questions before a legacy planApproval
+  for (const [config, want] of [['{"questions":"off",', 'on'], ['{"questions":true}', 'on'], ['{"questions":"OFF"}', 'on'], ['{"questions":"off"}', 'off'], ['{"questions":"on"}', 'on'],
+    ['{"guard":"on"}', 'off'], ['{"planApproval":"on"}', 'on'], ['{"planApproval":"off"}', 'off'], ['{"questions":"off","planApproval":"on"}', 'off'], ['["on"]', 'on']]) {
+    writeFileSync(join(h.state, 'config.json'), config);
+    assert.equal(get(), want, config);
+  }
+});
+
+// G41 (run 20261202-0757-da3c): the loop limits are settings, each a positive whole number. Before, mis config set|get loop.max and
+// loop.stallLimit failed as unknown keys
+test('G41: config set|get loop.max and loop.stallLimit take a positive whole number; any other value is refused, naming the key, and writes nothing', () => {
+  const h = fakeHome(), read = () => JSON.parse(readFileSync(join(h.state, 'config.json'), 'utf8'));
+  const get = (key) => ok(mis(h.home, ['config', 'get', key], { env: h.env })).value;
+  assert.equal(get('loop.max'), null, 'not set: mis loop start uses 20');
+  assert.deepEqual(ok(mis(h.home, ['config', 'set', 'loop.max', '30'], { env: h.env })), { key: 'loop.max', value: 30 });
+  assert.deepEqual(ok(mis(h.home, ['config', 'set', 'loop.stallLimit', '5'], { env: h.env })), { key: 'loop.stallLimit', value: 5 });
+  assert.deepEqual([get('loop.max'), get('loop.stallLimit')], [30, 5]);
+  assert.deepEqual(read(), { loop: { max: 30, stallLimit: 5 } });
+  for (const key of ['loop.max', 'loop.stallLimit']) {
+    for (const bad of ['0', '-1', '2.5', 'x', '"30"', 'true', 'null']) {
+      const r = mis(h.home, ['config', 'set', key, bad], { env: h.env });
+      assert.equal(r.code, 1, `${key} ${bad}`);
+      assert.match(r.err, new RegExp(`invalid value for ${key.replace('.', '\\.')}: .*a positive whole number`), `${key} ${bad}`);
+    }
+  }
+  assert.deepEqual(read(), { loop: { max: 30, stallLimit: 5 } }, 'refused values wrote nothing');
+  const { docs, keys } = ok(mis(h.home, ['config', 'get'], { env: h.env }));
+  assert.ok(keys.includes('loop.max') && keys.includes('loop.stallLimit'), keys.join());
+  assert.equal(docs['loop.max'], 'a positive whole number (default 20): the continues a persistent loop gets before it stops, read by mis loop start (its --max N overrides it for that loop)');
+  assert.equal(docs['loop.stallLimit'], 'a positive whole number (default 3): the continues in a row without progress after which a persistent loop pauses, read by mis loop start');
 });
 
 // G29 (run 20261126-1452-c604): mcp-setup and config look names up by own key. Before, mcp-setup add toString (constructor, __proto__)

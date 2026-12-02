@@ -21,12 +21,13 @@ export function renderStatus(s, ctx) {
   if (s.unattended) L.push(asks ? 'Unattended: the plan was amended during the run, so the approval is no longer recorded automatically (mis approve plan)'
     : 'Unattended: the plan approval is recorded automatically (by the first mis task <id> start or mis worktree add <id>, once the gates pass)');
   L.push(`Runtime extensions: ${autoApprovals(s, 'continue').length} (a run past its deadline extends it itself)`);
-  const off = guardOffCount(s); // ctx.guardOn, ctx.planApprovalOn: the settings as mis status read them
+  const off = guardOffCount(s); // ctx.guardOn, ctx.planApprovalOn: the settings as mis status read them (planApprovalOn: questions, G41)
   // G21: with either on mis approve plan asks, so only with both off is it recorded with no guard question (approve continue and
-  // approve config keep the guard-only mark)
+  // approve config keep the guard-only mark). G41 (run 20261202-0757-da3c): the second setting is questions, off by default (before,
+  // plan approval, on by default)
   const plan = ctx.planApprovalOn ? `on${ctx.guardOn ? '' : ' (mis approve plan asks even with the guard off)'}`
-    : `off (${ctx.guardOn ? 'mis approve plan still asks while the guard is on' : 'mis setup plan-approval on turns it on'})`;
-  L.push(`Guard: ${ctx.guardOn ? 'on' : `off (${ctx.planApprovalOn ? 'continue and config approvals' : 'approvals'} are recorded with no guard question; mis setup guard on turns it on)`}${off ? `; approvals recorded with it off: ${off}` : ''}; plan approval: ${plan}`);
+    : `off (${ctx.guardOn ? 'mis approve plan still asks while the guard is on' : 'mis setup questions on turns it on'})`;
+  L.push(`Guard: ${ctx.guardOn ? 'on' : `off (${ctx.planApprovalOn ? 'continue and config approvals' : 'approvals'} are recorded with no guard question; mis setup guard on turns it on)`}${off ? `; approvals recorded with it off: ${off}` : ''}; questions: ${plan}`);
   if (s.blockedReason) L.push(`Blocked: ${s.blockedReason}`);
   const tasks = s.plan?.tasks ?? [];
   if (tasks.length) {
@@ -54,9 +55,9 @@ export function renderStatus(s, ctx) {
     for (const q of open) L.push(`  ${q.id} (${q.impact}) ${q.question}`);
   }
   const decide = [];
-  // G21: mis approve plan asks with the guard or plan approval on, and runs with no guard question only with both off (either way the
-  // loop has the agent run it once the gates pass)
-  if (s.state === 'AWAITING_APPROVAL' && asks) decide.push(`approve the plan (mis approve plan${ctx.guardOn || ctx.planApprovalOn ? '' : '; the guard and plan approval are off, so it runs with no guard question'})`);
+  // G21: mis approve plan asks with the guard or plan approval (G41: questions) on, and runs with no guard question only with both off
+  // (either way the loop has the agent run it once the gates pass)
+  if (s.state === 'AWAITING_APPROVAL' && asks) decide.push(`approve the plan (mis approve plan${ctx.guardOn || ctx.planApprovalOn ? '' : '; the guard and questions are off, so it runs with no guard question'})`);
   for (const q of open) if (q.impact === 'HIGH') decide.push(`answer ${q.id}: ${q.question}`);
   if (s.state === 'BLOCKED') decide.push(`resolve blocker: ${s.blockedReason}`);
   if (decide.length) {
@@ -75,9 +76,9 @@ const failingCell = (t) => (t ? ` — 실패한 테스트: ${t.names.map((n) => 
 
 /**
  * @param data {state, ctx, verdict, changes: {status,path}[], warnings: string[] (listed in §6, not in the verdict),
- *   gateDecisions: decisions an unattended run took in place of the approval gate's questions (§8),
+ *   gateDecisions: decisions the agent took instead of asking (§8; G41: every run's, before only an unattended run's),
  *   gateUnreadable: numbers of decisions.jsonl lines that could not be read for them (§8), guardOn: the guard state at report time (§8),
- *   planApprovalOn: the plan-approval setting at report time (§8), generatedAt}
+ *   planApprovalOn: the questions setting at report time (§8; G41, before the plan-approval setting), generatedAt}
  */
 export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], gateDecisions = [], gateUnreadable = [], guardOn, planApprovalOn, generatedAt }) {
   const latest = latestEvidence(s);
@@ -128,13 +129,21 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
   if (s.unattended) decisions.push(`무인 실행 (mis start --unattended): mis가 묻지 않고 계획 승인 ${autoApprovals(s, 'plan').length}건을 기록했다.`);
   const ext = autoApprovals(s, 'continue');
   if (ext.length) decisions.push(`실행 시간 상한을 넘겨 mis가 묻지 않고 기한을 ${ext.length}번 연장했다(새 기한: ${ext.at(-1).deadlineAt}).`);
-  for (const d of gateDecisions) decisions.push(`승인 단계 질문 대신 에이전트가 정한 결정: ${d.decision} — ${d.rationale} (${d.id}${d.active ? '' : `, ${d.supersededBy}로 대체됨`})`);
+  // G41 (run 20261202-0757-da3c): Before, the line named the approval gate's questions (승인 단계 질문 대신); now any question, in every run
+  for (const d of gateDecisions) decisions.push(`묻는 대신 에이전트가 정한 결정: ${d.decision} — ${d.rationale} (${d.id}${d.active ? '' : `, ${d.supersededBy}로 대체됨`})`);
   if (gateUnreadable.length) decisions.push(`${REPORT_DIR}/decisions.jsonl의 ${gateUnreadable.slice(0, 10).join(', ')}번째 줄${gateUnreadable.length > 10 ? ` 등 (총 ${gateUnreadable.length}줄)` : ''}은 JSON 객체로 읽을 수 없어 위 결정 목록에 넣지 못했다 — 그 줄을 직접 확인해야 한다.`);
   const off = guardOffCount(s);
   if (off) decisions.push(`가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 ${off}건 있다.`);
-  decisions.push(planApprovalOn || guardOn ? `계획 승인 확인이 ${planApprovalOn ? '켜져' : '꺼져 있지만 가드가 켜져'} 있어 \`mis approve plan\`은 확인 창으로 묻는다.`
-    : '계획 승인 확인과 가드가 모두 꺼져 있어 `mis approve plan`은 묻지 않고 실행되며 확인 창 없이 기록된다(`mis setup plan-approval on`으로 켜면 묻는다).');
-  decisions.push(guardOn ? '원격 push·PR·배포는 사용자 승인 후에만 수행한다.' : '가드가 꺼져 있어 원격 push·PR·배포 전에 아무것도 묻지 않는다(`mis setup guard on`으로 켜면 사용자 승인 후에만 수행된다).');
+  // G41 (run 20261202-0757-da3c), critic round 1 M4: Before, a config approval recorded with no question showed only in the count; now each
+  // is named, so a check the agent changed and approved itself is seen
+  for (const a of (s.approvals ?? []).filter((x) => x.action === 'config' && x.guardOff)) decisions.push(`확인 창 없이 기록된 설정 승인(\`mis approve config\`): ${a.at}, configHash \`${a.configHash}\` — 승인된 \`.make-it-ship.json\`에서 필수 check가 빠지거나 바뀌지 않았는지 확인해야 한다.`);
+  // G41 (run 20261202-0757-da3c): the setting is questions (질문 설정), off by default; before, plan approval (계획 승인 확인), on by default
+  decisions.push(planApprovalOn || guardOn ? `질문 설정(questions)이 ${planApprovalOn ? '켜져' : '꺼져 있지만 가드가 켜져'} 있어 \`mis approve plan\`은 확인 창으로 묻는다.`
+    : '질문 설정(questions)과 가드가 모두 꺼져 있어 `mis approve plan`은 묻지 않고 실행되며 확인 창 없이 기록된다(`mis setup questions on`으로 켜면 묻는다).');
+  // G41 (run 20261202-0757-da3c): Before, with the guard off the line said nothing asks before a remote push, PR or deploy; now the agent
+  // asks in both questions settings unless the user directly asked for that action (with the guard on its dialog asks, as before).
+  // Quality review N2: the line keeps the warning that no dialog comes first, since the agent's question is a rule, not enforced
+  decisions.push(guardOn ? '원격 push·PR·배포는 사용자 승인 후에만 수행한다.' : '가드가 꺼져 있어 원격 push·PR·배포 전에 확인 창이 뜨지 않는다. 에이전트는 질문 설정과 관계없이 그 전에 사용자에게 먼저 묻는다(사용자가 이 대화에서 그 작업을 직접 요청했으면 묻지 않는다; `mis setup guard on`으로 켜면 가드도 확인 창으로 묻는다).');
   const howto = [...(s.plan?.howToRun ?? []).map((c) => `\`${c}\``),
     ...ctx.required.map((n) => latest.get(n)?.argv).filter(Boolean).map((a) => `\`${a.join(' ')}\` (필수 check 재실행)`)];
   const fields = {

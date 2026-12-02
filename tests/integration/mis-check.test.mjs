@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join, relative } from 'node:path';
 import { makeRepo, write, mis, passingReview } from '../helpers.mjs';
 import { stateRoot } from '../../scripts/lib/state.mjs';
 import { FAKE } from '../fixtures/fake-secrets.mjs';
@@ -80,6 +80,48 @@ test('G29: without a .make-it-ship.json, mis check x records BLOCKED "no .make-i
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(state(dir).evidence.map((e) => [e.check, e.status, e.reason]), [['x', 'BLOCKED', 'no .make-it-ship.json (run `mis init`)']]);
   assert.deepEqual(ok(mis(dir, ['resume'])).interruptedChecks, []);
+});
+
+// G41 (run 20261202-0757-da3c), security review F2: Before, mis resume joined any word to the state directory, so a path to a state.json
+// written in the working tree (a copy with its checks marked PASS) became the current run; now only a run id of newRunId's form, refused
+// before loading
+test('mis resume takes only a run id shaped like newRunId: a path or an extra word is refused and the current run stays', () => {
+  const dir = setup(), real = state(dir), forged = '../../../docs/make-it-ship/forged-x';
+  write(dir, { 'docs/make-it-ship/forged-x/state.json': { ...real, runId: forged } });
+  for (const args of [[forged], ['../x'], [real.runId, 'extra']]) {
+    const r = mis(dir, ['resume', ...args]);
+    assert.notEqual(r.code, 0, args.join(' '));
+    assert.match(r.err, /a run id looks like 20261202-0757-da3c/, args.join(' '));
+  }
+  assert.equal(state(dir).runId, real.runId, 'the current run did not change');
+  assert.equal(ok(mis(dir, ['resume', real.runId])).runId, real.runId, 'its own id still resumes it');
+});
+
+// G41 (run 20261202-0757-da3c), security review F4: a state directory a .git file (gitdir:) moves out of .git can hold a state the agent
+// wrote, and its runId named the folders report, ship and worktree add write, so ../.. led out of the repository; now such a runId is refused
+test('report, ship and worktree add refuse a run state whose runId is no run id, and write nothing outside the repository', () => {
+  const dir = setup(), file = join(stateRoot(dir), 'runs', state(dir).runId, 'state.json'), out = `escape-${basename(dir)}`;
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), runId: `../../../${out}` }));
+  for (const args of [['report'], ['ship'], ['worktree', 'add', 'T1'], ['note', 'dep', 'x']]) {
+    const r = mis(dir, args);
+    assert.notEqual(r.code, 0, args.join(' '));
+    assert.match(r.err, /names no run id of the form 20261202-0757-da3c/, args.join(' '));
+  }
+  assert.equal(existsSync(join(dir, '..', out)), false, 'no folder next to the repository');
+  assert.equal(existsSync(join(dir, 'docs', 'make-it-ship')), false, 'nothing under docs/make-it-ship either');
+});
+
+// G41 (run 20261202-0757-da3c), security review F6: a current file naming another repository's run folder (a relative path) made every
+// command that records something (note, review add, task, …) write that run; now a run counts only in its own run id's folder
+test("a current file naming another repository's run is refused: nothing records into that run, resume included", () => {
+  const a = setup(), b = setup(), other = join(stateRoot(b), 'runs', state(b).runId), before = readFileSync(join(other, 'state.json'), 'utf8');
+  writeFileSync(join(stateRoot(a), 'current'), relative(join(stateRoot(a), 'runs'), other));
+  for (const args of [['note', 'dep', 'x'], ['task', 'T1', 'start'], ['resume']]) {
+    const r = mis(a, args);
+    assert.notEqual(r.code, 0, args.join(' '));
+    assert.match(r.err, /the run state is not the run its folder names/, args.join(' '));
+  }
+  assert.equal(readFileSync(join(other, 'state.json'), 'utf8'), before, 'the other run is unchanged');
 });
 
 test('secrets are masked in stored logs', () => {
@@ -163,6 +205,8 @@ test('config changed during the run (by any tool) keeps the verdict PARTIAL unti
   let v = ok(mis(dir, ['verdict']));
   assert.equal(v.verdict, 'PARTIAL');
   assert.ok(v.reasons.some((r) => /changed during the run.*mis approve config/.test(r)), v.reasons.join());
+  // G41 (run 20261202-0757-da3c): before, the reason said to ask the user in every case; now only with questions on
+  assert.ok(v.reasons.includes('.make-it-ship.json changed during the run without approval (mis approve config: with questions on ask the user first; with it off approve only a change that adds a check or that the user asked for)'), v.reasons.join());
   ok(mis(dir, ['approve', 'config']));
   v = ok(mis(dir, ['verdict']));
   assert.equal(v.verdict, 'VERIFIED', v.reasons.join());
@@ -186,8 +230,9 @@ test('a check script (MIS_CLI) cannot run mis subcommands the guard would ask ab
     const r = ok(mis(dir, ['check', name], { env: h.env }));
     assert.equal(r.status, 'FAIL', name);
     // G15: the refusal is true in both guard states (the guard is off in this home) and says what each one does; G21 (run
-    // 20261120-1436-15e6): with the guard off, plan approval still asks for mis approve plan
-    assert.match(r.tail, /cannot run inside a check script \(MIS_CLI is set\), because the guard cannot see what a check script runs \([\s\S]*\); run it yourself \(with the guard on it asks the user; with it off \(the default\) nothing asks first except mis approve plan while plan approval is on, so do it only when the user asked for it in this conversation\)/, name);
+    // 20261120-1436-15e6): with the guard off, plan approval still asks for mis approve plan; G41 (run 20261202-0757-da3c): that setting
+    // is questions, off by default
+    assert.match(r.tail, /cannot run inside a check script \(MIS_CLI is set\), because the guard cannot see what a check script runs \([\s\S]*\); run it yourself \(with the guard on it asks the user; with it off \(the default\) nothing asks first except mis approve plan while questions is on \(off by default\), so do it only when the user asked for it in this conversation\)/, name);
   }
   assert.equal(existsSync(codexLog), false, 'codex was never called');
   assert.equal(ok(mis(dir, ['check', 'readonly'], { env: h.env })).status, 'PASS');
