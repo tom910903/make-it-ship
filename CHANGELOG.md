@@ -2,6 +2,85 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head).
 
+## 1.4.0 — 2026-12-04
+- Make It Ship asks far less. A `questions` setting, off by default, takes the place of the `planApproval` setting: `mis setup questions on|off`, or `mis config set questions on|off`.
+  - Off, the agent never waits for an answer: where a phase would ask, it takes the recommended option, records it (`mis interview add` and `mis interview resolve`, `mis decision add`, and `mis note dep` for an install) and goes on. An unclear request gets the likeliest reading, stated in one line; an active run or loop is continued, and a new request that is not part of it is taken up after that run's report.
+  - Report section 8 lists these decisions in every run, and each config approval recorded with no question.
+  - Plan approval was on by default before. A user who never wrote the setting is no longer asked for plan approval while the guard is off; with the guard on, `mis approve plan` still asks.
+  - `mis setup questions on` turns asking back on. Without `questions` in `~/.make-it-ship/config.json`, a `planApproval` an earlier version wrote still counts: `"off"` keeps questions off, and any other value, `"on"` included, turns them on. `mis setup plan-approval` and `mis config set planApproval` are old names that set `questions`, and `mis doctor` and `mis status` show it.
+  - In both settings the agent asks before what leaves the machine (a push, a PR, a release or tag push, a deploy, content sent to a service outside the ones your company allows) or is hard to undo (discarding work or a branch, `git reset --hard`, `git clean -f`, `git checkout .`, deleting outside the repository, a force push), unless you directly asked for that action in the conversation. With the guard off, report section 8 warns that no dialog comes first. The reference's **What still asks** section lists every point that still asks.
+- The plugin approves its own safe `mis` commands at Claude Code's permission prompt (the reference's **`mis` commands without prompts**), in one form only: a single `node "<absolute path>/scripts/mis.mjs" <subcommand> …` whose real path is this plugin's `mis.mjs`, with nothing chained, expanded, redirected or globbed, apart from JSON on a quoted heredoc (`<<'MIS'` at the end of the first line). A relative path or a call through a `mis()` shell function gets the dialog.
+  - The subcommands: `status`, `verdict`, `report`, `check`, `task`, `review add`, `plan set`, `plan check`, `mode set`, `interview add`, `interview resolve`, `note`, `decision add`, `decision search`, `start` (not `--unattended`), `resume` (alone or with a run id), `goal list`, `goal add`, `goal done`, `doctor` (not `--fix`), `version`, `help`, `loop status`, `qa detect`, `parallel plan`, `learn list`, `learn search`, `worktree add`, `worktree merge`, `bench` and `ship`. `mis 3d`, `mis 3d godot` included, is not among them.
+  - `mis check` and `mis bench` are approved only in an active run whose `.make-it-ship.json` is unchanged since `mis start`, and `mis approve plan`, `mis approve config` and `mis init --write` only while questions and the guard are both off.
+  - So `mis check`, `mis bench` and `mis worktree add|merge` run the configured checks, the code they call and the repository's git hooks with no dialog.
+  - Your own `permissions.ask` rules win when they name the whole command, end in `*` or `:*`, or are a bare `Bash` (a rule with a `*` in the middle, such as `Bash(node * check *)`, is not read): those in your user, project and local settings, the git top level's, those of the project Claude Code was started in, and the managed settings file's. Nothing is approved in plan, auto or `dontAsk` mode, for a request to leave the sandbox, in `claude -p`, or with a repository-local `node` first on PATH.
+  - Plain read-only Bash, which the plugin approved before, is no longer approved in those modes or for a request to leave the sandbox, and the same ask rules count for it.
+- The Stop-hook reminder to run `mis check` waits until no task of the run is TODO or IN_PROGRESS, and the persistent loop's limits are settings: `loop.max` (default 20; `mis loop start --max N` still overrides it) and `loop.stallLimit` (default 3).
+- UI checks reach Android, the iOS simulator and desktop apps:
+  - `mis android a11y [--serial <serial>]` lints the screen's uiautomator dump for clickable or long-clickable nodes with no text, content-desc or hint on or inside them (whitespace alone is no label) and for targets under 48dp, and exits 1 on a finding. Every Android repository's `mis qa detect` proposes a `qa-a11y` check that runs it, required in a Standard or Full ui run once it is defined.
+  - `mis ios shot [--udid <udid>] [--out f.png]` takes a simulator screenshot, and `mis ios reduced-motion on|off|status [--udid <udid>]` switches the simulator's Reduce Motion (`off` puts back what `on` replaced; apps see the change after a relaunch). Both are BLOCKED without a booted iOS simulator.
+  - Electron and Tauri apps are web surfaces, their pages checked in Chrome (not the app shell). Such a repository, a library that depends on `electron` or an `@tauri-apps/` package included, now requires `qa-web` in every Standard and Full run (with `ui: true` also `qa-a11y` and `qa-layout`), and `mis init` gives it the project type `web`.
+  - Design variants take the platform's form: a Compose `@Preview` or a Flutter entry point with its screenshot in `design/variants/` (`mis design compare` shows them), HTML at the window size for Electron and Tauri, XAML for WinUI, WPF and Avalonia, and `#Preview` for macOS.
+  - The UI-file warning of `mis verdict` and `mis report` also names Kotlin, Dart and Swift files and Android layouts (`res/layout*/…xml`).
+  - Manual check 11 covers a real Android device, a booted iOS simulator and real Electron and Tauri apps.
+- A plan with `ui: true` records its 3D decision: `"3d": false` with `"3dReason"`, or `"3d": true` with `"3dProposal"` (seven items: `tier`, `tech`, `assets`, `installs`, `budget`, `fallback`, `checks`). A plan document gives it in a `## 3D` section: `none: <why>`, or a `json` block with the proposal.
+  - `mis plan set`, `mis plan check` and `mis start --plan` refuse a ui plan without it, and the UI hint for a prompt with a UI word names it.
+  - A `"3d": true` plan in Quick is raised to Standard, so it needs plan approval, and `mis mode set quick` is refused for it.
+  - It requires the 3D checks its `checks` marks `run` (MISSING until they have run), and a `qa-3d-*` check is no longer required just for being defined or listed. Report section 6 lists the checks it marks blocked or n/a as not counted, and `mis qa detect` proposes `threeDChecks` with each surface's method.
+  - Under a plan without `"3d": true`, `mis verdict`, `mis report`, `mis ship`, `mis status` and the status line are PARTIAL when the change adds or modifies a `.glb`, `.gltf`, `.usdz`, `.usd`, `.usda`, `.usdc`, `.fbx`, `.obj` or `.blend` file, or adds a line naming a 3D dependency (`three`, `@react-three/*` or `@google/model-viewer` in `package.json`; `io.github.sceneview`, `com.google.android.filament` or `com.google.ar` in Gradle files; a Swift import of RealityKit, SceneKit or ARKit).
+- `mis plan set` also changes a running plan (EXECUTING or VERIFYING). Tasks it keeps unchanged keep their status, and a plan that drops or changes a task with an unmerged worktree is refused.
+  - When the amended plan needs approval (Standard or Full, risk flags, or `"3d": true`), the run goes back to AWAITING_APPROVAL, and until `mis approve plan` approves it, `mis verdict`, `mis report` and `mis ship` are PARTIAL (`plan changed after approval: mis approve plan`). A Quick plan without risk flags keeps its state.
+  - Code reviews then count only under the current plan, an unattended run does not approve the amended plan itself, and `mis mode set quick` is refused in a run that was approved or amended.
+- 3D models and Blender (each `mis 3d` command prints JSON and exits 1 when its `ok` is false):
+  - `mis 3d inspect <file>` checks the structure of a GLB or glTF file and prints its statistics, and passes a USD file to `usdchecker` (BLOCKED without it).
+  - `mis 3d assets` checks that every 3D and sound file in the repository has a row in `design/assets.md` with the license `CC0`, `user-provided` or `generated`.
+  - `mis 3d blender <script.py> --out <dir> [--timeout <s>] [-- <args>]` runs a script from the repository in a windowless Blender (BLOCKED without Blender) and inspects the models it writes.
+  - Manual check 12 runs a real Blender, a real USDZ and a third-party GLB.
+- AR: `mis 3d ar [<path>…]` finds the AR entry points in HTML, JS and TS (JSX too), Vue, Svelte, Astro, Kotlin and Java files (a `<model-viewer>` with `ar`, an AR Quick Look link, a Scene Viewer intent or URL) and checks the models they link.
+  - A link is looked up next to an HTML page, then under `public/`, `static/`, `src/` and the folder itself of the nearest `package.json` and of the repository root. A GLB or glTF gets the structural check and a USDZ `usdchecker --arkit`, once per file.
+  - A link known only at run time (a binding, a template), a URL or a link leading outside the repository is listed in `notRead` with its reason, never as passed.
+  - Its JSON is `{ ok, entries, notRead, skipped, warnings, errors }`, and it exits 1 on an error, a failed or blocked check, or no entry point.
+  - `mis 3d inspect --arkit` runs `usdchecker --arkit` on a USD file. In a tier 5 (AR) plan, `qa-3d-model` asks for both commands, and report section 6 lists AR placement and AR frame rate on real devices as BLOCKED and not counted, for the new manual checks 13 and 14.
+- Games and Godot: `mis 3d godot test <project> --script <file>` runs a Godot project's test script headless, and `mis 3d godot movie <project> --out <dir> [--scene <file>] [--frames <n>]` records its frames with Movie Maker in a window (60 frames by default); both take `[--timeout <s>] [-- <args>]`.
+  - Before Godot runs, they refuse a project outside the repository or without `project.godot`, and a script or scene outside the project. Without Godot (on PATH or `/Applications/Godot.app`) they are BLOCKED. The JSON is `{ ok, reason, exitCode, stdout, stderr }`, with `outputs` for `movie`. `mis 3d godot` is not auto-approved.
+  - `mis qa detect`'s `qa-3d-game` says how the fixed-time-step logic tests run: on the web through the project's test runner, and in Godot as a plain test script that `extends SceneTree`, run with `mis 3d godot test … --timeout 300` and passing only when `ok` is true and a line of its `stdout` equals `GODOT TESTS PASSED`.
+  - In a game, reduced motion turns off shake, the automatic camera and flashes but keeps the play screen moving, while the menus and idle screens stand still: `qa-3d-motion`, the designer agent, the design-explore, plan and QA phases and the iOS skill say so.
+  - The designer agent gets a games item (logic tests first at a fixed step, the physics engines' fixed steps, Godot test scripts, characters with their licenses, one art style per game), and the design-explore phase a Games item.
+  - `templates/blender/stylized_character.py` builds a blocky animated character (idle, walk, jump) and exports a GLB through `mis 3d blender` once copied into the repository; it follows the Blender 5.3 API (4.4 to 5.2 are not checked). Manual check 15 runs a real Godot, and check 12 gains a step for the template.
+- The guard denies writing a file named `.git` or `commondir` (in any letter case) by a file tool, an MCP file tool or as a write destination the guard reads in a shell command (a redirect, `tee`, `cp`, `mv`, `ln`, `sed -i` and the like), with the guard on or off and also when the guard errs: such a file points git and `mis` at another git directory.
+  - With the guard on, it also asks before writes to a `.git` directory's `config`, `config.worktree` and `hooks`, and before a `git config` that sets `core.fsmonitor`, `core.hooksPath`, `filter.*`, `diff.*.textconv`, `diff.external`, `diff.*.command`, `merge.*.driver`, `include.path` or `includeIf.*.path`. Reads never ask, and with the guard off neither asks.
+- Git calls and tool lookup:
+  - `mis` turns fsmonitor off (`-c core.fsmonitor=false`) in its own git calls that read the working tree: the working-tree hash behind `mis check`, `mis verdict`, `mis status` and the status line, the status line's `git status`, `mis ship`, `mis worktree add|merge`, `mis 3d assets` and `mis 3d ar`, the session-start code map and `mis init`'s layout. A repository's fsmonitor hook no longer runs under them, which can make them slower in a large repository that relies on fsmonitor. The reference says what the auto-approved git commands still run from a repository's configuration.
+  - `mis` looks for `godot`, `blender` and `usdchecker` (`mis 3d`) and for `codex`, `gemini`, `claude` and `gbrain` (`mis ask`, `mis ccg`, `mis benchmark-models`, `mis second-opinion probe`, `mis gbrain`) only in absolute PATH entries: one reachable only through a relative entry (`bin`, `./bin`, `node_modules/.bin`) is no longer found, so `mis 3d` no longer runs a repository's own copy in place of the installed one or of BLOCKED, and the other commands treat that CLI as not installed.
+- A separate-git-dir repository without a remote (made with `--separate-git-dir`) starts a new memory store keyed by its working tree, a linked worktree by its own path, so repositories whose git directories sit in one folder no longer share a store.
+  - Its earlier records stay under the key of the folder that holds its git directory; `mis memory projects` and `mis memory search <words> --all` find them.
+  - Where claude-mem's database exists, the claude-mem import runs once more for it, matching its own folder name, unless `memory.importClaudeMem` is false.
+- The default status line, the `focused` preset, is five themed rows: `repo branch git pr`; `model effort thinking fast ctx 5h 7d spend`; `session`; `duration prompt cost cache lines`; `skill calls bg loop agents todo frozen style agents-list`. `worktree` leaves it (`mis hud add worktree` puts it back after `session`), and a custom list from `mis hud set` is unchanged.
+- Fixed: the guard reads a heredoc delimiter with a quote or a backslash inside the word (`<<\EOF`, `<<'EOF'x`, `<<E'O'F`) or after a line continuation as bash does, so it checks the commands after the heredoc's body; before, it missed them, a force push to `main` included.
+- Fixed: with a remote, the first memory use in a separate-git-dir repository no longer moves the store of the folder that holds its git directory and deletes it.
+- Fixed: `mis resume` takes only a run id (or none), and `mis` records a run only in its own run id's folder, so a damaged run state or current-run pointer writes nothing to another run or outside the repository.
+- Fixed: a multi-byte character split between two reads of a command's output no longer turns into U+FFFD (the output tails `mis check` keeps, `mis 3d blender` and `mis 3d godot`).
+- Fixed: `project_memory_write` keeps every element of an array merged into a field named `toString` (it kept only the last), and fields named `valueOf` or `hasOwnProperty` merge instead of failing.
+- Fixed: names every JavaScript object inherits (`toString`, `constructor`, `__proto__`) are unknown names in more places:
+  - `notepad_read` sections, and stored observation types in the session recall;
+  - local images in `mis doc`, `mis pdf` and `mis slides`;
+  - `mis diagram`, where `#constructor;` in a label stays as written and such a subgraph name or node id no longer puts NaN or null coordinates into the drawing;
+  - `mis writer-memory` characters; it also refuses a field named `__proto__` and a `memory.json` whose `characters` is not a plain object;
+  - `mis skill` subcommands, `mis research` finding and evidence ids, `mis browse data` and `mis browse is`, a stored wiki confidence, `mis layout write` purposes and the run's state transitions;
+  - `mis android reduced-motion --serial`, where with such a serial `off` wrote `undefined` into the three animation scales;
+  - `mis retro --git`, which now counts authors and files named `constructor` or `__proto__` and no longer adds properties to `Object.prototype`.
+- The real `claude -p` trials comparing runs before and after this release's workflow changes did not run for 1.4.0; they come in 1.5.0.
+- Left for later:
+  - The `.git` and `commondir` deny also stops a copy or move into a directory named `commondir`, or of one (`cp x.c src/commondir/`, `cp -r node_modules/commondir vendor/`), and copying or moving a `.git` directory (`cp -r .git /tmp/backup/`, `mv .git backup/`), in both guard states.
+  - With the guard on, writes to a bare repository's `config` and to `~/.gitconfig` do not ask, and of the `git config` keys only the listed ones ask.
+  - `mis redact scan`, with or without `--history`, stops with EISDIR when the repository has a submodule or another nested repository that is not ignored.
+  - The undeclared-3D check takes no recorded reason: a compiled `.obj` file that is not ignored, a test fixture `.glb`, or 3D merged in after the run's base commit keeps the verdict PARTIAL until the plan says `"3d": true`.
+  - `mis 3d inspect` is a structural check, not the Khronos glTF-Validator: a file that passes can still be invalid.
+  - Seventeen skills and the implementer agent still define a `mis()` shell function to call `mis`, and a call through it gets the permission dialog.
+  - A `mis android` command given `--serial` on a machine without adb fails with adb's error instead of BLOCKED.
+  - If `on` found Reduce Motion unset and the one read of the setting in `mis ios reduced-motion off` fails, `off` does not delete the setting but still forgets what `on` saved, so Reduce Motion stays on.
+  - `codex`, `gemini`, `claude` and `gbrain` are still started by name, so when an installed copy is found, a copy under a relative PATH entry that comes first still runs; `mis second-opinion detect`, the language servers, `python3` for `python_repl`, `tsc` and `ast-grep` (`sg`) still find a tool through a relative entry.
+
 ## 1.3.0 — 2026-11-27
 - The guard reads `$'…'` escapes, line continuations and expansions that may be empty as bash does.
   - It decodes `\xHH`, `\NNN`, `\uHHHH`, `\UHHHHHHHH` and `\cX` in `$'…'` (a NUL ends the word), and it joins a backslash-newline outside quotes or inside double quotes.
@@ -27,12 +106,12 @@ Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the rel
   - With a remote, the first memory use in a linked worktree of a bare repository still moves the parent folder's store.
 - Fixed: a crafted run-state path of a few hundred KB no longer runs the guard past the hook's 15 s limit. It decides in milliseconds; before, it took 25–74 s.
 - Fixed: from a cwd reached through a directory link inside a repository, memory and `mis browse` use the repository's own store and browser daemon, as from the real directory.
-  - Without a remote, memory used the store of the folder above the repository.
-  - Memories recorded that way with 1.2.0 or earlier stay under that folder's key, and `mis memory search <words> --all` finds them.
+  - Without a remote, memory used the store of the folder above the repository for a link one level shallower than its target, of a folder further up for a link shallower still, and of a folder inside the repository for a deeper link.
+  - Memories recorded that way with 1.2.0 or earlier stay under that folder's key, and `mis memory search <words> --all` finds them in every case.
 - Fixed: with a remote, the first memory use no longer moves another folder's store into its own and deletes it.
   - A bare repository took the parent folder's store.
   - A submodule took the other submodules' records.
-  - A cwd reached through a directory link took the store of the folder above the repository.
+  - A cwd reached through a directory link took the store of the folder above the repository, or, by the link's depth, of a folder further up or inside the repository.
   - Records already moved that way stay in the store they were moved to.
 - Fixed: names every JavaScript object inherits (`toString`, `constructor`, `__proto__`) are unknown names to these commands:
   - `mis help`;
@@ -47,7 +126,7 @@ Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the rel
   - required checks in `.make-it-ship.json`;
   - `mis worktree add|merge`, where merge ran git on an undefined path;
   - `mis browse` commands, where `mis browse constructor` returned the browser object;
-  - `press` keys and modifiers, `snapshot -H` colors and `cookie-import-browser`;
+  - `mis browse press` keys and modifiers, `snapshot -H` colors and `cookie-import-browser`;
   - `mis pdf --page-size`;
   - `mis design search --domain`;
   - the first line of a diagram in `mis diagram`, `mis doc`, `mis pdf` and `mis slides`.
