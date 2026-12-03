@@ -17,9 +17,10 @@ English | [한국어](manual-checks.ko.md)
 | 9 | Codex adapter (`adapters/codex/AGENTS.md`) | Passed in tmux (2026-10-22); not checked by a person | | | |
 | 10 | 3D and motion on real devices and desktops | Checked by Claude on 2026-11-16 with a WebGL scene: Chrome on macOS with the GPU on and off (reduced motion through the browser's emulation, `--reduced-motion`), and the Android emulator (Chrome) and the iOS simulator (Safari) with the system's reduced motion off, on and off again. No real phone, no desktop app, no Windows or Linux, no frame rate on iOS | | | |
 | 11 | Android accessibility lint, iOS simulator commands, and Electron and Tauri apps with the real tools | Not checked: the tests run these against stubs of adb and xcrun (2026-11-30); no emulator, phone or simulator was booted, and Electron, Tauri and Rust are not installed | | | |
-| 12 | 3D commands with a real Blender, a real USDZ and a third-party GLB | Not checked: the tests run `mis 3d blender` with a fake blender and `mis 3d inspect` on GLB, glTF and USDZ files they build, the USDZ through the real `usdchecker` where `/usr/bin` has it (2026-12-01); Blender is not installed, and no USDZ or GLB made elsewhere was checked | | | |
+| 12 | 3D commands with a real Blender, a real USDZ and a third-party GLB | Not checked: the tests run `mis 3d blender` with a fake blender and `mis 3d inspect` on GLB, glTF and USDZ files they build, the USDZ through the real `usdchecker` where `/usr/bin` has it (2026-12-01), and read the character template of step 5 and parse it with python3 (2026-12-03); Blender is not installed, and no USDZ or GLB made elsewhere was checked | | | |
 | 13 | AR placement on real devices | Not checked: the tests run `mis 3d ar` on pages and files they build, the USDZ through a fake `usdchecker` and once through the real `usdchecker --arkit` where `/usr/bin` has it (2026-12-02); no iPhone or Android phone was used | | | |
 | 14 | AR frame rate on real devices | Not checked: no test measures a frame rate in AR, and no iPhone or Android phone was used (2026-12-02) | | | |
+| 15 | Godot tests and movie frames with a real Godot | Not checked: the tests run `mis 3d godot` with a fake godot (2026-12-03); Godot and GUT are not installed | | | |
 
 ## Setup
 
@@ -176,7 +177,7 @@ Pass: 1 to 5 behave as described with the tools at hand; the row names each step
 
 ## 12. 3D commands with a real Blender, a real USDZ and a third-party GLB
 
-The tests run `mis 3d blender` with a fake blender and `mis 3d inspect` on GLB, glTF and USDZ files they build. This check runs a real Blender on a small export script, and `mis 3d inspect` on a USDZ and a GLB made elsewhere. Blender is an install (`brew install --cask blender`, or the download from blender.org), so install it only with the user's approval. The downloaded files are only read: keep them in a temporary directory, out of every repository.
+The tests run `mis 3d blender` with a fake blender and `mis 3d inspect` on GLB, glTF and USDZ files they build. This check runs a real Blender on a small export script and on the plugin's character template, and `mis 3d inspect` on a USDZ and a GLB made elsewhere. Blender is an install (`brew install --cask blender`, or the download from blender.org), so install it only with the user's approval. The downloaded files are only read: keep them in a temporary directory, out of every repository.
 
 Run `demo a /tmp/mc12 && cd /tmp/mc12` and save this script there as `tools/export_cube.py`. With `--factory-startup` Blender starts with its default cube, so the script only reads `--out` after `--` and exports the scene as a GLB, and it raises on `--fail`:
 
@@ -195,8 +196,21 @@ bpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')
 2. Again, and a Python error: the same command a second time lists `out/cube.glb` in `outputs` again, since Blender rewrote it. `mis 3d blender tools/export_cube.py --out out -- --fail` makes the script raise: Blender exits 1, and `mis` exits 1 with `"ok": false`, `"exitCode": 1`, `"reason": "Blender exited with 1"` and the traceback (`RuntimeError: export_cube failed on purpose`) unchanged in `stderr`. Started directly without `--python-exit-code 1`, `<blender> --background --factory-startup --python tools/export_cube.py -- --fail` exits 0 after the same traceback; that is why `mis` passes the flag.
 3. USDZ: download a USDZ from Apple's AR Quick Look gallery. `mis 3d inspect <file>.usdz` prints `"tool": "usdchecker"`, and its `ok`, `exitCode` and `output` agree with `usdchecker <file>.usdz` run directly (`Success!` and exit 0 for a valid file). A cut copy (`head -c 4096 <file>.usdz > cut.usdz`) gives `"ok": false` and `"exitCode": 1`, and `mis` exits 1.
 4. GLB: download a GLB made with another tool whose meshes are each used by one node and whose primitives are all triangles, such as a model from the Khronos glTF-Sample-Assets repository. `mis 3d inspect <file>.glb` exits 0 with `"ok": true`, `"errors": []` and `"otherModes": []`, and its `meshes`, `triangles`, `materials`, `images` (each `mimeType`, `width` and `height`) and `animations` agree with the model as Blender imports it into an empty scene (File > Import > glTF 2.0, with the statistics overlay on). The overlay counts a mesh's triangles once for each object that uses it and counts strips and fans as triangles, while `triangles` counts each mesh once and only mode 4 primitives, so compare `triangles` only for such a model. A model compressed with Draco or meshopt (`KHR_draco_mesh_compression` or `EXT_meshopt_compression` in `extensionsRequired`), if one is at hand, passes too.
+5. Character: copy the plugin's template into the repository (`cp "$MIS/templates/blender/stylized_character.py" tools/`) and run `mis 3d blender tools/stylized_character.py --out out`: it exits 0 with `"ok": true`, `outputs` lists `out/character.glb`, and its `inspected` result has `"ok": true` and `"animations": 3`. `mis 3d inspect` reports no skins, so save the standard-library check below as `check_glb.py` (the GLB layout comes from the Khronos glTF 2.0 spec) and run `python3 check_glb.py out/character.glb`: it prints `ok` and the number of skins (one is expected, which the docs do not promise). Observations: the docs leave these open; write each in the row. The Blender version (in `stdout`, as in step 1); whether `mode_set` worked in background mode (if not, the script stops with `mode_set cannot run here (its poll failed), so the bones cannot be made`); the three animation names (the check wants `idle`, `jump` and `walk`); and, with `out/character.glb` imported into an empty scene (File > Import > glTF 2.0) and each animation played: whether each part follows its bone; whether the arms and legs swing front to back, as meant (the template turns them about each bone's X axis, an inference); the part sizes (meant, in X × Y × Z: the body 0.6 × 0.3 × 0.6, the head 0.4 × 0.4 × 0.4, each arm 0.18 × 0.18 × 0.6, each leg 0.25 × 0.25 × 0.8, 1.8 tall in all, reading `create_cube`'s `size` as the edge length); and the axis that moves the body bone up (the template moves it along the bone's own Y, a reading of `PoseBone.location` its page does not give, and by the same reading lifts the legs as the body sinks, to keep the feet on the ground).
 
-Pass: 1 to 4 behave as described with the tools at hand; the row names each step that could not be checked.
+```python
+import json, struct, sys
+d = open(sys.argv[1], "rb").read()
+magic, ver, _ = struct.unpack_from("<4sII", d, 0); assert magic == b"glTF" and ver == 2
+n, kind = struct.unpack_from("<II", d, 12); assert kind == 0x4E4F534A  # JSON chunk
+g = json.loads(d[20:20 + n])
+assert sorted(a["name"] for a in g["animations"]) == ["idle", "jump", "walk"]
+assert len(g.get("skins", [])) >= 1                     # one shared skin expected (not documented)
+assert all("skin" in nd for nd in g["nodes"] if "mesh" in nd)
+print("ok", len(g["skins"]), "skins")
+```
+
+Pass: 1 to 5 behave as described with the tools at hand; the row names each step that could not be checked.
 
 ## 13. AR placement on real devices
 
@@ -223,3 +237,31 @@ No test measures a frame rate in AR, and `mis android gfx` and Instruments need 
 2. iPhone: an Instruments trace (`Game Performance`) of the AR Quick Look session of check 13 shows the frame rate at or above the budget.
 
 Pass: 1 and 2 behave as described with the tools at hand; the row names each step that could not be checked.
+
+## 15. Godot tests and movie frames with a real Godot
+
+The tests run `mis 3d godot test` and `mis 3d godot movie` with a fake godot. This check runs a real Godot on a small project: plain test scripts that pass, fail and break, GUT, Movie Maker with a window, with `--headless` and with `--scene`, and a clone that was never imported; what the docs leave open goes in the row. Godot and GUT are installs (`brew install --cask godot`, or the download from godotengine.org; GUT 9.7.1, the release for Godot 4.7, copied into the project's `addons/gut/`), so install them only with the user's approval.
+
+Run `demo a /tmp/mc15 && cd /tmp/mc15` and make a project in `game/`: a `project.godot` file makes a folder a project, each script extends `SceneTree`, as `--script` wants, and only `pass.gd` and `load.gd` print `GODOT TESTS PASSED`. `$T` is a folder outside the repository for the frames:
+
+```sh
+mkdir -p game/tests && touch game/project.godot
+printf 'extends SceneTree\nfunc _init():\n\tprint(OS.get_cmdline_user_args())\n\tprint("GODOT TESTS PASSED")\n\tquit(0)\n' > game/tests/pass.gd
+printf 'extends SceneTree\nfunc _init():\n\tprint("FAILED: 1 + 1 is not 3")\n\tquit(3)\n' > game/tests/fail.gd
+printf 'extends SceneTree\nfunc _init(:\n' > game/tests/parse_err.gd
+printf 'extends SceneTree\nfunc _init():\n\tvar n = null\n\tn.foo()\n' > game/tests/rt_err.gd
+printf 'extends SceneTree\nfunc _init():\n\tif load("res://red.png") == null:\n\t\tquit(1)\n\telse:\n\t\tprint("GODOT TESTS PASSED")\n\t\tquit(0)\n' > game/tests/load.gd
+printf '[gd_scene format=3]\n\n[node name="Root" type="ColorRect"]\noffset_right = 64.0\noffset_bottom = 64.0\ncolor = Color(1, 0, 0, 1)\n' > game/red.tscn
+sed 's/Color(1, 0, 0, 1)/Color(0, 0, 1, 1)/' game/red.tscn > game/blue.tscn
+T="$(mktemp -d)"
+```
+
+1. Plain tests: `mis 3d godot test game --script game/tests/pass.gd -- --level=2` finds `godot` on PATH, else `/Applications/Godot.app/Contents/MacOS/Godot` (`<godot>` below), runs `<godot> --headless --path /private/tmp/mc15/game --script res://tests/pass.gd -- --level=2` (the real path, since `/tmp` is a link on macOS) and exits 0 with `"ok": true`; its `stdout` shows `--level=2`, which `OS.get_cmdline_user_args()` returned, and holds the line `GODOT TESTS PASSED`. `mis 3d godot test game --script game/tests/fail.gd` exits 1 with `"ok": false`, `"exitCode": 3` and `"reason": "Godot exited with 3"`, and has no such line. These first runs may write files: write in the row whether they wrote a `game/.godot/` folder or other files in the project (`git status --short --ignored` lists them) and what they wrote outside it (the project's `user://` data folder, logs), before step 4's editor opens the project.
+2. Script errors: `mis 3d godot test game --script game/tests/parse_err.gd --timeout 20` (a parse error) and `mis 3d godot test game --script game/tests/rt_err.gd --timeout 20` (a run-time error, and `quit()` is never called). The docs say neither which code Godot exits with nor whether it stops: write in the row each run's `exitCode` and `reason` (`"reason": "timed out after 20 s"` with `"exitCode": null` when Godot did not stop), and that neither waited at a `debug>` prompt (`mis` passes no `-d`). While a run goes on (the run-time error, if Godot does not stop), `lsof -a -d cwd -p "$(pgrep -nf -- '--path')"` in another shell prints the working directory Godot uses after `--path`: write in the row whether it is the caller's directory (`/private/tmp/mc15`) or the project.
+3. GUT: put GUT into `game/addons/gut/`, a `game/.gutconfig.json` that names a `res://test` folder (GUT loads `res://.gutconfig.json` by default), and in that folder one GUT test that passes and one that fails. `mis 3d godot test game --script game/addons/gut/gut_cmdln.gd` runs GUT headless and without the `-d` that GUT's own command line has: write in the row whether GUT ran the tests and ended by itself, its `exitCode` with the failing test (GUT's docs: 1 when a test fails) and without it (0), and its `exitCode` after a script error in a test, which GUT's docs leave open.
+4. Movie with a window: open the project in the editor (`<godot> --path game --editor`), make `red.tscn` its main scene in Project Settings (`application/run/main_scene`) and close the editor. `mis 3d godot movie game --out "$T/win" --frames 3` runs `<godot> --path /private/tmp/mc15/game --write-movie $T/win/frame.png --quit-after 3` (with `$T` expanded): a window opens, and `mis` exits 0 with `"ok": true` and `outputs` listing red frames from `frame00000000.png` on, and `frame.wav`. Write in the row how many frames it wrote for `--frames 3` (recording starts once the splash screen is finished).
+5. With `--headless`, which `mis` never passes to a movie: `mkdir "$T/hl" && <godot> --headless --path game --write-movie "$T/hl/frame.png" --quit-after 3`. Write in the row what it wrote, compared with step 4: the same files, other files or none, and whether its frames are red.
+6. `--scene` (Godot 4.5 or later): `mis 3d godot movie game --out "$T/scene" --scene game/blue.tscn --frames 3` runs it with `--scene res://blue.tscn`. No doc example puts `--scene` with `--write-movie`: write in the row whether the frames are blue (the scene named) or red (the main scene). On an older Godot, write that the step was skipped.
+7. A clone that was never imported: `cp "$T/win/frame00000000.png" game/red.png` (any PNG will do), then `echo game/.godot/ >> .gitignore && git add -A && git commit -m game` and `git clone /tmp/mc15 /tmp/mc15c && cd /tmp/mc15c`, so the clone has no `game/.godot/`. `mis 3d godot test game --script game/tests/load.gd` loads the image: the docs do not say what Godot does with a project that was never imported, so write in the row what this run did. Then run `<godot> --headless --path game --import` (Godot 4.3 or later): the docs say `--import` waits for the resources to be imported and quits, keeping them in `.godot/imported/`, but not how it runs with `--headless`, so write in the row whether it quit by itself, what `game/.godot/` holds afterwards and what the same test does now.
+
+Pass: 1 to 7 behave as described with the tools at hand, and the row holds what each step says to write; the row names each step that could not be checked.

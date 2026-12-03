@@ -141,7 +141,10 @@ const WAYS_3D = {
     android: 'Android: `mis android shot` before and after adb input (`mis android tap`, `swipe` or `key`) on the 3D screen, then `mis frames <before.png> <after.png> --clip <x,y,w,h>`: fail unless it is `animating`',
     ios: 'iOS simulator: the project\'s UI tests send the input and compare the screen before and after (without UI tests, mark it "blocked: <reason>" in the plan)',
   },
-  'qa-3d-game': 'the project\'s fixed-timestep tests (physics and rules stepped at a fixed time step, without a window) pass',
+  // G5 (run 20261203-1246-c1a3): Before, it named the project's fixed-timestep tests only; now also the web runner and a Godot project's plain
+  // test script through mis 3d godot test, passing on ok and the GODOT TESTS PASSED line, since the docs leave the exit code after a script
+  // error open (docs-check A5; one string for every surface, with no Android, iOS simulator: or mis browse, which the surface pins forbid)
+  'qa-3d-game': 'the project\'s fixed-timestep tests (physics and rules stepped at a fixed time step, without a window) pass: on the web, the project\'s test runner steps the simulation module (`step(state, input, dt)`, no renderer) at a fixed `dt` such as 1/60; a Godot project runs its test script with `mis 3d godot test <project> --script <test.gd> --timeout 300` (below the check\'s 600 s, so a run that hangs still leaves the JSON) and passes only when the JSON\'s `ok` is true and a line of its `stdout` equals `GODOT TESTS PASSED` (the docs leave the exit code after a script error open); that test script is a plain one that `extends SceneTree`, never a GUT or gdUnit4 run, which print no such line',
   // critic round 2 note 10: mis browse webgl leaves software out when it is false
   'qa-3d-fps': {
     web: 'web: `mis browse webgl` on the first 3D screen: fail when its `fps` is below the plan\'s budget.fps; this holds for a desktop target on a real GPU (`webgl.available` true and no `webgl.software`), so for a mobile-web target or with software rendering mark it "blocked: <reason>" in the plan instead',
@@ -150,6 +153,10 @@ const WAYS_3D = {
 };
 const NO_SURFACE = 'no web, Android or iOS surface was detected: use the platform\'s own check (e.g. the project\'s UI tests), or mark it "blocked: <reason>" in the plan\'s checks';
 const TAIL = 'Run each mis command through spawnSync(process.execPath, [process.env.MIS_CLI, ...]) and exit non-zero on a failure. Only the checks the plan marks run are required; a check script cannot report BLOCKED, so a check that cannot run here is marked "blocked: <reason>" in the plan\'s checks instead (the report lists it, the verdict does not count it).';
+// G5 (run 20261203-1246-c1a3), items Q2 and Q17: Before, qa-3d-motion failed a game's play screen for animating under reduced motion; now this
+// sentence follows each surface's method (and NO_SURFACE, so a Godot-only repository gets it too), before TAIL. threeDChecks does not read the
+// plan's checks, so it names its condition, as qa-3d-model's names the tier. The frames: --frames 31 gives 30 frames apart (docs-check A6)
+const GAME_MOTION = 'In a plan whose `checks` mark `qa-3d-game` run (a game), the play screen keeps moving under reduced motion (shake, the automatic camera and flashes are off), so it is not failed for `animating`; the menus and idle screens are checked as above, a Godot game\'s with `mis 3d godot movie <project> --out <a temporary folder outside the repository> [--scene <menu scene>] --frames 31 -- <the game\'s reduced-motion switch>` (`--scene` needs Godot 4.5 or later, and its use with `--write-movie` is not documented) and `mis frames` on the first and the last .png of the JSON\'s `outputs` (sorted; 30 frames apart, half a second at the default 60 frames a second, the project\'s movie rate deciding), the check failing when the `outputs` hold fewer .png files than `--frames` (31), the out folder outside the repository because `frame.wav` is a sound file `mis 3d assets` would count; the logic tests check the switches.';
 const NO_DEVICE = 'qa-3d-fps needs a target device: a web surface (a desktop target on a real GPU) or an Android device that is not an emulator; an emulator\'s or a simulator\'s frame rate is no evidence for a mobile target. Mark it "blocked: no device" in the plan\'s checks (the report lists it, the verdict does not count it); with a device connected, run mis qa detect again.';
 
 /** One entry per 3D check, in uiChecks' shape: node qa/3d-<x>.mjs. qa-3d-fps needs a target (a web surface, or `device`), else it is
@@ -160,6 +167,6 @@ function threeDChecks(profiles, device) {
     const w = WAYS_3D[name], script = `qa/${name.slice('qa-'.length)}.mjs`, fps = name === 'qa-3d-fps';
     const ways = typeof w === 'string' ? [w] : on.filter((s) => Object.hasOwn(w, s) && !(fps && s === 'android' && !device)).map((s) => w[s]);
     if (fps && !ways.length) return { name, check: null, blocked: 'no device', how: NO_DEVICE };
-    return { name, check: { name, argv: ['node', script], timeoutSec: 600 }, needsScript: script, how: `Write ${script}: ${ways.join('; ') || NO_SURFACE}. ${TAIL}` };
+    return { name, check: { name, argv: ['node', script], timeoutSec: 600 }, needsScript: script, how: `Write ${script}: ${ways.join('; ') || NO_SURFACE}. ${name === 'qa-3d-motion' ? `${GAME_MOTION} ` : ''}${TAIL}` };
   });
 }

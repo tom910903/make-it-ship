@@ -402,16 +402,97 @@ test('docs/reference (en, ko): mis 3d ar with the three entry kinds and their ru
   assert.ok(koI.includes('`.glb`나 `.gltf` 파일에 `--arkit`을 주면 거부하고(`--arkit is for USD files (usdchecker --arkit); <name> is a glTF file`), 주지 않으면 `usdchecker`는 전처럼 파일의 절대 경로 하나만 받습니다.'), 'ko inspect: glTF refused, default argv');
 });
 
+// G5 (run 20261203-1246-c1a3): Before, the 3D bullet's first sentence ended with the Blender scripts and blender's sub-bullet came last; now
+// the sentence names Godot, and a mis 3d godot sub-bullet right after blender's gives the two command lines as T1 builds them with an
+// example, the paths from the caller's directory, the refusals before Godot starts, the JSON and its ok rules, the BLOCKED message, the
+// 600 s default, no -d, movie with a window and its frames, --out outside the repository, --scene and --import with their Godot versions,
+// the trust model and the Godot 4.7.2 pages checked on 2026-12-03, ending with check 15. What docs-check.md leaves open (A5-A7) is said to be
+// not documented, never stated. The G3 test above compares the whole bullet's code spans in both languages.
+test('docs/reference (en, ko): the 3D bullet names Godot, and mis 3d godot test and movie follow blender with their command lines, refusals, JSON and ok rules, BLOCKED message, what the Godot 4.7.2 docs leave open, the trust model and check 15', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const block = (t, start) => { const i = t.indexOf(`\n${start}`); return i < 0 ? '' : t.slice(i + 1, t.indexOf('\n- ', i + 1)); }; // the bullet and its sub-bullets
+  const [en, ko] = [block(ref, '- **3D models and assets:** '), block(refKo, '- **3D 모델과 에셋:** ')];
+  const spans = (t) => [...t.matchAll(/`[^`\n]+`/g)].map((m) => m[0]), keys = (ks) => ks.split(' ').map((k) => `\`${k}\``);
+  const TEST = '`mis 3d godot test <project> --script <file> [--timeout <s>] [-- <args>]`', MOVIE = '`mis 3d godot movie <project> --out <dir> [--scene <file>] [--frames <n>] [--timeout <s>] [-- <args>]`';
+  const godot = (b) => { const ls = b.split('\n'), i = ls.findIndex((l) => l.startsWith(`  - ${TEST}`)); return i < 1 ? ['', ''] : [ls[i], ls[i - 1]]; };
+  const [[enG, enBefore], [koG, koBefore]] = [godot(en), godot(ko)];
+  assert.ok(enG.startsWith(`  - ${TEST} and ${MOVIE} run `) && koG.startsWith(`  - ${TEST}와 ${MOVIE}는 `), 'the mis 3d godot sub-bullet in both languages');
+  for (const [b, f] of [[enBefore, 'en'], [koBefore, 'ko']]) assert.ok(b.startsWith('  - `mis 3d blender '), `${f}: right after the blender sub-bullet`);
+  // T1's command lines, messages, JSON keys and reasons, and its BLOCKED message in full
+  const BLOCKED = "`mis 3d: BLOCKED: Godot is not installed (no godot on PATH, no /Applications/Godot.app/Contents/MacOS/Godot). Suggest installing it: brew install --cask godot, or the download from godotengine.org; the user decides through Claude Code's permissions. If they decline, the plan marks the Godot checks blocked: Godot not installed and the report says so`";
+  const GODOT = [TEST, MOVIE, BLOCKED, ...keys('<project> --script --scene res:// mis project.godot --timeout --frames --out test movie /Applications/Godot.app/Contents/MacOS/Godot -- OS.get_cmdline_user_args() -d debug> runtest.sh'),
+    ...keys('<n> <out> --headless frame00000000.png frame00000001.png frame.wav editor/movie_writer/fps --write-movie outputs ok reason .png qa-3d-game'), '`mis 3d:`', '`--headless --path <project> --script res://<file> [-- <args>]`',
+    '`mis 3d godot test game --script game/tests/test_rules.gd`', '`godot --headless --path <repo>/game --script res://tests/test_rules.gd`', '`--path <project> --write-movie <out>/frame.png --quit-after <n> [--scene res://<file>] [-- <args>]`',
+    '`mis 3d assets`', '`{ ok, reason, exitCode, stdout, stderr }`', '`{ ok, reason, exitCode, outputs, stdout, stderr }`', '`mis 3d blender`', '`timed out after <s> s`', '`could not run <godot>: <message>`', '`Godot exited with <code>`',
+    '`no new or changed .png under <dir>`', '`GODOT TESTS PASSED`', '`godot --headless --path <project> --import`', '`mis 3d godot`'];
+  const PAGES = ['https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html', 'https://docs.godotengine.org/en/stable/tutorials/animation/creating_movies.html',
+    'https://docs.godotengine.org/en/stable/classes/class_moviewriter.html', 'https://docs.godotengine.org/en/stable/classes/class_os.html', 'Godot 4.7.2', '2026-12-03'];
+  for (const [t, f] of [[enG, 'en'], [koG, 'ko']]) {
+    for (const s of GODOT) assert.ok(spans(t).includes(s), `${f} mis 3d godot: ${s}`);
+    for (const s of PAGES) assert.ok(t.includes(s), `${f} mis 3d godot cites ${s}`);
+  }
+  assert.deepEqual(spans(koG).sort(), spans(enG).sort(), 'mis 3d godot: the same code spans in both languages');
+  // the first sentence names Godot; its second sentence, pinned to the line's end by the G3 test above, stays
+  assert.ok(en.split('\n')[0].includes("AR entry points and the files they link to, run Blender scripts, and run a Godot project's test script or record its frames. Each prints JSON"), 'en: the first sentence names Godot');
+  assert.ok(ko.split('\n')[0].includes('AR 진입점과 그것이 가리키는 파일을 검사하고, Blender 스크립트를 실행하며, Godot 프로젝트의 테스트 스크립트를 실행하거나 그 프레임을 기록합니다. 결과는 JSON으로'), 'ko: the first sentence names Godot');
+  for (const [e, k] of [
+    // critic round 3 r3-1: --scene resolves from the caller's directory too; a res:// value is not taken (T1)
+    ['`<project>`, `--script` and `--scene` are paths from the caller\'s directory, not `res://` paths (`mis` writes those), resolved to their real paths (symlinks resolved).',
+      '`<project>`, `--script`, `--scene`은 호출한 디렉터리 기준의 경로이고 `res://` 경로가 아니며(그 경로는 `mis`가 씀), 실제 경로(심볼릭 링크 해석 후)로 풉니다.'],
+    ['Before Godot starts it refuses, with a `mis 3d:` message, a project whose real path lies outside the repository (the repository root itself is allowed) or that holds no `project.godot` that is a regular file, a `--script` or `--scene` that is not a regular file inside that project, a bad `--timeout` or `--frames`, and an `--out` that is a file; `test` takes none of `movie`\'s options, and `movie` no `--script` (a usage error).',
+      'Godot을 띄우기 전에, 실제 경로가 저장소 밖이거나(저장소 루트 자체는 허용) 일반 파일인 `project.godot`이 없는 프로젝트, 그 프로젝트 안의 일반 파일이 아닌 `--script`나 `--scene`, 잘못된 `--timeout`이나 `--frames`, 파일인 `--out`을 `mis 3d:` 메시지로 거부합니다. `test`는 `movie`의 옵션을 받지 않고 `movie`는 `--script`를 받지 않습니다(사용법 오류).'],
+    ['Godot comes from PATH or `/Applications/Godot.app/Contents/MacOS/Godot` (no environment variable picks another) and starts in the caller\'s directory and its own process group, stopped after `--timeout` seconds (a number above 0; default 600).',
+      'Godot은 PATH나 `/Applications/Godot.app/Contents/MacOS/Godot`에서 찾으며(다른 위치를 고르는 환경 변수는 없음), 호출한 디렉터리에서 자기 프로세스 그룹으로 시작하고 `--timeout`초(0보다 큰 수, 기본값 600)가 지나면 멈춥니다.'],
+    ['`mis` builds the engine options itself and passes the arguments after `--` on unchanged, for the project to read with `OS.get_cmdline_user_args()`.',
+      '엔진 옵션은 `mis`가 직접 만들고, `--` 뒤의 인자는 그대로 넘겨 프로젝트가 `OS.get_cmdline_user_args()`로 읽게 합니다.'],
+    ['`test` runs `--headless --path <project> --script res://<file> [-- <args>]`: `mis 3d godot test game --script game/tests/test_rules.gd` runs `godot --headless --path <repo>/game --script res://tests/test_rules.gd`.',
+      '`test`는 `--headless --path <project> --script res://<file> [-- <args>]`로 실행합니다. 예를 들어 `mis 3d godot test game --script game/tests/test_rules.gd`는 `godot --headless --path <repo>/game --script res://tests/test_rules.gd`를 실행합니다.'],
+    // docs-check A5: gdUnit4's runtest.sh (PRIMARY)
+    ['It never passes `-d`: a debug run can stop at a `debug>` prompt on a parse error, as gdUnit4\'s `runtest.sh` notes.',
+      '`-d`는 넘기지 않습니다. gdUnit4의 `runtest.sh`가 적어 두었듯이 디버그 실행은 구문 오류에서 `debug>` 프롬프트에 멈출 수 있기 때문입니다.'],
+    // docs-check A6: --quit-after counts frames in movie mode, and a relative movie path is read from the project folder
+    ['`movie` runs `--path <project> --write-movie <out>/frame.png --quit-after <n> [--scene res://<file>] [-- <args>]`, where `<n>` is `--frames` (a whole number above 0; default 60), the number of frames to render before quitting, and `<out>` is `--out` made absolute and created when missing (Godot would read a relative path from the project folder).',
+      '`movie`는 `--path <project> --write-movie <out>/frame.png --quit-after <n> [--scene res://<file>] [-- <args>]`로 실행합니다. `<n>`은 `--frames`(0보다 큰 정수, 기본값 60), 곧 끝나기 전에 그릴 프레임 수이고, `<out>`은 절대 경로로 바꾼 `--out`이며 없으면 만듭니다(Godot은 상대 경로를 프로젝트 폴더 기준으로 읽음).'],
+    // docs-check A6: headless mode disables all rendering; the PNG names, the WAV beside them, the fixed rate (editor/movie_writer/fps = 60)
+    ['It does not pass `--headless`, since headless mode disables all rendering, so it opens a window: Godot writes the frames `frame00000000.png`, `frame00000001.png` and on (eight digits from 0) and the sound in `frame.wav`, at a fixed rate, 60 frames a second unless the project sets another (`editor/movie_writer/fps`).',
+      'headless 모드는 렌더링을 모두 끄므로 `--headless`는 넘기지 않으며, 그래서 창이 열립니다. Godot은 프레임을 `frame00000000.png`, `frame00000001.png`부터 차례로(0부터 시작하는 여덟 자리) 쓰고 소리는 `frame.wav`에 쓰며, 속도는 고정되어 프로젝트가 따로 정하지 않으면(`editor/movie_writer/fps`) 초당 60프레임입니다.'],
+    // critic round 1 M4: frame.wav is a sound file mis 3d assets counts
+    ['Put `--out` outside the repository (a temporary folder) or in a gitignored folder: `frame.wav` is a sound file `mis 3d assets` counts, and the frames would be untracked files.',
+      '`--out`은 저장소 밖(임시 폴더)이나 gitignore된 폴더에 두세요. `frame.wav`는 `mis 3d assets`가 세는 소리 파일이고, 프레임은 추적되지 않는 파일이 되기 때문입니다.'],
+    ['`--scene` needs Godot 4.5 or later, and its use with `--write-movie` is not documented.', '`--scene`은 Godot 4.5 이상이 필요하며, `--write-movie`와 함께 쓰는 것은 문서에 없습니다.'],
+    ['Its JSON is `{ ok, reason, exitCode, stdout, stderr }` for `test` and `{ ok, reason, exitCode, outputs, stdout, stderr }` for `movie`, with Godot\'s stdout and stderr unchanged and the `outputs` collected as `mis 3d blender` collects them (the files under `--out` that are new or changed).',
+      'JSON은 `test`가 `{ ok, reason, exitCode, stdout, stderr }`, `movie`가 `{ ok, reason, exitCode, outputs, stdout, stderr }`이고, Godot의 stdout과 stderr를 그대로 담으며, `outputs`는 `mis 3d blender`와 같은 방식으로 모읍니다(`--out` 아래에서 새로 생겼거나 바뀐 파일).'],
+    ['`ok` is false, with the `reason`, on a timeout (`timed out after <s> s`), a Godot that could not start (`could not run <godot>: <message>`), a non-zero exit (`Godot exited with <code>`) and, for `movie`, no new or changed `.png` (`no new or changed .png under <dir>`).',
+      '시간 초과(`timed out after <s> s`), Godot을 시작하지 못함(`could not run <godot>: <message>`), 0이 아닌 종료(`Godot exited with <code>`), 그리고 `movie`에서 새로 생겼거나 바뀐 `.png`가 없음(`no new or changed .png under <dir>`)이면 `ok`가 false이고 `reason`에 그 이유가 들어갑니다.'],
+    // docs-check A5 (not documented), so qa-3d-game wants the marker line (T2)
+    ['Which code Godot exits with after a script error is not documented, so `qa-3d-game` also wants the test script\'s `GODOT TESTS PASSED` line (**3D checks** above).',
+      '스크립트 오류 뒤에 Godot이 어떤 코드로 끝나는지는 문서에 없으므로, `qa-3d-game`은 테스트 스크립트의 `GODOT TESTS PASSED` 줄도 요구합니다(위 **3D 검사** 참고).'],
+    // docs-check A7: --import from 4.3; a never-imported project is not documented (critic round 1 m5: may need, not needs)
+    ['A fresh checkout whose tests load imported assets may need `godot --headless --path <project> --import` first (Godot 4.3 or later); what Godot does with a project that was never imported is not documented.',
+      '가져온 에셋을 불러오는 테스트가 있는 새 체크아웃은 먼저 `godot --headless --path <project> --import`(Godot 4.3 이상)가 필요할 수 있습니다. 한 번도 가져오지 않은 프로젝트를 Godot이 어떻게 다루는지는 문서에 없습니다.'],
+    [`Without Godot it prints ${BLOCKED} and exits 1.`, `Godot이 없으면 ${BLOCKED}를 출력하고 1로 종료합니다.`],
+    // critic round 1 m6: the trust model; mis 3d godot is not auto-approved (scripts/lib/readonly.mjs unchanged)
+    ['The real-path checks keep a script or scene outside the repository from running by mistake; they do not confine the project\'s code, which runs with the user\'s rights, and `mis 3d godot` is not among the **`mis` commands without prompts** (below).',
+      '실제 경로 검사는 저장소 밖의 스크립트나 장면을 실수로 실행하는 것만 막을 뿐 프로젝트의 코드를 가두지는 않으며, 그 코드는 사용자의 권한으로 실행됩니다. `mis 3d godot`은 **묻지 않는 `mis` 명령**(아래)에 들지 않습니다.'],
+  ]) { assert.ok(enG.includes(e), `en mis 3d godot: ${e}`); assert.ok(koG.includes(k), `ko mis 3d godot: ${k}`); }
+  assert.ok(enG.endsWith('. Check 15 of the [manual checks](manual-checks.md) runs a real Godot.'), 'en: ends with check 15');
+  assert.ok(koG.endsWith('. 실제 Godot 실행은 [수동 확인](manual-checks.ko.md)의 점검 15입니다.'), 'ko: ends with check 15');
+});
+
 // G3 (run 20261130-1619-aa53): the tests run mis 3d blender with a fake blender and mis 3d inspect on files they build; check 12 runs a real
 // Blender on a small export script (the flags, exit 1 on a Python error, the outputs it collects) and mis 3d inspect on a USDZ through
 // usdchecker and on a GLB made elsewhere. The script and every command are the same in both languages (the shape check above).
-test('docs/manual-checks (en, ko): check 12 runs mis 3d blender with a real Blender on a small export script, and mis 3d inspect on a real USDZ through usdchecker and on a third-party GLB', () => {
+// G5 (run 20261203-1246-c1a3): Before, sec() ran to the end of the file, so a step or Pass line of a later check counted for check 12; now it
+// stops at the next ## heading. Step 5 runs the plugin's character template (T4) through mis 3d blender, checks the skin with the
+// standard-library GLB check of docs-check-blender.md's How to confirm, and writes in the row what the Blender docs leave open; Pass says 1 to 5.
+test('docs/manual-checks (en, ko): check 12 runs mis 3d blender with a real Blender on a small export script and the character template, and mis 3d inspect on a real USDZ through usdchecker and on a third-party GLB', () => {
   const [en, ko] = ['docs/manual-checks.md', 'docs/manual-checks.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
   const TITLE = '3D commands with a real Blender, a real USDZ and a third-party GLB', KO = '실제 Blender, 실제 USDZ, 외부 GLB로 3D 명령 점검';
   assert.ok(en.includes(`\n| 12 | ${TITLE} | Not checked: the tests run \`mis 3d blender\` with a fake blender and \`mis 3d inspect\` on GLB, glTF and USDZ files they build, `), 'en row 12');
   assert.ok(ko.includes(`\n| 12 | ${KO} | 점검하지 않음: 테스트는 \`mis 3d blender\`를 가짜 blender로, \`mis 3d inspect\`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행하며, `), 'ko row 12');
   assert.ok(en.includes(`\n## 12. ${TITLE}\n`), 'en section 12'); assert.ok(ko.includes(`\n## 12. ${KO}\n`), 'ko section 12');
-  const sec = (t) => t.slice(t.indexOf('\n## 12. ')), step = (t, n) => sec(t).split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
+  const sec = (t) => { const i = t.indexOf('\n## 12. '), j = t.indexOf('\n## ', i + 1); return i < 0 ? '' : t.slice(i, j < 0 ? t.length : j); };
+  const step = (t, n) => sec(t).split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
   // --factory-startup gives the default cube, so the script reads --out after -- and exports it; --fail makes it raise
   const SCRIPT = "\n```python\nimport sys\nimport bpy\n\nargs = sys.argv[sys.argv.index('--') + 1:]\nif '--fail' in args:\n    raise RuntimeError('export_cube failed on purpose')\nout = args[args.index('--out') + 1]\nbpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')\n```\n";
   for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const s of [SCRIPT, '`demo a /tmp/mc12 && cd /tmp/mc12`', '`tools/export_cube.py`', '`--factory-startup`']) assert.ok(sec(t).includes(s), `${f} 12: ${s}`);
@@ -421,17 +502,41 @@ test('docs/manual-checks (en, ko): check 12 runs mis 3d blender with a real Blen
       '`<blender> --background --factory-startup --python tools/export_cube.py -- --fail`', '`--python-exit-code 1`'],
     3: ['`mis 3d inspect <file>.usdz`', '`"tool": "usdchecker"`', '`usdchecker <file>.usdz`', '`Success!`', '`head -c 4096 <file>.usdz > cut.usdz`', '`"ok": false`', '`"exitCode": 1`'],
     4: ['`mis 3d inspect <file>.glb`', '`"ok": true`', '`"errors": []`', '`triangles`', '`images`', '`extensionsRequired`', '`KHR_draco_mesh_compression`', '`EXT_meshopt_compression`'],
+    5: ['`cp "$MIS/templates/blender/stylized_character.py" tools/`', '`mis 3d blender tools/stylized_character.py --out out`', '`"ok": true`', '`outputs`', '`out/character.glb`', '`inspected`', '`"animations": 3`',
+      '`mis 3d inspect`', '`check_glb.py`', '`python3 check_glb.py out/character.glb`', '`stdout`', '`mode_set`', '`mode_set cannot run here (its poll failed), so the bones cannot be made`', '`idle`', '`jump`', '`walk`',
+      '`create_cube`', '`size`', '`PoseBone.location`'],
   };
   for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const [n, ss] of Object.entries(spans)) for (const s of ss) assert.ok(step(t, n).includes(s), `${f} 12.${n}: ${s}`);
-  for (const [n, e, k] of [[1, 'Blender: ', 'Blender: '], [2, 'Again, and a Python error: ', '다시 실행과 Python 오류: '], [3, 'USDZ: ', 'USDZ: '], [4, 'GLB: ', 'GLB: ']]) {
+  for (const [n, e, k] of [[1, 'Blender: ', 'Blender: '], [2, 'Again, and a Python error: ', '다시 실행과 Python 오류: '], [3, 'USDZ: ', 'USDZ: '], [4, 'GLB: ', 'GLB: '], [5, 'Character: ', '캐릭터: ']]) {
     assert.ok(step(en, n).startsWith(`${n}. ${e}`), `en 12.${n}`); assert.ok(step(ko, n).startsWith(`${n}. ${k}`), `ko 12.${n}`);
   }
+  // G5: the GLB check of docs-check-blender.md's How to confirm, byte for byte, right after step 5 (mis 3d inspect reports no skins), and
+  // what the template's header marks as source only, not documented or inferred, observed on a real Blender (the swing direction too)
+  const GLB = '\n```python\nimport json, struct, sys\nd = open(sys.argv[1], "rb").read()\nmagic, ver, _ = struct.unpack_from("<4sII", d, 0); assert magic == b"glTF" and ver == 2\n'
+    + 'n, kind = struct.unpack_from("<II", d, 12); assert kind == 0x4E4F534A  # JSON chunk\ng = json.loads(d[20:20 + n])\nassert sorted(a["name"] for a in g["animations"]) == ["idle", "jump", "walk"]\n'
+    + 'assert len(g.get("skins", [])) >= 1                     # one shared skin expected (not documented)\nassert all("skin" in nd for nd in g["nodes"] if "mesh" in nd)\nprint("ok", len(g["skins"]), "skins")\n```\n';
+  for (const [t, f, pass] of [[en, 'en', 'Pass: '], [ko, 'ko', '통과: ']]) assert.ok(step(t, 5) && sec(t).includes(`\n${step(t, 5)}\n${GLB}\n${pass}`), `${f} 12: the GLB check between step 5 and the Pass line`);
+  for (const [e, k] of [
+    ['it exits 0 with `"ok": true`, `outputs` lists `out/character.glb`, and its `inspected` result has `"ok": true` and `"animations": 3`.',
+      '`"ok": true`와 함께 0으로 끝나고, `outputs`에는 `out/character.glb`가 있으며, `inspected`의 결과는 `"ok": true`이고 `"animations": 3`입니다.'],
+    ['`mis 3d inspect` reports no skins, so save the standard-library check below as `check_glb.py` (the GLB layout comes from the Khronos glTF 2.0 spec) and run `python3 check_glb.py out/character.glb`: it prints `ok` and the number of skins (one is expected, which the docs do not promise).',
+      '`mis 3d inspect`는 skin을 보고하지 않으므로, 아래의 표준 라이브러리 검사를 `check_glb.py`로 저장하고(GLB 구조는 Khronos glTF 2.0 사양을 따름) `python3 check_glb.py out/character.glb`를 실행하면 `ok`와 skin 수를 출력합니다(하나를 예상하지만 문서가 보장하지는 않음).'],
+    ['Observations: the docs leave these open; write each in the row. The Blender version (in `stdout`, as in step 1); whether `mode_set` worked in background mode',
+      '관찰: 문서가 답하지 않는 것을 각각 표의 행에 적습니다. 쓴 Blender 버전(단계 1처럼 `stdout`에 있음), 백그라운드 모드에서 `mode_set`이 동작했는지'],
+    ['the three animation names (the check wants `idle`, `jump` and `walk`)', '세 애니메이션의 이름(검사는 `idle`, `jump`, `walk`를 요구함)'],
+    ['whether each part follows its bone; whether the arms and legs swing front to back, as meant (the template turns them about each bone\'s X axis, an inference)',
+      '각 부위가 자기 뼈를 따라 움직이는지, 팔다리가 의도대로 앞뒤로 흔들리는지(템플릿은 각 뼈의 X축을 중심으로 돌리며, 이는 추론임)'],
+    ['the part sizes (meant, in X × Y × Z: the body 0.6 × 0.3 × 0.6, the head 0.4 × 0.4 × 0.4, each arm 0.18 × 0.18 × 0.6, each leg 0.25 × 0.25 × 0.8, 1.8 tall in all, reading `create_cube`\'s `size` as the edge length)',
+      '부위 크기(의도한 값, X × Y × Z: 몸통 0.6 × 0.3 × 0.6, 머리 0.4 × 0.4 × 0.4, 팔 0.18 × 0.18 × 0.6, 다리 0.25 × 0.25 × 0.8, 전체 키 1.8. `create_cube`의 `size`를 모서리 길이로 읽은 값)'],
+    ['and the axis that moves the body bone up (the template moves it along the bone\'s own Y, a reading of `PoseBone.location` its page does not give, and by the same reading lifts the legs as the body sinks, to keep the feet on the ground).',
+      '몸통 뼈를 위로 움직이는 축(템플릿은 뼈 자신의 Y축으로 움직이는데, 이는 `PoseBone.location` 문서가 주지 않는 읽기이며, 같은 읽기로 몸통이 내려갈 때 다리를 올려 발을 땅에 붙임).'],
+  ]) { assert.ok(step(en, 5).includes(e), `en 12.5: ${e}`); assert.ok(step(ko, 5).includes(k), `ko 12.5: ${k}`); }
   assert.match(sec(en), /Blender is an install \(`brew install --cask blender`, or the download from blender\.org\), so install it only with the user's approval\. The downloaded files are only read: keep them in a temporary directory, out of every repository\./);
   assert.match(sec(ko), /Blender는 설치가 필요하므로\(`brew install --cask blender`, 또는 blender\.org에서 내려받기\) 사용자가 승인한 경우에만 설치합니다\. 내려받은 파일은 읽기만 하므로 임시 디렉터리에 두고, 어느 저장소에도 넣지 않습니다\./);
   assert.match(step(en, 2), /Started directly without `--python-exit-code 1`, `<blender> --background --factory-startup --python tools\/export_cube\.py -- --fail` exits 0 after the same traceback; that is why `mis` passes the flag\.$/);
   assert.match(step(ko, 2), /`--python-exit-code 1` 없이 직접 실행한 `<blender> --background --factory-startup --python tools\/export_cube\.py -- --fail`은 같은 traceback을 낸 뒤 0으로 끝납니다\. 그래서 `mis`가 이 플래그를 넘깁니다\.$/);
-  assert.match(sec(en), /^Pass: 1 to 4 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
-  assert.match(sec(ko), /^통과: 갖춘 도구로 1부터 4까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
+  assert.match(sec(en), /^Pass: 1 to 5 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
+  assert.match(sec(ko), /^통과: 갖춘 도구로 1부터 5까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
 });
 
 // G4 (run 20261202-1705-e7f4): the tests run mis 3d ar on pages and files they build, never on a phone. Check 13 places the models on a real
@@ -479,6 +584,80 @@ test('docs/manual-checks (en, ko): check 13 places AR models on a real iPhone an
   assert.match(sec(ko, 13), /^통과: 갖춘 도구로 1부터 3까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
   assert.match(sec(en, 14), /^Pass: 1 and 2 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
   assert.match(sec(ko, 14), /^통과: 갖춘 도구로 1과 2가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
+});
+
+// G5 (run 20261203-1246-c1a3): the tests run mis 3d godot with a fake godot, never a real one. Check 15 runs a real Godot on a small project:
+// a passing and a failing plain test script (the GODOT TESTS PASSED line), a parse error and a run-time error that never calls quit, GUT
+// through the wrapper (no -d), a movie with a window, --write-movie with --headless, --scene with --write-movie (Godot 4.5 or later) and a
+// clone never imported, without and with --import (Godot 4.3 or later), under check 12's install sentence. Each behavior docs-check.md leaves
+// open (exit codes, whether Godot stops, the frame count, the working directory after --path, the files a first run writes) goes in the
+// row, never stated. The steps hold the same commands in both languages (the shape check above).
+test('docs/manual-checks (en, ko): check 15 runs mis 3d godot with a real Godot: plain test scripts that pass, fail and break, GUT without -d, movies with a window, with --headless and with --scene, and a clone never imported, the open behaviors written in the row', () => {
+  const [en, ko] = ['docs/manual-checks.md', 'docs/manual-checks.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const TITLE = 'Godot tests and movie frames with a real Godot', KO = '실제 Godot으로 테스트와 movie 프레임 점검';
+  assert.ok(en.includes(`\n| 15 | ${TITLE} | Not checked: the tests run \`mis 3d godot\` with a fake godot (2026-12-03); Godot and GUT are not installed | | | |\n`), 'en row 15');
+  assert.ok(ko.includes(`\n| 15 | ${KO} | 점검하지 않음: 테스트는 \`mis 3d godot\`을 가짜 godot으로 실행함(2026-12-03). Godot과 GUT는 설치되어 있지 않음 | | | |\n`), 'ko row 15');
+  assert.ok(en.includes(`\n## 15. ${TITLE}\n`), 'en section 15'); assert.ok(ko.includes(`\n## 15. ${KO}\n`), 'ko section 15');
+  const sec = (t) => { const i = t.indexOf('\n## 15. '), j = t.indexOf('\n## ', i + 1); return i < 0 ? '' : t.slice(i, j < 0 ? t.length : j); };
+  const step = (t, n) => sec(t).split('\n').find((l) => l.startsWith(`${n}. `)) ?? '';
+  // the project: plain scripts that extend SceneTree (docs-check A2, A4 and its How to confirm), a red and a blue scene, a frames folder outside the repository
+  const PROJECT = '\n```sh\n' + String.raw`mkdir -p game/tests && touch game/project.godot
+printf 'extends SceneTree\nfunc _init():\n\tprint(OS.get_cmdline_user_args())\n\tprint("GODOT TESTS PASSED")\n\tquit(0)\n' > game/tests/pass.gd
+printf 'extends SceneTree\nfunc _init():\n\tprint("FAILED: 1 + 1 is not 3")\n\tquit(3)\n' > game/tests/fail.gd
+printf 'extends SceneTree\nfunc _init(:\n' > game/tests/parse_err.gd
+printf 'extends SceneTree\nfunc _init():\n\tvar n = null\n\tn.foo()\n' > game/tests/rt_err.gd
+printf 'extends SceneTree\nfunc _init():\n\tif load("res://red.png") == null:\n\t\tquit(1)\n\telse:\n\t\tprint("GODOT TESTS PASSED")\n\t\tquit(0)\n' > game/tests/load.gd
+printf '[gd_scene format=3]\n\n[node name="Root" type="ColorRect"]\noffset_right = 64.0\noffset_bottom = 64.0\ncolor = Color(1, 0, 0, 1)\n' > game/red.tscn
+sed 's/Color(1, 0, 0, 1)/Color(0, 0, 1, 1)/' game/red.tscn > game/blue.tscn
+T="$(mktemp -d)"` + '\n```\n';
+  for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const s of [PROJECT, '`demo a /tmp/mc15 && cd /tmp/mc15`', '`project.godot`', '`SceneTree`', '`pass.gd`', '`load.gd`', '`$T`']) assert.ok(sec(t).includes(s), `${f} 15: ${s}`);
+  const spans = {
+    1: ['`mis 3d godot test game --script game/tests/pass.gd -- --level=2`', '`godot`', '`/Applications/Godot.app/Contents/MacOS/Godot`', '`<godot>`', '`<godot> --headless --path /private/tmp/mc15/game --script res://tests/pass.gd -- --level=2`',
+      '`"ok": true`', '`stdout`', '`--level=2`', '`OS.get_cmdline_user_args()`', '`GODOT TESTS PASSED`', '`mis 3d godot test game --script game/tests/fail.gd`', '`"ok": false`', '`"exitCode": 3`', '`"reason": "Godot exited with 3"`',
+      '`game/.godot/`', '`git status --short --ignored`', '`user://`'],
+    2: ['`mis 3d godot test game --script game/tests/parse_err.gd --timeout 20`', '`mis 3d godot test game --script game/tests/rt_err.gd --timeout 20`', '`quit()`', '`exitCode`', '`reason`', '`"reason": "timed out after 20 s"`',
+      '`"exitCode": null`', '`debug>`', '`-d`', `\`lsof -a -d cwd -p "$(pgrep -nf -- '--path')"\``, '`--path`', '`/private/tmp/mc15`'],
+    3: ['`game/addons/gut/`', '`game/.gutconfig.json`', '`res://test`', '`res://.gutconfig.json`', '`mis 3d godot test game --script game/addons/gut/gut_cmdln.gd`', '`-d`', '`exitCode`'],
+    4: ['`<godot> --path game --editor`', '`red.tscn`', '`application/run/main_scene`', '`mis 3d godot movie game --out "$T/win" --frames 3`', '`<godot> --path /private/tmp/mc15/game --write-movie $T/win/frame.png --quit-after 3`',
+      '`"ok": true`', '`outputs`', '`frame00000000.png`', '`frame.wav`', '`--frames 3`'],
+    5: ['`--headless`', '`mkdir "$T/hl" && <godot> --headless --path game --write-movie "$T/hl/frame.png" --quit-after 3`'],
+    6: ['`--scene`', '`mis 3d godot movie game --out "$T/scene" --scene game/blue.tscn --frames 3`', '`--scene res://blue.tscn`', '`--write-movie`'],
+    7: ['`cp "$T/win/frame00000000.png" game/red.png`', '`echo game/.godot/ >> .gitignore && git add -A && git commit -m game`', '`git clone /tmp/mc15 /tmp/mc15c && cd /tmp/mc15c`', '`game/.godot/`',
+      '`mis 3d godot test game --script game/tests/load.gd`', '`<godot> --headless --path game --import`', '`--import`', '`.godot/imported/`', '`--headless`'],
+  };
+  for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const [n, ss] of Object.entries(spans)) for (const s of ss) assert.ok(step(t, n).includes(s), `${f} 15.${n}: ${s}`);
+  for (const [n, e, k] of [[1, 'Plain tests: ', '평범한 테스트: '], [2, 'Script errors: ', '스크립트 오류: '], [3, 'GUT: ', 'GUT: '], [4, 'Movie with a window: ', '창을 띄운 movie: '],
+    [5, 'With `--headless`, which `mis` never passes to a movie: ', '`mis`가 movie에 넘기지 않는 `--headless`로: '], [6, '`--scene` (Godot 4.5 or later): ', '`--scene`(Godot 4.5 이상): '], [7, 'A clone that was never imported: ', '한 번도 가져오지 않은 클론: ']]) {
+    assert.ok(step(en, n).startsWith(`${n}. ${e}`), `en 15.${n}`); assert.ok(step(ko, n).startsWith(`${n}. ${k}`), `ko 15.${n}`);
+  }
+  // check 12's install sentence, for Godot and GUT (critic round 2 n6)
+  assert.ok(sec(en).includes("Godot and GUT are installs (`brew install --cask godot`, or the download from godotengine.org; GUT 9.7.1, the release for Godot 4.7, copied into the project's `addons/gut/`), so install them only with the user's approval."), 'en 15: the install sentence');
+  assert.ok(sec(ko).includes('Godot과 GUT는 설치가 필요하므로(`brew install --cask godot`, 또는 godotengine.org에서 내려받기. GUT는 Godot 4.7용 릴리스인 9.7.1을 프로젝트의 `addons/gut/`에 복사) 사용자가 승인한 경우에만 설치합니다.'), 'ko 15: the install sentence');
+  // what the docs state, and each behavior they leave open written in the row
+  for (const [n, e, k] of [
+    [1, 'and exits 0 with `"ok": true`; its `stdout` shows `--level=2`, which `OS.get_cmdline_user_args()` returned, and holds the line `GODOT TESTS PASSED`.',
+      '`"ok": true`와 함께 0으로 끝납니다. `stdout`에는 `OS.get_cmdline_user_args()`가 돌려준 `--level=2`가 보이고 `GODOT TESTS PASSED` 줄이 있습니다.'],
+    [1, '`mis 3d godot test game --script game/tests/fail.gd` exits 1 with `"ok": false`, `"exitCode": 3` and `"reason": "Godot exited with 3"`, and has no such line.',
+      '`mis 3d godot test game --script game/tests/fail.gd`는 `"ok": false`, `"exitCode": 3`, `"reason": "Godot exited with 3"`과 함께 1로 끝나고, 그런 줄이 없습니다.'],
+    [1, 'These first runs may write files: write in the row whether they wrote a `game/.godot/` folder or other files in the project (`git status --short --ignored` lists them) and what they wrote outside it (the project\'s `user://` data folder, logs), before step 4\'s editor opens the project.',
+      '이 첫 실행들은 파일을 쓸 수 있습니다. 프로젝트 안에 `game/.godot/` 폴더나 다른 파일을 썼는지(`git status --short --ignored`가 나열함), 프로젝트 밖(프로젝트의 `user://` 데이터 폴더, 로그)에 무엇을 썼는지를 단계 4의 에디터가 프로젝트를 열기 전에 표의 행에 적습니다.'],
+    [2, 'The docs say neither which code Godot exits with nor whether it stops: write in the row each run\'s `exitCode` and `reason` (`"reason": "timed out after 20 s"` with `"exitCode": null` when Godot did not stop), and that neither waited at a `debug>` prompt (`mis` passes no `-d`).',
+      '문서는 Godot이 어떤 코드로 끝나는지도, 멈추는지도 말하지 않으므로, 실행마다 `exitCode`와 `reason`(Godot이 멈추지 않았으면 `"reason": "timed out after 20 s"`와 `"exitCode": null`), 그리고 어느 실행도 `debug>` 프롬프트에서 기다리지 않았는지(`mis`는 `-d`를 넘기지 않음)를 표의 행에 적습니다.'],
+    [2, 'prints the working directory Godot uses after `--path`: write in the row whether it is the caller\'s directory (`/private/tmp/mc15`) or the project.',
+      '`--path` 뒤에 Godot이 쓰는 작업 디렉터리를 출력합니다. 그것이 호출한 디렉터리(`/private/tmp/mc15`)인지 프로젝트인지 표의 행에 적습니다.'],
+    [3, 'runs GUT headless and without the `-d` that GUT\'s own command line has: write in the row whether GUT ran the tests and ended by itself, its `exitCode` with the failing test (GUT\'s docs: 1 when a test fails) and without it (0), and its `exitCode` after a script error in a test, which GUT\'s docs leave open.',
+      'GUT를 창 없이, GUT 자신의 명령줄에 있는 `-d` 없이 실행합니다. GUT가 테스트를 실행하고 스스로 끝났는지, 실패하는 테스트가 있을 때(GUT 문서: 테스트가 실패하면 1)와 없을 때(0)의 `exitCode`, 그리고 GUT 문서가 답하지 않는, 테스트 안의 스크립트 오류 뒤의 `exitCode`를 표의 행에 적습니다.'],
+    [4, 'a window opens, and `mis` exits 0 with `"ok": true` and `outputs` listing red frames from `frame00000000.png` on, and `frame.wav`. Write in the row how many frames it wrote for `--frames 3` (recording starts once the splash screen is finished).',
+      '창이 열리고, `mis`는 `"ok": true`와 함께 0으로 끝나며 `outputs`에는 `frame00000000.png`부터의 빨간 프레임과 `frame.wav`가 있습니다. `--frames 3`에 몇 장을 썼는지 표의 행에 적습니다(녹화는 스플래시 화면이 끝나면 시작함).'],
+    [5, 'Write in the row what it wrote, compared with step 4: the same files, other files or none, and whether its frames are red.', '무엇을 썼는지 단계 4와 비교해 표의 행에 적습니다: 같은 파일인지, 다른 파일인지, 없는지, 그리고 프레임이 빨간지.'],
+    [6, 'No doc example puts `--scene` with `--write-movie`: write in the row whether the frames are blue (the scene named) or red (the main scene).',
+      '`--scene`과 `--write-movie`를 함께 쓴 문서 예시는 없으므로, 프레임이 파란지(지정한 장면) 빨간지(메인 장면) 표의 행에 적습니다.'],
+    // docs-check A7: --import imports and quits, keeping the imports in .godot/imported/; with --headless it is an inference (critic round 1 m5)
+    [7, 'the docs do not say what Godot does with a project that was never imported, so write in the row what this run did. Then run `<godot> --headless --path game --import` (Godot 4.3 or later): the docs say `--import` waits for the resources to be imported and quits, keeping them in `.godot/imported/`, but not how it runs with `--headless`, so write in the row whether it quit by itself, what `game/.godot/` holds afterwards and what the same test does now.',
+      '한 번도 가져오지 않은 프로젝트를 Godot이 어떻게 다루는지 문서에 없으므로 이 실행이 한 일을 표의 행에 적습니다. 그다음 `<godot> --headless --path game --import`(Godot 4.3 이상)를 실행합니다. 문서는 `--import`가 리소스를 가져올 때까지 기다린 뒤 끝나고 가져온 리소스를 `.godot/imported/`에 둔다고 하지만 `--headless`와 함께일 때는 말하지 않으므로, 스스로 끝났는지, 그 뒤 `game/.godot/`에 무엇이 있는지, 같은 테스트가 이제 어떻게 되는지 표의 행에 적습니다.'],
+  ]) { assert.ok(step(en, n).includes(e), `en 15.${n}: ${e}`); assert.ok(step(ko, n).includes(k), `ko 15.${n}: ${k}`); }
+  assert.match(sec(en), /^Pass: 1 to 7 behave as described with the tools at hand, and the row holds what each step says to write; the row names each step that could not be checked\.$/m);
+  assert.match(sec(ko), /^통과: 갖춘 도구로 1부터 7까지가 설명대로 동작하고 각 단계가 적으라는 것이 표의 행에 있으며, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
 });
 
 // G3 (run 20261201-1556-f925): Before, the reference had no 3D plan contract; now it has, read the same way in both languages, a 3D
@@ -585,6 +764,28 @@ test('docs/reference (en, ko): the 3D checks name mis 3d inspect --arkit and mis
     ['checks', `AR placement and AR frame rate on real devices are checks 13 and 14 of the [manual checks](manual-checks.md), which report section 6 of a tier 5 plan lists as not counted (${REPORT}).`,
       `실기기의 AR 배치와 AR 프레임 속도는 [수동 확인](manual-checks.ko.md)의 점검 13과 14이며, tier 5 계획의 보고서 6절은 이를 판정에 넣지 않는 항목으로 적습니다(${REPORT}).`],
   ]);
+});
+
+// G5 (run 20261203-1246-c1a3): Before, the 3D checks named only the project's fixed-timestep tests for the game, and the Design bullet's still
+// frame held for every 3D scene; now the 3D checks quote qa-3d-game's how as T2 built it (qa.mjs, pinned by mis-qa.test.mjs's GAME) with
+// qa-3d-motion's game sentence in short, and the Design bullet's still frame carries the game exception in T3's words (its condition and its
+// three parts). Each holds the same code spans in both languages; the Design bullet as a whole does not, since its mis design examples are
+// translated, so only the inserted clause is compared.
+test('docs/reference (en, ko): the 3D checks quote qa-3d-game\'s how with mis 3d godot test and its GODOT TESTS PASSED line, and the Design bullet\'s still frame carries the game exception', () => {
+  const HOW = ["the project's fixed-timestep tests (physics and rules stepped at a fixed time step, without a window) pass: on the web, the project's test runner steps the simulation module (`step(state, input, dt)`, no renderer) at a fixed `dt` such as 1/60; a Godot project runs its test script with `mis 3d godot test <project> --script <test.gd> --timeout 300` (below the check's 600 s, so a run that hangs still leaves the JSON) and passes only when the JSON's `ok` is true and a line of its `stdout` equals `GODOT TESTS PASSED` (the docs leave the exit code after a script error open); that test script is a plain one that `extends SceneTree`, never a GUT or gdUnit4 run, which print no such line",
+    '프로젝트의 고정 시간 간격 테스트(물리와 규칙을 창 없이 고정 시간 간격으로 진행)가 통과한다. 웹에서는 프로젝트의 테스트 러너가 시뮬레이션 모듈(`step(state, input, dt)`, 렌더러 없음)을 1/60 같은 고정 `dt`로 진행하고, Godot 프로젝트는 `mis 3d godot test <project> --script <test.gd> --timeout 300`으로 테스트 스크립트를 실행해(check의 600초보다 짧으므로 멈춘 실행에서도 JSON이 남음) JSON의 `ok`가 true이고 `stdout`의 한 줄이 `GODOT TESTS PASSED`와 같을 때만 통과한다(스크립트 오류 뒤의 종료 코드는 문서에 없음). 그 테스트 스크립트는 `extends SceneTree`인 평범한 스크립트이며, 그런 줄을 출력하지 않는 GUT나 gdUnit4 실행이 아니다'];
+  assertContract(reference3d(), ['checks'], { checks: ['`qa-3d-game`', '`how`', '`step(state, input, dt)`', '`dt`', '`mis 3d godot test <project> --script <test.gd> --timeout 300`', '`ok`', '`stdout`', '`GODOT TESTS PASSED`', '`extends SceneTree`',
+    '`qa-3d-motion`', '`mis 3d godot movie`', '`mis frames`'] }, [
+    ['checks', `For \`qa-3d-game\` the \`how\` says "${HOW[0]}", and \`qa-3d-motion\`'s adds the game exception of **Design** below, with \`mis 3d godot movie\` and \`mis frames\` for a Godot game's menus and idle screens.`,
+      `\`qa-3d-game\`의 \`how\`는 "${HOW[1]}"라고 적고, \`qa-3d-motion\`의 것에는 아래 **디자인**의 게임 예외가 붙어 Godot 게임의 메뉴와 대기 화면은 \`mis 3d godot movie\`와 \`mis frames\`로 검사합니다.`],
+  ]);
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8')), line = (t, start) => t.split('\n').find((l) => l.startsWith(start)) ?? '';
+  // T3-report.md: the condition and the three parts of designer.md's exception, as in agents/designer.md:17
+  const EXC = ['(in a game, a plan whose `checks` mark `qa-3d-game` run, on its menus and idle screens only: its play screen keeps moving, with shake, the automatic camera and flashes off)',
+    '(게임, 곧 `checks`가 `qa-3d-game`을 run으로 표시한 계획에서는 메뉴와 대기 화면에서만. 플레이 화면은 흔들림, 자동 카메라, 번쩍임을 끈 채 계속 움직임)'];
+  assert.ok(line(ref, '- **Design:** ').includes(`a still frame when the platform's reduced-motion setting is on ${EXC[0]}, a fallback without 3D.`), 'en: the still frame carries the game exception');
+  assert.ok(line(refKo, '- **디자인:** ').includes(`플랫폼의 모션 줄이기 설정이 켜졌을 때의 정지 화면${EXC[1]}, 3D를 쓸 수 없을 때의 대체 화면.`), 'ko: the still frame carries the game exception');
+  assert.deepEqual(codeSpans(EXC[1]), codeSpans(EXC[0]), 'the game exception: the same code spans in both languages');
 });
 
 // T2: the amend path back to approval with its rules, and the guard-scope known limit next to it (constraint 2, item Q11); each

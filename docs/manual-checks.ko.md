@@ -17,9 +17,10 @@
 | 9 | Codex 어댑터(`adapters/codex/AGENTS.md`) | tmux에서 통과(2026-10-22). 사람은 점검하지 않음 | | | |
 | 10 | 실기기와 데스크톱에서 3D와 모션 | 2026-11-16에 Claude가 WebGL 장면으로 점검: macOS의 Chrome에서 GPU를 켜고 끈 상태(모션 줄이기는 브라우저 에뮬레이션 `--reduced-motion`으로), 그리고 Android 에뮬레이터(Chrome)와 iOS 시뮬레이터(Safari)에서 시스템의 모션 줄이기를 끄고, 켜고, 다시 끈 상태. 실제 휴대폰, 데스크톱 앱, Windows나 Linux, iOS의 프레임 속도는 점검하지 않음 | | | |
 | 11 | 실제 도구에서 Android 접근성 검사, iOS 시뮬레이터 명령, Electron과 Tauri 앱 | 점검하지 않음: 테스트는 가짜 adb와 xcrun으로 실행함(2026-11-30). 에뮬레이터, 휴대폰, 시뮬레이터는 부팅하지 않았고 Electron, Tauri, Rust는 설치되어 있지 않음 | | | |
-| 12 | 실제 Blender, 실제 USDZ, 외부 GLB로 3D 명령 점검 | 점검하지 않음: 테스트는 `mis 3d blender`를 가짜 blender로, `mis 3d inspect`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행하며, USDZ는 `/usr/bin`에 있으면 실제 `usdchecker`로 검사함(2026-12-01). Blender는 설치되어 있지 않고, 다른 곳에서 만든 USDZ나 GLB는 점검하지 않음 | | | |
+| 12 | 실제 Blender, 실제 USDZ, 외부 GLB로 3D 명령 점검 | 점검하지 않음: 테스트는 `mis 3d blender`를 가짜 blender로, `mis 3d inspect`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행하며, USDZ는 `/usr/bin`에 있으면 실제 `usdchecker`로 검사함(2026-12-01). 단계 5의 캐릭터 템플릿은 읽고 python3로 구문만 분석함(2026-12-03). Blender는 설치되어 있지 않고, 다른 곳에서 만든 USDZ나 GLB는 점검하지 않음 | | | |
 | 13 | 실기기에서 AR 배치 | 점검하지 않음: 테스트는 `mis 3d ar`를 테스트가 만든 페이지와 파일로 실행하며, USDZ는 가짜 `usdchecker`로, `/usr/bin`에 있으면 한 번은 실제 `usdchecker --arkit`로 검사함(2026-12-02). iPhone과 Android 휴대폰은 쓰지 않음 | | | |
 | 14 | 실기기에서 AR 프레임 속도 | 점검하지 않음: AR에서 프레임 속도를 재는 테스트는 없고, iPhone과 Android 휴대폰은 쓰지 않음(2026-12-02) | | | |
+| 15 | 실제 Godot으로 테스트와 movie 프레임 점검 | 점검하지 않음: 테스트는 `mis 3d godot`을 가짜 godot으로 실행함(2026-12-03). Godot과 GUT는 설치되어 있지 않음 | | | |
 
 ## 준비
 
@@ -176,7 +177,7 @@ USB로 연결한 개발자 모드 iPhone, Xcode, 서명할 수 있는 팀이 필
 
 ## 12. 실제 Blender, 실제 USDZ, 외부 GLB로 3D 명령 점검
 
-테스트는 `mis 3d blender`를 가짜 blender로, `mis 3d inspect`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행합니다. 이 점검은 작은 내보내기 스크립트를 실제 Blender로 실행하고, 다른 곳에서 만든 USDZ와 GLB에 `mis 3d inspect`를 실행합니다. Blender는 설치가 필요하므로(`brew install --cask blender`, 또는 blender.org에서 내려받기) 사용자가 승인한 경우에만 설치합니다. 내려받은 파일은 읽기만 하므로 임시 디렉터리에 두고, 어느 저장소에도 넣지 않습니다.
+테스트는 `mis 3d blender`를 가짜 blender로, `mis 3d inspect`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행합니다. 이 점검은 작은 내보내기 스크립트와 플러그인의 캐릭터 템플릿을 실제 Blender로 실행하고, 다른 곳에서 만든 USDZ와 GLB에 `mis 3d inspect`를 실행합니다. Blender는 설치가 필요하므로(`brew install --cask blender`, 또는 blender.org에서 내려받기) 사용자가 승인한 경우에만 설치합니다. 내려받은 파일은 읽기만 하므로 임시 디렉터리에 두고, 어느 저장소에도 넣지 않습니다.
 
 `demo a /tmp/mc12 && cd /tmp/mc12`를 실행하고 그곳에 이 스크립트를 `tools/export_cube.py`로 저장합니다. `--factory-startup`을 주면 Blender가 기본 정육면체가 있는 장면으로 시작하므로, 스크립트는 `--` 뒤의 `--out`만 읽어 장면을 GLB로 내보내고, `--fail`을 받으면 예외를 냅니다:
 
@@ -195,8 +196,21 @@ bpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')
 2. 다시 실행과 Python 오류: 같은 명령을 한 번 더 실행하면 Blender가 `out/cube.glb`를 다시 썼으므로 `outputs`에 다시 나옵니다. `mis 3d blender tools/export_cube.py --out out -- --fail`은 스크립트가 예외를 내게 합니다: Blender는 1로 끝나고, `mis`는 `"ok": false`, `"exitCode": 1`, `"reason": "Blender exited with 1"`과 함께 1로 끝나며, `stderr`에는 traceback(`RuntimeError: export_cube failed on purpose`)이 그대로 있습니다. `--python-exit-code 1` 없이 직접 실행한 `<blender> --background --factory-startup --python tools/export_cube.py -- --fail`은 같은 traceback을 낸 뒤 0으로 끝납니다. 그래서 `mis`가 이 플래그를 넘깁니다.
 3. USDZ: Apple의 AR Quick Look 갤러리에서 USDZ 하나를 내려받습니다. `mis 3d inspect <file>.usdz`는 `"tool": "usdchecker"`를 출력하고, 그 `ok`, `exitCode`, `output`은 `usdchecker <file>.usdz`를 직접 실행한 결과와 같습니다(정상 파일이면 `Success!`와 exit 0). 잘라 낸 사본(`head -c 4096 <file>.usdz > cut.usdz`)은 `"ok": false`, `"exitCode": 1`을 내고, `mis`는 1로 끝납니다.
 4. GLB: 다른 도구로 만든 GLB 중 메시마다 그 메시를 쓰는 노드가 하나뿐이고 primitive가 모두 삼각형인 모델(예: Khronos glTF-Sample-Assets 저장소의 모델)을 내려받습니다. `mis 3d inspect <file>.glb`는 `"ok": true`, `"errors": []`, `"otherModes": []`와 함께 0으로 끝나고, 그 `meshes`, `triangles`, `materials`, `images`(각각 `mimeType`, `width`, `height`), `animations`는 빈 장면에 Blender로 가져온 모델과 맞습니다(File > Import > glTF 2.0, 통계 오버레이를 켠 상태). 오버레이는 메시의 삼각형을 그 메시를 쓰는 객체마다 세고 strip과 fan도 삼각형으로 세지만, `triangles`는 메시마다 한 번, mode 4 primitive만 세므로 `triangles`는 이런 모델에서만 비교합니다. Draco나 meshopt로 압축한 모델(`extensionsRequired`에 `KHR_draco_mesh_compression`이나 `EXT_meshopt_compression`)이 있으면 그것도 통과합니다.
+5. 캐릭터: 플러그인의 템플릿을 저장소로 복사하고(`cp "$MIS/templates/blender/stylized_character.py" tools/`) `mis 3d blender tools/stylized_character.py --out out`을 실행하면 `"ok": true`와 함께 0으로 끝나고, `outputs`에는 `out/character.glb`가 있으며, `inspected`의 결과는 `"ok": true`이고 `"animations": 3`입니다. `mis 3d inspect`는 skin을 보고하지 않으므로, 아래의 표준 라이브러리 검사를 `check_glb.py`로 저장하고(GLB 구조는 Khronos glTF 2.0 사양을 따름) `python3 check_glb.py out/character.glb`를 실행하면 `ok`와 skin 수를 출력합니다(하나를 예상하지만 문서가 보장하지는 않음). 관찰: 문서가 답하지 않는 것을 각각 표의 행에 적습니다. 쓴 Blender 버전(단계 1처럼 `stdout`에 있음), 백그라운드 모드에서 `mode_set`이 동작했는지(동작하지 않으면 스크립트가 `mode_set cannot run here (its poll failed), so the bones cannot be made`로 멈춤), 세 애니메이션의 이름(검사는 `idle`, `jump`, `walk`를 요구함), 그리고 빈 장면에 `out/character.glb`를 가져와(File > Import > glTF 2.0) 애니메이션마다 재생했을 때 각 부위가 자기 뼈를 따라 움직이는지, 팔다리가 의도대로 앞뒤로 흔들리는지(템플릿은 각 뼈의 X축을 중심으로 돌리며, 이는 추론임), 부위 크기(의도한 값, X × Y × Z: 몸통 0.6 × 0.3 × 0.6, 머리 0.4 × 0.4 × 0.4, 팔 0.18 × 0.18 × 0.6, 다리 0.25 × 0.25 × 0.8, 전체 키 1.8. `create_cube`의 `size`를 모서리 길이로 읽은 값), 몸통 뼈를 위로 움직이는 축(템플릿은 뼈 자신의 Y축으로 움직이는데, 이는 `PoseBone.location` 문서가 주지 않는 읽기이며, 같은 읽기로 몸통이 내려갈 때 다리를 올려 발을 땅에 붙임).
 
-통과: 갖춘 도구로 1부터 4까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.
+```python
+import json, struct, sys
+d = open(sys.argv[1], "rb").read()
+magic, ver, _ = struct.unpack_from("<4sII", d, 0); assert magic == b"glTF" and ver == 2
+n, kind = struct.unpack_from("<II", d, 12); assert kind == 0x4E4F534A  # JSON chunk
+g = json.loads(d[20:20 + n])
+assert sorted(a["name"] for a in g["animations"]) == ["idle", "jump", "walk"]
+assert len(g.get("skins", [])) >= 1                     # one shared skin expected (not documented)
+assert all("skin" in nd for nd in g["nodes"] if "mesh" in nd)
+print("ok", len(g["skins"]), "skins")
+```
+
+통과: 갖춘 도구로 1부터 5까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.
 
 ## 13. 실기기에서 AR 배치
 
@@ -223,3 +237,31 @@ AR에서 프레임 속도를 재는 테스트는 없으며, `mis android gfx`와
 2. iPhone: 점검 13의 AR Quick Look 세션을 담은 Instruments 기록(`Game Performance`)이 예산 이상의 프레임 속도를 보여 줍니다.
 
 통과: 갖춘 도구로 1과 2가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.
+
+## 15. 실제 Godot으로 테스트와 movie 프레임 점검
+
+테스트는 `mis 3d godot test`와 `mis 3d godot movie`를 가짜 godot으로 실행합니다. 이 점검은 작은 프로젝트에서 실제 Godot을 실행합니다: 통과하고, 실패하고, 깨지는 평범한 테스트 스크립트, GUT, 창을 띄우거나 `--headless`나 `--scene`을 붙인 Movie Maker, 한 번도 가져오지 않은 클론. 문서가 답하지 않는 것은 표의 행에 적습니다. Godot과 GUT는 설치가 필요하므로(`brew install --cask godot`, 또는 godotengine.org에서 내려받기. GUT는 Godot 4.7용 릴리스인 9.7.1을 프로젝트의 `addons/gut/`에 복사) 사용자가 승인한 경우에만 설치합니다.
+
+`demo a /tmp/mc15 && cd /tmp/mc15`를 실행하고 `game/`에 프로젝트를 만듭니다. `project.godot` 파일이 있으면 그 폴더가 프로젝트가 되고, 스크립트는 모두 `--script`가 요구하는 대로 `SceneTree`를 상속하며, `pass.gd`와 `load.gd`만 `GODOT TESTS PASSED`를 출력합니다. `$T`는 프레임을 둘 저장소 밖 폴더입니다:
+
+```sh
+mkdir -p game/tests && touch game/project.godot
+printf 'extends SceneTree\nfunc _init():\n\tprint(OS.get_cmdline_user_args())\n\tprint("GODOT TESTS PASSED")\n\tquit(0)\n' > game/tests/pass.gd
+printf 'extends SceneTree\nfunc _init():\n\tprint("FAILED: 1 + 1 is not 3")\n\tquit(3)\n' > game/tests/fail.gd
+printf 'extends SceneTree\nfunc _init(:\n' > game/tests/parse_err.gd
+printf 'extends SceneTree\nfunc _init():\n\tvar n = null\n\tn.foo()\n' > game/tests/rt_err.gd
+printf 'extends SceneTree\nfunc _init():\n\tif load("res://red.png") == null:\n\t\tquit(1)\n\telse:\n\t\tprint("GODOT TESTS PASSED")\n\t\tquit(0)\n' > game/tests/load.gd
+printf '[gd_scene format=3]\n\n[node name="Root" type="ColorRect"]\noffset_right = 64.0\noffset_bottom = 64.0\ncolor = Color(1, 0, 0, 1)\n' > game/red.tscn
+sed 's/Color(1, 0, 0, 1)/Color(0, 0, 1, 1)/' game/red.tscn > game/blue.tscn
+T="$(mktemp -d)"
+```
+
+1. 평범한 테스트: `mis 3d godot test game --script game/tests/pass.gd -- --level=2`는 PATH의 `godot`, 없으면 `/Applications/Godot.app/Contents/MacOS/Godot`(아래의 `<godot>`)를 찾아 `<godot> --headless --path /private/tmp/mc15/game --script res://tests/pass.gd -- --level=2`로 실행하고(macOS에서 `/tmp`는 링크이므로 실제 경로), `"ok": true`와 함께 0으로 끝납니다. `stdout`에는 `OS.get_cmdline_user_args()`가 돌려준 `--level=2`가 보이고 `GODOT TESTS PASSED` 줄이 있습니다. `mis 3d godot test game --script game/tests/fail.gd`는 `"ok": false`, `"exitCode": 3`, `"reason": "Godot exited with 3"`과 함께 1로 끝나고, 그런 줄이 없습니다. 이 첫 실행들은 파일을 쓸 수 있습니다. 프로젝트 안에 `game/.godot/` 폴더나 다른 파일을 썼는지(`git status --short --ignored`가 나열함), 프로젝트 밖(프로젝트의 `user://` 데이터 폴더, 로그)에 무엇을 썼는지를 단계 4의 에디터가 프로젝트를 열기 전에 표의 행에 적습니다.
+2. 스크립트 오류: `mis 3d godot test game --script game/tests/parse_err.gd --timeout 20`(구문 오류)과 `mis 3d godot test game --script game/tests/rt_err.gd --timeout 20`(실행 중 오류, `quit()`은 부르지 않음). 문서는 Godot이 어떤 코드로 끝나는지도, 멈추는지도 말하지 않으므로, 실행마다 `exitCode`와 `reason`(Godot이 멈추지 않았으면 `"reason": "timed out after 20 s"`와 `"exitCode": null`), 그리고 어느 실행도 `debug>` 프롬프트에서 기다리지 않았는지(`mis`는 `-d`를 넘기지 않음)를 표의 행에 적습니다. 실행이 이어지는 동안(Godot이 멈추지 않는다면 실행 중 오류) 다른 셸에서 `lsof -a -d cwd -p "$(pgrep -nf -- '--path')"`가 `--path` 뒤에 Godot이 쓰는 작업 디렉터리를 출력합니다. 그것이 호출한 디렉터리(`/private/tmp/mc15`)인지 프로젝트인지 표의 행에 적습니다.
+3. GUT: `game/addons/gut/`에 GUT를 넣고, `res://test` 폴더를 지정하는 `game/.gutconfig.json`을 쓰고(GUT는 `res://.gutconfig.json`을 기본으로 읽음), 그 폴더에 통과하는 GUT 테스트 하나와 실패하는 테스트 하나를 둡니다. `mis 3d godot test game --script game/addons/gut/gut_cmdln.gd`는 GUT를 창 없이, GUT 자신의 명령줄에 있는 `-d` 없이 실행합니다. GUT가 테스트를 실행하고 스스로 끝났는지, 실패하는 테스트가 있을 때(GUT 문서: 테스트가 실패하면 1)와 없을 때(0)의 `exitCode`, 그리고 GUT 문서가 답하지 않는, 테스트 안의 스크립트 오류 뒤의 `exitCode`를 표의 행에 적습니다.
+4. 창을 띄운 movie: 에디터로 프로젝트를 열어(`<godot> --path game --editor`) Project Settings에서 `red.tscn`을 메인 장면으로 정하고(`application/run/main_scene`) 에디터를 닫습니다. `mis 3d godot movie game --out "$T/win" --frames 3`은 `<godot> --path /private/tmp/mc15/game --write-movie $T/win/frame.png --quit-after 3`(`$T`는 펼친 값)으로 실행합니다. 창이 열리고, `mis`는 `"ok": true`와 함께 0으로 끝나며 `outputs`에는 `frame00000000.png`부터의 빨간 프레임과 `frame.wav`가 있습니다. `--frames 3`에 몇 장을 썼는지 표의 행에 적습니다(녹화는 스플래시 화면이 끝나면 시작함).
+5. `mis`가 movie에 넘기지 않는 `--headless`로: `mkdir "$T/hl" && <godot> --headless --path game --write-movie "$T/hl/frame.png" --quit-after 3`. 무엇을 썼는지 단계 4와 비교해 표의 행에 적습니다: 같은 파일인지, 다른 파일인지, 없는지, 그리고 프레임이 빨간지.
+6. `--scene`(Godot 4.5 이상): `mis 3d godot movie game --out "$T/scene" --scene game/blue.tscn --frames 3`은 `--scene res://blue.tscn`을 붙여 실행합니다. `--scene`과 `--write-movie`를 함께 쓴 문서 예시는 없으므로, 프레임이 파란지(지정한 장면) 빨간지(메인 장면) 표의 행에 적습니다. 더 오래된 Godot이면 이 단계를 건너뛰었다고 적습니다.
+7. 한 번도 가져오지 않은 클론: `cp "$T/win/frame00000000.png" game/red.png`(PNG면 무엇이든 됨)를 실행하고, 이어서 `echo game/.godot/ >> .gitignore && git add -A && git commit -m game`과 `git clone /tmp/mc15 /tmp/mc15c && cd /tmp/mc15c`를 실행합니다. 그러면 클론에는 `game/.godot/`가 없습니다. `mis 3d godot test game --script game/tests/load.gd`가 그 이미지를 불러옵니다. 한 번도 가져오지 않은 프로젝트를 Godot이 어떻게 다루는지 문서에 없으므로 이 실행이 한 일을 표의 행에 적습니다. 그다음 `<godot> --headless --path game --import`(Godot 4.3 이상)를 실행합니다. 문서는 `--import`가 리소스를 가져올 때까지 기다린 뒤 끝나고 가져온 리소스를 `.godot/imported/`에 둔다고 하지만 `--headless`와 함께일 때는 말하지 않으므로, 스스로 끝났는지, 그 뒤 `game/.godot/`에 무엇이 있는지, 같은 테스트가 이제 어떻게 되는지 표의 행에 적습니다.
+
+통과: 갖춘 도구로 1부터 7까지가 설명대로 동작하고 각 단계가 적으라는 것이 표의 행에 있으며, 점검하지 못한 단계는 표의 행에 적습니다.

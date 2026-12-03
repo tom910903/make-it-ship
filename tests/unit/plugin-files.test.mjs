@@ -773,3 +773,128 @@ test('G4: qa says a tier 5 plan\'s qa-3d-model runs mis 3d inspect --arkit and m
   const DESIGNER = "- AR entry points (a tier 5 plan) are written so that `mis 3d ar` passes them: a `<model-viewer>` with `ar` and a literal `src` to a `.glb` or `.gltf` file (`ios-src`, a `.usdz`, is optional: without it model-viewer builds the USDZ for Quick Look); a Quick Look link, an `<a>` whose `rel` is `ar` and whose `href` is the `.usdz` file, with exactly one `img` or `picture` child element; a Scene Viewer intent whose `file=` is an absolute https URL of a `.gltf` or `.glb` file, with `S.browser_fallback_url` among its extras and no `mode=ar_only` when its `package` is the Google app's. Put the linked files under the site's `public/` or `static/` folder (a match elsewhere, other than next to an HTML page, is a warning). A link set by a binding or a template is not read, so `mis 3d ar` cannot check it: run `mis 3d inspect --arkit` on every `.usdz` the app ships too.";
   assert.ok(read('agents/designer.md').includes(`\n${DESIGNER}\n`), 'designer: how AR entry points are written');
 });
+
+// G5 (run 20261203-1246-c1a3): Before, the qa phase named no Godot method, and its 3D and motion lines failed a game's play screen for moving
+// under reduced motion; now the 3D checks paragraph names mis 3d godot test and movie for qa-3d-game and qa-3d-motion only (item Q3: no Godot
+// surface), right before the G4 AR sentence, which still ends it, and the 3D and motion lines carry the game exception (item Q17) for a plan
+// whose checks mark qa-3d-game run. Pinned word for word; the ASKS, OLD and 'without a person' checks above read these lines too.
+test('G5: qa names the Godot test and movie methods for qa-3d-game and qa-3d-motion only, before the AR sentence, and its 3D and motion lines keep a game\'s play screen moving under reduced motion while its menus and idle screens stand still', () => {
+  const GODOT = ' A Godot game has no surface of its own in `mis qa detect`, so only `qa-3d-game` and `qa-3d-motion` name a Godot method (their `how` gives it in full): `qa-3d-game` runs the project\'s plain test script (it `extends SceneTree` and prints `GODOT TESTS PASSED`) with `mis 3d godot test`, and `qa-3d-motion` records the menus and idle screens with `mis 3d godot movie` (into a temporary folder outside the repository, with the game\'s reduced-motion switch after `--`) and compares the first and the last frame with `mis frames`; the other 3D checks have no Godot method.';
+  const qa = read('skills/run/phases/qa.md').split('\n'), line = (start) => qa.find((l) => l.startsWith(start)) ?? '';
+  assert.ok(line('   **3D checks**').includes(`${GODOT} In a tier 5 (AR) plan, `), 'qa: the Godot sentence comes right before the AR sentence');
+  const GAME = 'a plan whose `checks` mark `qa-3d-game` run';
+  for (const [start, s] of [
+    ['   **3D and motion**', `the scene must be drawn but still. In a game (${GAME}), the play screen keeps moving under reduced motion, with shake, the automatic camera and flashes off (the game's logic tests check those switches), and only its menus and idle screens must be drawn but still. Afterwards put it back`],
+    ['   - Web, and Electron or Tauri UI', `\`mis browse webgl --reduced-motion\` must show the animation stopped (in a game, ${GAME}, on its menus and idle screens only: its play screen keeps moving).`],
+    ['   - A blank scene where 3D should work', `or motion under reduced motion (in a game, ${GAME}, on its menus and idle screens only: its play screen keeps moving) is a finding.`],
+  ]) assert.ok(line(start).includes(s), `qa: ${start}`);
+});
+
+// G5 (run 20261203-1246-c1a3): Before, the designer and the planning guidance said nothing of games, and five lines held a game's play screen
+// still under reduced motion; now the designer's games item, right after its 3D lines, gives the logic tests at a fixed time step, the physics
+// engines' and Godot's methods (docs-check A to C) and the characters and art style (3d.md 3.4, the licenses from docs-check E), design-explore's
+// 3D decision section has a Games item and its library and reduced-motion lines name Godot and the physics engines, and the designer's still
+// frame and webgl lines, design-explore's reduced-motion line, the plan phase's fallback item and the iOS skill carry the game exception in the
+// qa phase's words (item Q17). Pinned word for word, all missing ones listed at once; the ASKS, OLD, 'without a person' and G3 step 1 checks
+// above read these lines too.
+test('G5: the designer has a games item after its 3D lines (logic tests at a fixed step, physics, Godot, characters and style), design-explore a Games item and Godot and the physics engines on its library line, and the designer, design-explore, the plan phase and the iOS skill keep a game\'s play screen moving under reduced motion while its menus and idle screens stand still', () => {
+  const EXC = 'in a game, a plan whose `checks` mark `qa-3d-game` run, on its menus and idle screens only: its play screen keeps moving, with shake, the automatic camera and flashes off';
+  const GAMES = [
+    '- Games: the logic tests come first.',
+    '  - Logic: the simulation is a pure `step(state, input, dt)` module that imports or calls no renderer, DOM, canvas, `requestAnimationFrame` or `Date.now` and draws randomness from a seed. The render loop (three.js `renderer.setAnimationLoop` or React Three Fiber `useFrame`) adds the real delta to an accumulator and calls `step` at a fixed `DT` of 1/60, with a cap on steps per frame; drawing only reads the state. Tests through the project\'s runner call `step` directly with scripted inputs per tick and assert on score, collisions, win or loss and bounds. They also check that the same seed and inputs give the same state, that the same number of fixed steps gives the same state whatever the frame rate (a loop test feeds 30 Hz and 144 Hz deltas for the same time: their step counts differ by at most one, from floating-point accumulation), and that the reduced-motion flag turns off shake, the automatic camera and flashes while play goes on.',
+    '  - Physics, stepped once per fixed step: `@dimforge/rapier3d-compat` (`await RAPIER.init()` first; `world.timestep` is 1/60 by default; `world.step()`); cannon-es (`world.step(1/60)`; `fixedStep()` keeps track of the time since its last call, so a test calls `world.step`; the three.js manual calls cannon-es no longer maintained); `@react-three/rapier` (`<Physics timeStep={1/60}>`, its default fixed step, with interpolation).',
+    '  - Godot: a test script that `extends SceneTree`, runs every check, prints exactly `GODOT TESTS PASSED` as its last line and only then calls `quit(0)`, else `quit(1)`; run it with `mis 3d godot test <project> --script <test.gd>`. This plain script is what `qa-3d-game` runs. GUT (configured through `res://.gutconfig.json`; exit 1 on a failed test; its exit after a script error is undocumented, and manual check 15 observes it) may serve during development but is not the `qa-3d-game` script, since it prints no `GODOT TESTS PASSED` line; gdUnit4 refuses headless mode (exit 103 without `--ignoreHeadlessMode`, from its source). Menu and idle frames: `mis 3d godot movie` into a temporary folder outside the repository, then `mis frames` on the first and the last .png of its `outputs`, failing when it wrote fewer .png files than `--frames`. The game\'s reduced-motion switch is a game setting plus a user argument after `--`, read with `OS.get_cmdline_user_args()`; write its name in `DESIGN.md`\'s "3D and motion" section.',
+    '  - Characters and style: propose a style you can keep producing (a low-poly toy style, for example) and keep one art style per game, from one source family or one generation method, with its palette and budget in `DESIGN.md`\'s "3D and motion" section and every asset a row in `design/assets.md`. Sources: a stylized character from `<plugin>/templates/blender/stylized_character.py`, copied into the repository and run with `mis 3d blender <the copy> --out <dir>`; MakeHuman or MPFB output (CC0 when made from their core assets; MPFB is a Blender add-on, so installing it follows the implement phase\'s install rule); CC0 packs from Kenney (the user downloads them) or Quaternius (only packs marked CC0: a QAL pack fails `mis 3d assets`); the user\'s files. Adapt a CC0 character in Blender (colors, clothes, props) to fit the style. Fill motion from CC0 animation libraries for the same skeleton (only those marked CC0), the engine\'s procedural motion (IK, look-at, sway) and simple motions keyed by script.',
+  ].join('\n');
+  const GAMES_DE = '- **Games**: on the web, three.js or React Three Fiber with Rapier or cannon-es for physics; native, Godot; Unity or Unreal only when the project already uses them. The art style, palette and budget go in `DESIGN.md`\'s "3D and motion" section. Reduced motion: the play screen keeps moving, with shake, the automatic camera and flashes off, and the menus and idle screens stand still.';
+  const designer = read('agents/designer.md'), de = read('skills/run/phases/design-explore.md'), at = de.indexOf('\n## 3D decision'), sec = de.slice(at, de.indexOf('\n## ', at + 1));
+  const line = (f, start) => read(f).split('\n').find((l) => l.startsWith(start)) ?? '';
+  const pins = [
+    ['designer: the games item right after the AR line, before the variants', designer.includes(`run \`mis 3d inspect --arkit\` on every \`.usdz\` the app ships too.\n${GAMES}\n- Variants (design-explore step 2) `)],
+    ['designer: the still frame', designer.includes(`hold a still frame when the platform's reduced-motion setting is on (${EXC}), and ship the fallback`)],
+    ['designer: mis browse webgl --reduced-motion', designer.includes(`\`mis browse webgl --reduced-motion\` (the animation stops; ${EXC}); on Android `)],
+    ['design-explore: the Games item in the 3D decision section', sec.includes(`\n${GAMES_DE}\n`)],
+    ['design-explore: the library line', line('skills/run/phases/design-explore.md', '   - Library: ').endsWith('Qt: Qt Quick 3D. Games: on the web, physics from Rapier (`@dimforge/rapier3d-compat`, or `@react-three/rapier` with React Three Fiber) or cannon-es; native, Godot, an engine install by that rule.')],
+    ['design-explore: the reduced-motion line', line('skills/run/phases/design-explore.md', '   - Reduced motion: ').endsWith('`AccessibilityInfo.isReduceMotionEnabled()` in React Native; in a Godot game, a game setting plus a user argument after `--` (read with `OS.get_cmdline_user_args()`), its name written in `DESIGN.md`\'s "3D and motion" section. In a game (a plan whose `checks` mark `qa-3d-game` run), only the menus and idle screens hold a still frame: the play screen keeps moving, with shake, the automatic camera and flashes off.')],
+    ['plan: the fallback item', line('skills/run/phases/plan.md', '   - `fallback`: ').endsWith('"unavailable": "<the view shown without 3D>"}`. In a game (its `checks` mark `qa-3d-game` run), `reducedMotion` names the menus and idle screens that stand still, since the play screen keeps moving, with shake, the automatic camera and flashes off.')],
+    ['ios: the simulator\'s reduced-motion check', line('skills/ios/SKILL.md', '   **3D and motion**').includes(`relaunch the app, check that the scene is still (${EXC}), then write the old value back`)],
+  ];
+  assert.deepEqual(pins.filter(([, ok]) => !ok).map(([what]) => what), [], 'these G5 sentences are missing');
+});
+
+// G5 (run 20261203-1246-c1a3): Before, the plugin had no character template; now templates/blender/stylized_character.py builds a blocky toy
+// figure (a box per part, a deforming bone each, rigid weights: item Q10), keys idle, walk and jump, stashes each on its own NLA track and
+// exports <out>/character.glb, with only the calls run-n/docs-check-blender.md documents for the Blender 5.3 API. No Blender runs: the file
+// is read once and each contract item matched with a regex over its code, # comments and blank lines dropped (the template keeps # out of
+// its strings), and its header (the lines before the first import) checked for the version, the pages and the marks; all misses at once.
+const CHARACTER = 'templates/blender/stylized_character.py';
+test('G5: the stylized character template reads --out after --, links the armature and makes it active before the mode_set poll, makes six bones, binds each part rigidly (1.0 REPLACE vertex group, Armature modifier, parent), keys idle, walk and jump into their own slots and NLA strips, reads .fcurves only on a channelbag, uses no primitive operator, exports the GLB with its FINISHED check, imports only what it may, and its header names the pages and marks what the docs leave open', () => {
+  const src = read(CHARACTER), code = src.replace(/[ \t]*#.*$/gm, '').replace(/\n\s*\n/g, '\n');
+  const head = src.slice(0, src.search(/^import /m)).replace(/^# ?/gm, '').replace(/\s+/g, ' ');
+  // the steps in order, each found after the one before
+  const STEPS = [
+    ['the arguments after --', /^argv = sys\.argv\[sys\.argv\.index\("--"\) \+ 1:\] if "--" in sys\.argv else \[\]$/m],
+    ['--out read from them with argparse, required', /^parser\.add_argument\("--out", required=True[,)][^\n]*\nargs = parser\.parse_args\(argv\)$/m],
+    ['the folder made', /^os\.makedirs\(args\.out, exist_ok=True\)$/m],
+    ['every object removed', /^for ob in list\(bpy\.data\.objects\):\n\s+bpy\.data\.objects\.remove\(ob, do_unlink=True\)$/m],
+    ['the armature made', /^arm = bpy\.data\.armatures\.new\("\w+"\)\nrig = bpy\.data\.objects\.new\("\w+", arm\)$/m],
+    ['the armature linked to the scene collection, made the active object and selected', /^scene\.collection\.objects\.link\(rig\)\nbpy\.context\.view_layer\.objects\.active = rig\nrig\.select_set\(True\)$/m],
+    ['Edit Mode entered only after mode_set.poll() passes', /^if not bpy\.ops\.object\.mode_set\.poll\(\):\n\s+raise \w+\([^\n]*\)\nbpy\.ops\.object\.mode_set\(mode='EDIT'\)$/m],
+    ['a deforming bone per part (head and tail from PARTS, its parent), back to Object Mode, six bones asserted', /^for name, \(head, tail, _, parent\) in PARTS\.items\(\):\n\s+(\w+) = arm\.edit_bones\.new\(name\)\n\s+\1\.head, \1\.tail, \1\.use_deform = head, tail, True\n\s+if parent:\n\s+\1\.parent = arm\.edit_bones\[parent\]\nbpy\.ops\.object\.mode_set\(mode='OBJECT'\)\nassert len\(arm\.bones\) == len\(PARTS\)/m],
+    ['a box per part from create_cube with its size given, its own object linked to the scene collection', /^for name, \(head, tail, \(width, depth\), _\) in PARTS\.items\(\):\n[\s\S]*?^\s+bmesh\.ops\.create_cube\(bm, size=1\.0, matrix=[^\n]+\n\s+me = bpy\.data\.meshes\.new\(name\)\n\s+bm\.to_mesh\(me\)\n\s+bm\.free\(\)\n\s+ob = bpy\.data\.objects\.new\(name, me\)\n\s+scene\.collection\.objects\.link\(ob\)$/m],
+    ['all its vertices in the vertex group named after its bone, at 1.0 with REPLACE', /^\s+vg = ob\.vertex_groups\.new\(name=name\)\n\s+vg\.add\(list\(range\(len\(me\.vertices\)\)\), 1\.0, 'REPLACE'\)$/m],
+    ['an Armature modifier whose object is the armature, and the armature as parent', /^\s+(\w+) = ob\.modifiers\.new\("Armature", 'ARMATURE'\)\n\s+\1\.object = rig\n\s+ob\.parent = rig$/m],
+    ['an action and a slot per entry of ACTIONS, both assigned', /^ad = rig\.animation_data_create\(\)\nfor act_name, keys in ACTIONS\.items\(\):\n\s+act = bpy\.data\.actions\.new\(act_name\)\n\s+slot = act\.slots\.new\(id_type='OBJECT', name=rig\.name\)\n\s+ad\.action = act\n\s+ad\.action_slot = slot\n\s+assert ad\.action_slot == slot\b/m],
+    ['pose bones keyed on location and rotation_quaternion with keyframe_insert(<data path>, frame=…)', /^\s+pb = rig\.pose\.bones\[bone\]\n[\s\S]*?^\s+for path in \("location", "rotation_quaternion"\):\n\s+if not pb\.keyframe_insert\(path, frame=frame\):\n\s+raise /m],
+    ['the F-Curves checked on the channelbag of the slot', /^\s+(\w+) = anim_utils\.action_get_channelbag_for_slot\(act, slot\)\n\s+assert \1 is not None and len\(\1\.fcurves\) > 0\b/m],
+    ['its own NLA track named after it, a strip with its slot', /^\s+track = ad\.nla_tracks\.new\(\)\n\s+track\.name = act_name\n\s+strip = track\.strips\.new\(act_name, int\(act\.frame_range\[0\]\), act\)\n\s+strip\.action_slot = slot\n\s+assert strip\.action_slot == slot\b/m],
+    ['the active action cleared', /^\s+ad\.action = None$/m],
+    ['<out>/character.glb exported as GLB with the actions, raising unless it returns {\'FINISHED\'}', /^result = bpy\.ops\.export_scene\.gltf\(filepath=os\.path\.join\(args\.out, "character\.glb"\), export_format='GLB',\n\s+export_animations=True, export_animation_mode='ACTIONS'\)\nif result != \{'FINISHED'\}:\n\s+raise RuntimeError\(/m],
+  ];
+  const missing = [];
+  let at = 0;
+  for (const [what, re] of STEPS) {
+    const g = new RegExp(re.source, `${re.flags}g`);
+    g.lastIndex = at;
+    const m = g.exec(code);
+    if (m) at = m.index + m[0].length; else missing.push(`${what} (missing or out of order)`);
+  }
+  // a name read for .fcurves or set for .mute must only ever be assigned the one value
+  const only = (v, rhs) => /^\w+$/.test(v) && ((a) => a.length > 0 && a.every((m) => m[1] === rhs))([...code.matchAll(new RegExp(`^\\s*${v} = ([^\\n]*)$`, 'gm'))]);
+  const before = (re) => [...code.matchAll(re)].map((m) => m[1]), fcurves = before(/([\w.\])]*)\.fcurves\b/g), mutes = before(/([\w.\])]*)\.mute\s*=(?!=)/g);
+  const IMPORTS = ['argparse', 'bmesh', 'bpy', 'bpy_extras', 'math', 'mathutils', 'os', 'sys'];
+  const imports = [...code.matchAll(/^[ \t]*(?:import ([^\n]+)|from ([\w.]+) import )/gm)].flatMap(([, i, f]) => (i ? i.split(',').map((s) => s.trim().split(/[.\s]/)[0]) : [f.split('.')[0]]));
+  const acts = code.match(/^ACTIONS = \{\n\s+"idle": \{([^\n]*)\},\n\s+"walk": \{([^\n]*)\},\n\s+"jump": \{([^\n]*)\},\n\}$/m);
+  const span = (keys) => ((f) => Math.max(...f) - Math.min(...f))([...keys.matchAll(/(?:^|, )(\d+): /g)].map((m) => Number(m[1])));
+  for (const [what, ok] of [
+    ['only bpy, bmesh, mathutils, bpy_extras, argparse, os, sys and math imported', imports.length > 0 && imports.every((m) => IMPORTS.includes(m)) && !/\b__import__\b|\bimportlib\b/.test(code)],
+    ['.fcurves read only on a channelbag returned by action_get_channelbag_for_slot', fcurves.length > 0 && fcurves.every((v) => only(v, 'anim_utils.action_get_channelbag_for_slot(act, slot)'))],
+    ['.mute set only on the NLA track, never on a strip', mutes.every((v) => only(v, 'ad.nla_tracks.new()'))],
+    ['no operator but mode_set (and its poll) and the glTF export, no primitive operator', [...new Set(code.match(/\bbpy\.ops\.[\w.]+/g))].sort().join() === 'bpy.ops.export_scene.gltf,bpy.ops.object.mode_set,bpy.ops.object.mode_set.poll' && !/primitive_/.test(code)],
+    ['PARTS: a body (the root bone), a head, two arms and two legs', /^PARTS = \{\n\s+"body": \([^\n]*, None\),\n\s+"head": \([^\n]*, "body"\),\n\s+"arm\.L": \([^\n]*, "body"\),\n\s+"arm\.R": \([^\n]*, "body"\),\n\s+"leg\.L": \([^\n]*, "body"\),\n\s+"leg\.R": \([^\n]*, "body"\),\n\}$/m.test(code)],
+    ['about 1.8 units tall, standing on the origin', /^HIP, NECK, TOP = 0\.8, 1\.4, 1\.8$/m.test(code) && /"leg\.L": \(\(LEG_X, 0, HIP\), \(LEG_X, 0, 0\),/.test(code)],
+    ['ACTIONS: idle over 40 frames, walk over 24, jump over 30', !!acts && [acts[1], acts[2], acts[3]].map(span).join() === '40,24,30'],
+    ['ASCII only (the syntax test opens it in the locale\'s encoding)', !/[^\x00-\x7f]/.test(src)],
+  ]) if (!ok) missing.push(what);
+  for (const s of ['Checked against the Blender 5.3 API (4.4 to 5.2 not checked)', 'read on 2026-12-03', '--python-exit-code 1',
+    'https://docs.blender.org/api/current/<page>.html', 'https://docs.blender.org/manual/en/latest/<page>.html', 'https://developer.blender.org/docs/release_notes/',
+    '[source only] mode_set in background mode', '[source only] the skin needs both the Armature modifier and the armature as parent',
+    '[source only] an NLA strip needs its slot and no mute', "[source only] the identifier 'GLB'", "[not documented] the meaning of create_cube's size",
+    '[not documented] the space of PoseBone.location']) if (!head.includes(s)) missing.push(`header: ${s}`);
+  const words = new Set(head.split(/[\s,;:()]+/).map((w) => w.replace(/\.$/, '')));
+  for (const p of ['bpy.types.BlendDataObjects', 'bmesh.ops', 'bpy.types.BlendDataArmatures', 'bpy.types.CollectionObjects', 'bpy.types.Scene', 'bpy.types.LayerObjects',
+    'bpy.ops', 'bpy.ops.object', 'info_gotchas_armatures_and_bones', 'bpy.types.ArmatureEditBones', 'bpy.types.EditBone', 'bpy.types.VertexGroups',
+    'bpy.types.VertexGroup', 'bpy.types.ObjectModifiers', 'bpy.types.ArmatureModifier', 'bpy.types.Object', 'bpy.types.ID', 'bpy.types.BlendDataActions',
+    'bpy.types.Action', 'bpy.types.ActionSlots', 'bpy.types.AnimData', 'bpy.types.bpy_struct', 'bpy.types.PoseBone', 'bpy_extras.anim_utils', 'bpy.types.NlaTracks',
+    'bpy.types.NlaStrips', 'bpy.types.NlaStrip', 'bpy.types.NlaTrack', 'bpy.ops.export_scene', 'mathutils']) if (!words.has(p)) missing.push(`header: the page ${p}`);
+  assert.deepEqual(missing, [], 'the template misses these contract items');
+});
+
+// G5 (run 20261203-1246-c1a3): the template parses with python3 (3.9 on this Mac, so no match statements and the like); the path is an
+// argument, never part of the code, and ast.parse writes no bytecode next to the template. Skipped when python3 is not on PATH.
+test('G5: the stylized character template parses with python3 -I (ast.parse); skipped when python3 is not on PATH', async (t) => {
+  const { spawnSync } = await import('node:child_process');
+  const r = spawnSync('python3', ['-I', '-c', 'import ast,sys; ast.parse(open(sys.argv[1]).read())', join(ROOT, CHARACTER)], { encoding: 'utf8' });
+  if (r.error?.code === 'ENOENT') return t.skip('no python3 on PATH');
+  assert.equal(r.status, 0, r.stderr || String(r.error));
+});

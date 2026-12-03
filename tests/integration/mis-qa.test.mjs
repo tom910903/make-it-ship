@@ -317,6 +317,36 @@ test('qa detect (G4): qa-3d-model\'s how, the same on every surface, adds after 
   assert.match(model[0], /^Write qa\/3d-model\.mjs: every model file the app ships passes `mis 3d inspect <file>` [^;]*`mis 3d assets` passes \([^)]*\); in a tier 5 \(AR\) plan, every \.usdz the app ships also passes `mis 3d inspect --arkit <file>`, and `mis 3d ar` passes when the app has a model-viewer, a Quick Look link or a Scene Viewer intent\. Run each mis command /);
 });
 
+// G5 (run 20261203-1246-c1a3): Before, qa-3d-game's how named the project's fixed-timestep tests only, and qa-3d-motion's failed a game's
+// play screen for animating under reduced motion. Now qa-3d-game's (one string for every surface) also names the web runner and mis 3d godot
+// test, passing on ok and a GODOT TESTS PASSED line; qa-3d-motion's gets one sentence after each surface's method (or the no-surface
+// sentence), before the tail: the game exception, a Godot game's menus checked with mis 3d godot movie and mis frames, failing on fewer .png
+// files than --frames. threeDChecks does not read the plan's checks, so the sentence names its condition (item Q2). The tests above keep their pins.
+const GAME = "the project's fixed-timestep tests (physics and rules stepped at a fixed time step, without a window) pass: on the web, the project's test runner steps the simulation module (`step(state, input, dt)`, no renderer) at a fixed `dt` such as 1/60; a Godot project runs its test script with `mis 3d godot test <project> --script <test.gd> --timeout 300` (below the check's 600 s, so a run that hangs still leaves the JSON) and passes only when the JSON's `ok` is true and a line of its `stdout` equals `GODOT TESTS PASSED` (the docs leave the exit code after a script error open); that test script is a plain one that `extends SceneTree`, never a GUT or gdUnit4 run, which print no such line";
+const GAME_MOTION = "In a plan whose `checks` mark `qa-3d-game` run (a game), the play screen keeps moving under reduced motion (shake, the automatic camera and flashes are off), so it is not failed for `animating`; the menus and idle screens are checked as above, a Godot game's with `mis 3d godot movie <project> --out <a temporary folder outside the repository> [--scene <menu scene>] --frames 31 -- <the game's reduced-motion switch>` (`--scene` needs Godot 4.5 or later, and its use with `--write-movie` is not documented) and `mis frames` on the first and the last .png of the JSON's `outputs` (sorted; 30 frames apart, half a second at the default 60 frames a second, the project's movie rate deciding), the check failing when the `outputs` hold fewer .png files than `--frames` (31), the out folder outside the repository because `frame.wav` is a sound file `mis 3d assets` would count; the logic tests check the switches.";
+
+test('qa detect (G5): on a web, an Android, an iOS and a project.godot-only repository, qa-3d-game\'s how names the web runner and mis 3d godot test with its GODOT TESTS PASSED line, and qa-3d-motion\'s adds the game exception with mis 3d godot movie, failing on fewer .png files than --frames, after the surface\'s method and before the tail', () => {
+  const detect = (files, env) => { const dir = makeRepo(files); run3d(dir, env); return ok(mis(dir, ['qa', 'detect'], { env })); };
+  for (const [repo, r, surfaces, method] of [
+    ['web', detect(WEB_APP, { MIS_BROWSER: process.execPath }), ['web'], /^Write qa\/3d-motion\.mjs: web: `mis browse webgl --reduced-motion` .*`animating`\. $/],
+    ['Android', detect(ANDROID_APP, adbStub('emulator-5554 device model:sdk_gphone64').env), ['android'], /^Write qa\/3d-motion\.mjs: Android: .*; always `mis android reduced-motion off` afterwards\. $/],
+    // iOS: probed with fixed answers (no xcodebuild, no simulator), as above
+    ['iOS', detectQa(makeRepo({ 'App.xcodeproj/project.pbxproj': '// fake' }), { xcodebuild: true, scheme: 'App', simulator: 'iPhone 16' }, true), ['ios'], /^Write qa\/3d-motion\.mjs: iOS simulator: .*; always `mis ios reduced-motion off` afterwards\. $/],
+    ['project.godot only', detect({ 'project.godot': 'config_version=5\n' }), [], /^Write qa\/3d-motion\.mjs: no web, Android or iOS surface was detected: .* in the plan's checks\. $/],
+  ]) {
+    assert.deepEqual(r.profiles.map((p) => p.profile), surfaces, repo);
+    const how = hows(r.threeDChecks);
+    assert.ok(how.game.startsWith(`Write qa/3d-game.mjs: ${GAME}. Run each mis command `), `${repo}: ${how.game}`);
+    const [before, after, ...more] = how.motion.split(GAME_MOTION);
+    assert.match(before, method, `${repo}: the game sentence follows the surface's method`);
+    assert.ok(after?.startsWith(' Run each mis command through spawnSync('), `${repo}: the game sentence comes before the tail`);
+    assert.equal(more.length, 0, `${repo}: once`);
+    assert.match(how.motion, /, the check failing when the `outputs` hold fewer \.png files than `--frames` \(31\), /, repo);
+    for (const [x, h] of Object.entries(how)) if (x !== 'motion') assert.ok(!h.includes('mark `qa-3d-game` run'), `${repo}, ${x}: the game sentence is qa-3d-motion's only`);
+  }
+  for (const s of [GAME, GAME_MOTION]) assert.doesNotMatch(s, /Android|iOS simulator:|mis browse/);
+});
+
 test('qa detect (G3): no threeDChecks without a run, in a run without a plan, with "3d": false, or once the 3D run is finished: the output is as before', () => {
   const dir = makeRepo(WEB_APP), env = { MIS_BROWSER: process.execPath };
   const before = ok(mis(dir, ['qa', 'detect'], { env }));

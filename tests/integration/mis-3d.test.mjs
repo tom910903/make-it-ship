@@ -513,6 +513,190 @@ test('mis 3d blender: an exit-0 run that leaves a .gltf whose buffers is an obje
   assert.deepEqual([r.json?.reason, r.json?.stdout, r.json?.outputs, r.json?.inspected.map((i) => [i.file, i.ok])], ['an output failed mis 3d inspect', LOG, [gltf], [[gltf, false]]]);
 });
 
+// G5 (run 20261203-1246-c1a3): mis 3d godot. The godot is a stub, a node script first on PATH, never a real Godot: it records its argv
+// and does what a JSON file asks, the one --script names (res:// under --path) in test mode, --scene's in movie mode or movie.json in the
+// project without one: print stdout and stderr (and its cwd if asked), start a child that sleeps (both pids to a file), wait, then write
+// that many frames (frame00000000.png on, any bytes) and frame.wav, and any other files, next to --write-movie's path, and exit with a
+// code. Repositories and outputs are temp ones; the no-Godot PATH holds only git.
+const gd = py; // a stub script or scene is JSON, as fakeBlender's .py files are
+function fakeGodot(h) {
+  const log = join(h.home, 'godot.log');
+  writeFileSync(join(h.bin, 'godot'), `#!${process.execPath}
+const fs = require('fs'), { dirname, join } = require('path'), a = process.argv.slice(2), at = (o) => (a.includes(o) ? a[a.indexOf(o) + 1] : undefined);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + '\\n');
+const s = JSON.parse(fs.readFileSync(join(at('--path'), (at('--script') ?? at('--scene') ?? 'res://movie.json').slice('res://'.length)), 'utf8')), movie = at('--write-movie');
+process.stdout.write((s.stdout ?? '') + (s.cwd ? 'cwd ' + process.cwd() + '\\n' : '')); process.stderr.write(s.stderr ?? '');
+if (s.pids) fs.writeFileSync(s.pids, process.pid + ' ' + require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }).pid);
+setTimeout(() => {
+  for (let i = 0; i < (s.frames ?? 0); i++) fs.writeFileSync(movie.replace(/\\.png$/, String(i).padStart(8, '0') + '.png'), 'png');
+  if (s.frames) fs.writeFileSync(movie.replace(/\\.png$/, '.wav'), 'wav');
+  for (const [f, c] of Object.entries(s.write ?? {})) fs.writeFileSync(join(dirname(movie), f), c);
+  process.exitCode = s.exit ?? 0;
+}, s.wait ?? 0);
+`, { mode: 0o755 });
+  return () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+}
+const godot = (cwd, h, ...a) => mis(cwd, ['3d', 'godot', ...a], { env: h.env });
+
+test('mis 3d godot test, run from a subdirectory, resolves <project> and --script from there and runs godot --headless --path <real project> --script res://<script in it> -- <args> in that directory; exit 0 is ok with godot\'s stdout and stderr, and without --timeout a 1.5 s run is not cut off (the 600 s default; a --timeout after -- is the script\'s)', () => {
+  const h = fakeHome(), calls = fakeGodot(h), stdout = 'GODOT TESTS PASSED\n';
+  const repo = makeRepo({ 'game/project.godot': '', 'game/tests/test_rules.gd': gd({ stdout, stderr: 'WARNING: stub\n', cwd: true, wait: 1500 }), 'tools/README.md': 'x' });
+  const r = godot(join(repo, 'tools'), h, 'test', '../game', '--script', '../game/tests/test_rules.gd', '--', '--level=2', 'a b', '--timeout', '1');
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(calls(), [['--headless', '--path', join(repo, 'game'), '--script', 'res://tests/test_rules.gd', '--', '--level=2', 'a b', '--timeout', '1']]);
+  assert.deepEqual(r.json, { ok: true, reason: null, exitCode: 0, stdout: `${stdout}cwd ${join(repo, 'tools')}\n`, stderr: 'WARNING: stub\n' });
+});
+
+test('mis 3d godot test: a project at the repository root runs (--path <root>); a project and script named through a symlinked path to the repository, or spelled in another case on a case-insensitive volume, run as their native real paths', () => {
+  const h = fakeHome(), calls = fakeGodot(h), root = makeRepo({ 'project.godot': '', 'tests/t.gd': gd({}) }), link = join(tmp(), 'repo');
+  symlinkSync(root, link);
+  for (const [project, script] of [['.', 'tests/t.gd'], [link, join(link, 'tests', 't.gd')]]) {
+    const r = godot(root, h, 'test', project, '--script', script);
+    assert.equal(r.code, 0, `${project}: ${r.err}${r.out}`);
+  }
+  const atRoot = ['--headless', '--path', root, '--script', 'res://tests/t.gd'];
+  assert.deepEqual(calls(), [atRoot, atRoot]);
+  // critic m1: realpathSync keeps the typed case (Game/…), so the script seemed outside the project and its res:// path had the wrong case
+  const repo = makeRepo({ 'game/project.godot': '', 'game/tests/t.gd': gd({}) }), caseless = existsSync(join(repo, 'GAME'));
+  const r = godot(repo, h, 'test', 'Game', '--script', 'GAME/Tests/T.gd');
+  if (!caseless) { assert.equal(r.code, 1); assert.match(r.err, /^mis 3d: no such directory: Game/); return; } // no Game/ on disk there
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(calls().at(-1), ['--headless', '--path', join(repo, 'game'), '--script', 'res://tests/t.gd']);
+});
+
+test('mis 3d godot movie runs godot --path <real project> --write-movie <absolute out>/frame.png --quit-after <n> [--scene res://<scene>] [-- <args>], never --headless, with --frames 60 by default; its outputs are the new or changed files under --out (sorted), and a new .png makes it ok', () => {
+  const h = fakeHome(), calls = fakeGodot(h), out = tmp(), at = (f) => join(out, f); // outside the repository: mis 3d assets would count frame.wav
+  const repo = makeRepo({ 'game/project.godot': '', 'game/movie.json': gd({ frames: 2 }), 'game/scenes/menu.tscn': gd({ frames: 3, stdout: 'menu\n' }) });
+  writeFileSync(at('old.png'), 'from an earlier run');
+  const main = godot(repo, h, 'movie', 'game', '--out', out);
+  assert.equal(main.code, 0, main.err + main.out);
+  assert.deepEqual(main.json, { ok: true, reason: null, exitCode: 0, outputs: ['frame.wav', 'frame00000000.png', 'frame00000001.png'].map(at), stdout: '', stderr: '' });
+  const menu = godot(repo, h, 'movie', 'game', '--out', 'shots', '--scene', 'game/scenes/menu.tscn', '--frames', '3', '--timeout', '30', '--', '--reduced-motion'), shot = (f) => join(repo, 'shots', f);
+  assert.equal(menu.code, 0, menu.err + menu.out);
+  assert.deepEqual(menu.json, { ok: true, reason: null, exitCode: 0, outputs: ['frame.wav', 'frame00000000.png', 'frame00000001.png', 'frame00000002.png'].map(shot), stdout: 'menu\n', stderr: '' });
+  assert.deepEqual(calls(), [['--path', join(repo, 'game'), '--write-movie', at('frame.png'), '--quit-after', '60'],
+    ['--path', join(repo, 'game'), '--write-movie', shot('frame.png'), '--quit-after', '3', '--scene', 'res://scenes/menu.tscn', '--', '--reduced-motion']]);
+});
+
+test('mis 3d godot: a non-zero exit (stdout and stderr as they came, a movie\'s outputs too), a movie whose new or changed files hold no .png, and a timeout (which ends the stub and its child) are ok: false with the reason (exit 1)', () => {
+  const h = fakeHome(); fakeGodot(h);
+  const stdout = 'Godot Engine v4.7.2.stable (stub)\n', stderr = 'SCRIPT ERROR: Parse Error: 실패 é\n   at: GDScript::reload (res://tests/bad.gd:3)\n', pids = join(h.home, 'pids');
+  const repo = makeRepo({ 'game/project.godot': '', 'game/tests/bad.gd': gd({ stdout, stderr, exit: 1 }), 'game/tests/slow.gd': gd({ stdout: 'started\n', pids, wait: 30000 }),
+    'game/movie.json': gd({ frames: 1, stdout, stderr, exit: 1 }), 'game/wav.tscn': gd({ write: { 'frame.wav': 'wave' } }) });
+  const bad = godot(repo, h, 'test', 'game', '--script', 'game/tests/bad.gd');
+  assert.deepEqual([bad.code, bad.json], [1, { ok: false, reason: 'Godot exited with 1', exitCode: 1, stdout, stderr }], bad.err);
+  const out = tmp(), at = (f) => join(out, f), movie = godot(repo, h, 'movie', 'game', '--out', out);
+  assert.deepEqual([movie.code, movie.json], [1, { ok: false, reason: 'Godot exited with 1', exitCode: 1, outputs: [at('frame.wav'), at('frame00000000.png')], stdout, stderr }], movie.err);
+  // the frame of the run before is untouched, so a run that rewrites only frame.wav has no new or changed .png
+  const wav = godot(repo, h, 'movie', 'game', '--out', out, '--scene', 'game/wav.tscn');
+  assert.deepEqual([wav.code, wav.json], [1, { ok: false, reason: `no new or changed .png under ${out}`, exitCode: 0, outputs: [at('frame.wav')], stdout: '', stderr: '' }], wav.err);
+  const slow = godot(repo, h, 'test', 'game', '--script', 'game/tests/slow.gd', '--timeout', '1');
+  assert.deepEqual([slow.code, slow.json], [1, { ok: false, reason: 'timed out after 1 s', exitCode: null, stdout: 'started\n', stderr: '' }], slow.err);
+  const alive = readFileSync(pids, 'utf8').split(' ').map(Number).filter((pid) => {
+    for (let i = 0; i < 30; i++) { try { process.kill(pid, 0); } catch { return false; } Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); }
+    return true;
+  });
+  for (const pid of alive) process.kill(pid, 'SIGKILL');
+  assert.deepEqual(alive, [], 'the stub and its child were ended');
+});
+
+test('mis 3d godot refuses before godot runs, making nothing under --out (exit 1): a project outside the repository (a sibling folder named like it and a link in it to a project outside too) or without a project.godot regular file, and a --script or --scene outside the project (a link in it to a file elsewhere in the repository too), not a file, a dangling link, a res:// path or a path typed from the project instead of the caller\'s directory', () => {
+  const h = fakeHome(), calls = fakeGodot(h), outside = tmp();
+  write(outside, { 'project.godot': '', 't.gd': gd({}) });
+  const repo = makeRepo({ 'game/project.godot': '', 'game/tests/t.gd': gd({}), 'game/scenes/menu.tscn': gd({}), 'tools/t.gd': gd({}), 'tools/menu.tscn': gd({}),
+    'empty/README.md': 'x', 'folder/project.godot/x': 'x', 'linkp/t.gd': gd({}) }), sibling = `${repo}-x`; // the repository's path + "-x": inside only by string prefix
+  write(sibling, { 'project.godot': '', 't.gd': gd({}) });
+  symlinkSync(outside, join(repo, 'linked'));
+  symlinkSync(join(repo, 'game', 'project.godot'), join(repo, 'linkp', 'project.godot'));
+  symlinkSync(join(repo, 'tools', 't.gd'), join(repo, 'game', 'tests', 'elsewhere.gd'));
+  symlinkSync(join(repo, 'tools', 'menu.tscn'), join(repo, 'game', 'scenes', 'elsewhere.tscn'));
+  symlinkSync(join(repo, 'game', 'tests', 'gone.orig.gd'), join(repo, 'game', 'tests', 'gone.gd'));
+  symlinkSync(join(repo, 'game', 'scenes', 'gone.orig.tscn'), join(repo, 'game', 'scenes', 'gone.tscn'));
+  const movie = (project, ...a) => ['movie', project, '--out', 'out', ...a], test1 = (script) => ['test', 'game', '--script', script];
+  const noProject = (p) => new RegExp(`^mis 3d: ${p.replaceAll('.', '\\.')} is not a Godot project: it holds no project\\.godot that is a regular file`);
+  for (const [a, error] of [
+    [movie(outside), /^mis 3d: \/.* resolves outside the repository \(.*\); mis 3d godot runs only projects inside it/], [movie(sibling), /^mis 3d: .*-x resolves outside the repository/],
+    [movie('linked'), /^mis 3d: linked resolves outside the repository/], [movie('nowhere'), /^mis 3d: no such directory: nowhere/],
+    [movie('empty'), noProject('empty')], [movie('folder'), noProject('folder')], [movie('linkp'), noProject('linkp')], [movie('tools/t.gd'), noProject('tools/t.gd')],
+    [test1(join(outside, 't.gd')), /^mis 3d: --script \/.*t\.gd resolves outside the project game \(/], [test1('tools/t.gd'), /^mis 3d: --script tools\/t\.gd resolves outside the project game \(/],
+    [test1('game/tests/elsewhere.gd'), /^mis 3d: --script game\/tests\/elsewhere\.gd resolves outside the project game \(.*\/tools\/t\.gd\); mis 3d godot runs only scripts and scenes inside it/],
+    [test1('game/tests'), /^mis 3d: --script game\/tests is not a file/], [test1('game/tests/gone.gd'), /^mis 3d: no such file: game\/tests\/gone\.gd/],
+    [test1('res://tests/t.gd'), /^mis 3d: no such file: res:\/\/tests\/t\.gd/], [test1('tests/t.gd'), /^mis 3d: no such file: tests\/t\.gd/],
+    [movie('game', '--scene', 'tools/menu.tscn'), /^mis 3d: --scene tools\/menu\.tscn resolves outside the project game \(/],
+    [movie('game', '--scene', 'game/scenes/elsewhere.tscn'), /^mis 3d: --scene game\/scenes\/elsewhere\.tscn resolves outside the project game \(/],
+    [movie('game', '--scene', 'game/scenes'), /^mis 3d: --scene game\/scenes is not a file/], [movie('game', '--scene', 'game/scenes/gone.tscn'), /^mis 3d: no such file: game\/scenes\/gone\.tscn/],
+  ]) {
+    const r = godot(repo, h, ...a);
+    assert.equal(r.code, 1, a.join(' '));
+    assert.match(r.err, error, a.join(' '));
+  }
+  assert.deepEqual(calls(), [], 'godot never ran');
+  assert.equal(existsSync(join(repo, 'out')), false, 'nothing was made under --out');
+});
+
+test('mis 3d godot: an --out that is a file, a --timeout that is not seconds above 0 and a --frames that is not a whole number above 0 are refused before godot runs; a godot that cannot start is reported in the JSON (exit 1)', () => {
+  const h = fakeHome(), calls = fakeGodot(h), repo = makeRepo({ 'game/project.godot': '', 'game/t.gd': gd({}), afile: 'x' });
+  const test1 = ['test', 'game', '--script', 'game/t.gd'], movie = ['movie', 'game', '--out', 'out'];
+  const file = godot(repo, h, 'movie', 'game', '--out', 'afile');
+  assert.equal(file.code, 1, file.out);
+  assert.match(file.err, /^mis 3d: --out afile is not a directory/);
+  for (const t of ['0', '-5', '10m']) for (const a of [test1, movie]) {
+    const r = godot(repo, h, ...a, '--timeout', t);
+    assert.equal(r.code, 1, `${a[0]} ${t}`);
+    assert.match(r.err, /^mis 3d: --timeout takes a number of seconds above 0/, `${a[0]} ${t}`);
+  }
+  for (const n of ['0', '-1', '2.5', 'ten', '1e21']) {
+    const r = godot(repo, h, ...movie, '--frames', n);
+    assert.equal(r.code, 1, n);
+    assert.match(r.err, /^mis 3d: --frames takes a whole number above 0/, n);
+  }
+  assert.deepEqual(calls(), [], 'godot never ran');
+  assert.equal(existsSync(join(repo, 'out')), false, 'nothing was made under --out');
+  chmodSync(join(h.bin, 'godot'), 0o644);
+  for (const a of [test1, movie]) {
+    const r = godot(repo, h, ...a);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.json?.reason ?? r.err, /^could not run .*godot: .*EACCES/, a[0]);
+  }
+});
+
+// own keys (as mis 3d's subcommands): a mode named like an Object.prototype member is unknown
+test('mis 3d godot: no mode, an unknown mode, toString, constructor and __proto__, no project, a second project, test without --script or with a movie option, movie without --out or with --script, and an engine option before -- fail with the usage like mis 3d nosuch; the usage names godot test and movie after blender', () => {
+  const h = fakeHome(), calls = fakeGodot(h), repo = makeRepo({ 'game/project.godot': '', 'game/t.gd': gd({}) }), usage = mis(repo, ['3d', 'nosuch'], { env: h.env });
+  const script = ['--script', 'game/t.gd'];
+  for (const a of [[], ['nosuch', 'game', ...script], ...['toString', 'constructor', '__proto__'].map((m) => [m, 'game', ...script]), ['test', ...script], ['movie', '--out', 'out'],
+    ['test', 'game', 'game', ...script], ['test', 'game'], ['movie', 'game'], ['test', 'game', ...script, '--out', 'out'], ['test', 'game', ...script, '--scene', 'game/t.gd'],
+    ['test', 'game', ...script, '--frames', '3'], ['movie', 'game', '--out', 'out', ...script], ['test', 'game', ...script, '-d']]) {
+    const r = godot(repo, h, ...a);
+    assert.deepEqual([r.code, r.out, r.err], [usage.code, usage.out, usage.err], a.join(' '));
+  }
+  assert.deepEqual(calls(), [], 'godot never ran');
+  assert.equal(existsSync(join(repo, 'out')), false, 'nothing was made under --out');
+  assert.ok(usage.err.endsWith(' | blender <script.py> --out <dir> [--timeout <s>] [-- <args>] | godot test <project> --script <file> [--timeout <s>] [-- <args>] | godot movie <project> --out <dir> [--scene <file>] [--frames <n>] [--timeout <s>] [-- <args>]\n'), usage.err);
+});
+
+test('mis 3d godot: with no godot on PATH (a temp dir holding only a link to git) and no /Applications/Godot.app both modes are BLOCKED with the install suggestion, and --out is not made', { skip: existsSync('/Applications/Godot.app') && '/Applications/Godot.app exists' }, () => {
+  const h = fakeHome(), repo = makeRepo({ 'game/project.godot': '', 'game/t.gd': gd({}) }), env = { ...h.env, PATH: gitOnly() };
+  for (const a of [['test', 'game', '--script', 'game/t.gd'], ['movie', 'game', '--out', 'out']]) {
+    const r = mis(repo, ['3d', 'godot', ...a], { env });
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.err, /^mis 3d: BLOCKED: Godot is not installed/, a[0]);
+    for (const s of ['brew install --cask godot', 'godotengine.org', "Claude Code's permissions"]) assert.ok(r.err.includes(s), `${a[0]}: ${s}`);
+  }
+  assert.equal(existsSync(join(repo, 'out')), false);
+});
+
+// as blender's review F2: setTimeout holds at most 2^31-1 ms and fires after 1 ms for more
+test('mis 3d godot: a --timeout past what setTimeout holds (3000000 s, Infinity) lets a 300 ms run finish (exit 0) without a TimeoutOverflowWarning', () => {
+  const h = fakeHome(); fakeGodot(h);
+  const repo = makeRepo({ 'game/project.godot': '', 'game/t.gd': gd({ wait: 300 }) });
+  for (const t of ['3000000', 'Infinity']) {
+    const r = godot(repo, h, 'test', 'game', '--script', 'game/t.gd', '--timeout', t);
+    assert.deepEqual([r.code, r.json?.ok, r.json?.reason], [0, true, null], `${t}: ${r.err}`);
+    assert.doesNotMatch(r.err, /TimeoutOverflowWarning/, t);
+  }
+});
+
 // G4 (run 20261202-1705-e7f4): mis 3d ar. Each repository is a temp one; its models come from this file's GLB builder (CUT is cut short)
 // and its USDZ files are a few bytes the fake usdchecker above reads. Nothing is fetched: every https link is listed as not read.
 const ar3d = (cwd, h, ...a) => mis(cwd, ['3d', 'ar', ...a], { env: h.env });

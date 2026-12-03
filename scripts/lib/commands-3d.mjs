@@ -5,6 +5,9 @@
 // without one BLOCKED with an install suggestion) and inspects the files it writes under --out.
 // G4 (run 20261202-1705-e7f4): ar finds the repository's AR entry points (arEntries in model3d.mjs) and checks the files they link to;
 // inspect --arkit hands a USD file to usdchecker --arkit.
+// G5 (run 20261203-1246-c1a3): godot runs a Godot project's test script headless (test) or writes its frames with Movie Maker (movie),
+// with godot from PATH or /Applications/Godot.app (without either BLOCKED with an install suggestion), for a project, script and scene
+// inside the repository only.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
@@ -13,7 +16,8 @@ import { ASSET_KINDS, arEntries, checkAssets, extOf, inspectGltf } from './model
 import { runTree } from './proc.mjs';
 import { repoRoot } from './tree-hash.mjs';
 
-const USAGE = 'usage: mis 3d inspect <file> [--arkit] | ar [<path>…] | assets | blender <script.py> --out <dir> [--timeout <s>] [-- <args>]';
+const USAGE = 'usage: mis 3d inspect <file> [--arkit] | ar [<path>…] | assets | blender <script.py> --out <dir> [--timeout <s>] [-- <args>]'
+  + ' | godot test <project> --script <file> [--timeout <s>] [-- <args>] | godot movie <project> --out <dir> [--scene <file>] [--frames <n>] [--timeout <s>] [-- <args>]';
 const NOTE = 'A structural check written in Make It Ship (GLB header and chunks, buffer, bufferView and accessor ranges, primitive accessor indices), '
   + 'not the Khronos glTF-Validator: a file that passes can still be invalid.';
 const GLTF = /\.(glb|gltf)$/i, USD = /\.usd[acz]?$/i;
@@ -254,11 +258,68 @@ async function blender(argv, cwd) {
   return { ok: !reason, reason, exitCode: r.status, outputs, inspected, stdout: r.stdout, stderr: r.stderr };
 }
 
+const GODOT_APP = '/Applications/Godot.app/Contents/MacOS/Godot';
+
+/**
+ * G5 (run 20261203-1246-c1a3): mis 3d godot test|movie. <project>, --script and --scene resolve from the caller's directory (a res://
+ * value is not taken) to native real paths, as ar's do, so a res:// path keeps the spelling on disk (critic m1): the project lies inside
+ * the repository, its root too, and holds a project.godot regular file; the script and the scene are regular files inside the project.
+ * Godot runs in the caller's directory and its own process group (runTree), with only the engine options built here and the user's
+ * arguments after --, which the engine leaves to OS.get_cmdline_user_args() (Godot 4.7.2 command line docs, checked 2026-12-03).
+ * Never -d: a debug run can stop at a debug> prompt on a parse error (gdUnit4's runtest.sh notes it). movie is not --headless, since
+ * headless mode disables all rendering; Godot writes <out>/frame00000000.png on and frame.wav (Creating movies). test is ok on exit 0
+ * within the timeout; movie also needs a new or changed .png among its outputs, collected as blender's.
+ */
+async function godot(argv, cwd) {
+  const args = [...argv], dd = args.indexOf('--'), pass = dd < 0 ? [] : args.splice(dd).slice(1);
+  const script = flag(args, '--script'), scene = flag(args, '--scene'), out = flag(args, '--out'), n = flag(args, '--frames'), t = flag(args, '--timeout');
+  const [mode, project, ...rest] = args, movie = mode === 'movie';
+  // the mode by its own name, so toString and the like are unknown; test takes none of movie's options, movie no --script
+  if (!project || rest.length || (movie ? !out || script !== undefined : mode !== 'test' || !script || [out, scene, n].some((v) => v !== undefined))) fail(USAGE);
+  const secs = Number(t ?? 600), frames = Number(n ?? 60);
+  if (!(secs > 0)) fail('--timeout takes a number of seconds above 0'); // else runTree's setTimeout reads NaN or 0 as 1 ms
+  if (!(Number.isSafeInteger(frames) && frames > 0)) fail('--frames takes a whole number above 0'); // safe: String(frames) is its digits
+  const root = realpathSync.native(repoRoot(cwd));
+  let proj;
+  try { proj = realpathSync.native(resolve(cwd, project)); } catch { fail(`no such directory: ${project}`); }
+  if (proj !== root && !proj.startsWith(root + sep)) fail(`${project} resolves outside the repository (${proj}); mis 3d godot runs only projects inside it`);
+  const config = join(proj, 'project.godot'); // existsSync: lstatSync's throwIfNoEntry still throws ENOTDIR for a project that is a file
+  if (!existsSync(config) || !lstatSync(config).isFile()) fail(`${project} is not a Godot project: it holds no project.godot that is a regular file`);
+  const res = (name, f) => { // a link inside the project to a file elsewhere resolves outside it
+    let real;
+    try { real = realpathSync.native(resolve(cwd, f)); } catch { fail(`no such file: ${f}`); }
+    if (!real.startsWith(proj + sep)) fail(`${name} ${f} resolves outside the project ${project} (${real}); mis 3d godot runs only scripts and scenes inside it`);
+    if (!statSync(real).isFile()) fail(`${name} ${f} is not a file`);
+    return `res://${relative(proj, real).split(sep).join('/')}`;
+  };
+  const resScript = !movie && res('--script', script), resScene = scene !== undefined && res('--scene', scene);
+  const exe = which('godot') ?? (existsSync(GODOT_APP) ? GODOT_APP : null);
+  if (!exe) fail(`BLOCKED: Godot is not installed (no godot on PATH, no ${GODOT_APP}). Suggest installing it: brew install --cask godot, or the download from godotengine.org; the user decides through Claude Code's permissions. If they decline, the plan marks the Godot checks blocked: Godot not installed and the report says so`);
+  let dir, before, after = new Map();
+  if (movie) {
+    dir = resolve(cwd, out);
+    if (existsSync(dir) && !statSync(dir).isDirectory()) fail(`--out ${out} is not a directory`);
+    mkdirSync(dir, { recursive: true });
+    before = snapshot(dir);
+  }
+  const user = pass.length ? ['--', ...pass] : [];
+  const cmd = movie ? [exe, '--path', proj, '--write-movie', join(dir, 'frame.png'), '--quit-after', String(frames), ...(resScene ? ['--scene', resScene] : []), ...user]
+    : [exe, '--headless', '--path', proj, '--script', resScript, ...user];
+  const r = await runTree(cmd, { cwd, timeoutMs: Math.min(secs * 1000, 2 ** 31 - 1) }); // blender's review F2: setTimeout's ceiling
+  if (movie) { try { after = snapshot(dir); } catch { /* the game removed --out or put a file there: no outputs */ } }
+  const outputs = [...after].filter(([f, s]) => before.get(f)?.mtimeMs !== s.mtimeMs || before.get(f)?.size !== s.size).map(([f]) => f).sort();
+  const reason = r.error?.code === 'ETIMEDOUT' ? `timed out after ${secs} s` : r.error ? `could not run ${exe}: ${r.error.message}`
+    : r.status !== 0 ? `Godot exited with ${r.status ?? r.signal}` : movie && !outputs.some((f) => /\.png$/i.test(f)) ? `no new or changed .png under ${dir}` : null;
+  if (reason) process.exitCode = 1;
+  return { ok: !reason, reason, exitCode: r.status, ...(movie && { outputs }), stdout: r.stdout, stderr: r.stderr };
+}
+
 function threeD([sub, ...args], cwd) {
   if (sub === 'inspect') return inspect(args, cwd);
   if (sub === 'ar') return ar(args, cwd);
   if (sub === 'assets') return assets(args, cwd);
   if (sub === 'blender') return blender(args, cwd);
+  if (sub === 'godot') return godot(args, cwd);
   return fail(USAGE);
 }
 
