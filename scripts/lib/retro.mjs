@@ -84,7 +84,8 @@ export function renderRetro(m, date) {
 /** Git-history metrics for a window (gstack retro): commits, hotspots, and per-author activity. */
 export function gitMetrics(root, days = 7) {
   const r = spawnSync('git', ['log', `--since=${days}.days`, '--numstat', '--no-merges', '--format=@@%H%x09%aN%x09%aE'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  const authors = {}, files = {};
+  // G36 (run 20261203-2004-2df0): no prototype; the authors (emails) constructor and __proto__ counted onto Object and Object.prototype
+  const authors = { __proto__: null }, files = { __proto__: null };
   let commits = 0, cur = null;
   for (const l of (r.status === 0 ? r.stdout : '').split('\n')) {
     if (l.startsWith('@@')) {

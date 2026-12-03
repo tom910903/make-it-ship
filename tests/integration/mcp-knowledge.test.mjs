@@ -271,3 +271,23 @@ test('merge_readiness: draws on the Make It Ship run verdict', async () => {
   } finally { s.close(); }
   assert.equal(readFileSync(join(stateRoot(dir), 'runs', runId, 'events.jsonl'), 'utf8'), events, 'verdict is read-only');
 });
+
+// G36 (run 20261203-2004-2df0): wiki_ingest ranks confidences in a table without a prototype. Before, a stored confidence toString,
+// constructor or __proto__ (a page edited by hand) ranked as a function or an object, every comparison with it was false, and no ingest
+// ever raised it; now it ranks as an unknown value does, like bogus: low keeps it and medium raises it.
+test('G36: wiki_ingest ranks a stored confidence toString, constructor or __proto__ like the unknown bogus: low keeps it, medium raises it', async () => {
+  const dir = makeRepo(), s = await session(dir);
+  try {
+    const steps = async (stored) => {
+      write(dir, { [`${WIKI_DIR}/page.md`]: `---\ntitle: "Page"\nconfidence: ${JSON.stringify(stored)}\n---\n\n# Page\n\nfirst\n` });
+      const ingest = async (confidence) => {
+        const r = await s.call('wiki_ingest', { title: 'Page', content: `as ${confidence}`, confidence });
+        assert.equal(r.isError, false, r.text);
+        return (await s.call('wiki_read', { page: 'page' })).text.match(/\*\*Confidence:\*\* (\S+) \|/)[1];
+      };
+      return [await ingest('low'), await ingest('medium')];
+    };
+    assert.deepEqual(await steps('bogus'), ['bogus', 'medium']);
+    for (const name of ['toString', 'constructor', '__proto__']) assert.deepEqual(await steps(name), [name, 'medium'], name);
+  } finally { s.close(); }
+});

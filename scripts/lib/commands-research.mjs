@@ -24,7 +24,7 @@ const CONFIDENCE = /\[CONFIDENCE:(HIGH|MEDIUM|LOW)\]/;
 
 /** Findings of a scientist's output, each checked for the quality bar (evidence and a confidence level). */
 export function extractFindings(text) {
-  const evidence = {};
+  const evidence = { __proto__: null }; // G36 (run 20261203-2004-2df0): the ids toString, constructor and __proto__ found inherited values
   for (const m of text.matchAll(EVIDENCE)) (evidence[m[1]] ??= []).push(m[2].trim());
   return [...text.matchAll(FINDING)].map((m) => {
     const confidence = CONFIDENCE.exec(m[3])?.[1] ?? null;
@@ -337,7 +337,14 @@ const EMPTY = (name, genre) => ({ version: '1.0', project: { name, genre: genre 
 const wmFile = (cwd) => join(projectDir(cwd, 'writer-memory'), 'memory.json');
 // Characters without a prototype, so only own keys are characters (G33, run 20261130-0828-2d4c): char toString printed {} and rel add
 // stored a relationship between characters that did not exist. A stored "__proto__" stays an own key through the spread.
-function wmLoad(cwd) { const m = readJson(wmFile(cwd)); if (!m) fail('no writer memory (mis writer-memory init <project-name>)'); m.characters = { __proto__: null, ...m.characters }; return m; }
+// run H Q8 (run 20261203-2004-2df0): characters that are not a plain object are refused; a string spread into one character per letter.
+function wmLoad(cwd) {
+  const m = readJson(wmFile(cwd)), c = m?.characters;
+  if (!m) fail('no writer memory (mis writer-memory init <project-name>)');
+  if (c === null || typeof c !== 'object' || Array.isArray(c)) fail(`characters in ${wmFile(cwd)} is not an object {name: fields}; fix the file or restore a backup`);
+  m.characters = { __proto__: null, ...c };
+  return m;
+}
 function wmSave(cwd, m) {
   const dir = projectDir(cwd, 'writer-memory', 'backups');
   if (existsSync(wmFile(cwd))) copyFileSync(wmFile(cwd), join(dir, `memory-${stamp()}.json`));
@@ -346,7 +353,9 @@ function wmSave(cwd, m) {
   return m;
 }
 const parseValue = (v) => { try { return JSON.parse(v); } catch { return v; } };
-const fields = (args) => { const o = {}; for (let i = 0; i < args.length; i += 2) { if (!args[i]?.startsWith('--')) fail(`expected --field value, got ${args[i]}`); o[args[i].slice(2)] = parseValue(args[i + 1] ?? ''); } return o; };
+// G37 (run 20261203-2004-2df0): a field named __proto__ set the object's prototype and was dropped without a word; it is refused.
+const field = (f) => (f === '__proto__' ? fail('a field cannot be named __proto__') : f);
+const fields = (args) => { const o = {}; for (let i = 0; i < args.length; i += 2) { if (!args[i]?.startsWith('--')) fail(`expected --field value, got ${args[i]}`); o[field(args[i].slice(2))] = parseValue(args[i + 1] ?? ''); } return o; };
 const relOf = (m, a, b) => m.relationships.find((r) => (r.from === a && r.to === b) || (r.from === b && r.to === a));
 
 function writerMemory([sub, ...a], cwd) {
@@ -362,7 +371,7 @@ function writerMemory([sub, ...a], cwd) {
     case 'status': return { project: m.project, characters: Object.keys(m.characters).length, relationships: m.relationships.length, scenes: m.scenes.length, themes: m.themes.length };
     case 'char add': if (!y) fail('char add <name> [--field value]...'); if (m.characters[y]) fail(`character ${y} exists`); m.characters[y] = fields(rest); wmSave(cwd, m); return { [y]: m.characters[y] };
     case 'char list': return { characters: Object.keys(m.characters) };
-    case 'char update': if (!m.characters[y]) fail(`no character ${y}`); if (rest.length < 2) fail('char update <name> <field> <value>'); m.characters[y][rest[0]] = parseValue(rest.slice(1).join(' ')); wmSave(cwd, m); return { [y]: m.characters[y] };
+    case 'char update': if (!m.characters[y]) fail(`no character ${y}`); if (rest.length < 2) fail('char update <name> <field> <value>'); m.characters[y][field(rest[0])] = parseValue(rest.slice(1).join(' ')); wmSave(cwd, m); return { [y]: m.characters[y] };
     case 'char remove': if (!m.characters[y]) fail(`no character ${y}`); delete m.characters[y]; wmSave(cwd, m); return { removed: y };
     case 'rel add': {
       const [c2, t] = rest;
@@ -379,7 +388,7 @@ function writerMemory([sub, ...a], cwd) {
     case 'scene show': { const s = m.scenes.find((q) => q.id === y || q.title === y); if (!s) fail(`no scene ${y}`); return s; }
     case 'scene remove': { const s = m.scenes.find((q) => q.id === y); if (!s) fail(`no scene ${y}`); m.scenes = m.scenes.filter((q) => q !== s); wmSave(cwd, m); return { removed: s.id }; }
     case 'theme add': { if (!y) fail('theme add <name> [--field value]...'); const t = { name: y, ...fields(rest) }; m.themes.push(t); wmSave(cwd, m); return t; }
-    case 'world set': if (!y || !rest.length) fail('world set <field> <value>'); m.world[y] = parseValue(rest.join(' ')); wmSave(cwd, m); return m.world;
+    case 'world set': if (!y || !rest.length) fail('world set <field> <value>'); m.world[field(y)] = parseValue(rest.join(' ')); wmSave(cwd, m); return m.world;
     default: break;
   }
   if (sub === 'char' && x && m.characters[x]) return { [x]: m.characters[x] };

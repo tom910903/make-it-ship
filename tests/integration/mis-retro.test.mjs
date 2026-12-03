@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeRepo, write, mis, passingReview } from '../helpers.mjs';
-import { loadRuns, retroMetrics } from '../../scripts/lib/retro.mjs';
+import { makeRepo, write, mis, passingReview, git } from '../helpers.mjs';
+import { loadRuns, retroMetrics, gitMetrics } from '../../scripts/lib/retro.mjs';
 import { stateRoot } from '../../scripts/lib/state.mjs';
 
 const CFG = { version: 1, checks: { unit: { argv: ['node', '-e', 'process.exit(require("fs").existsSync("bad") ? 1 : 0)'] } } };
@@ -80,4 +80,23 @@ test('retro median uses the mean of the two middle runs for an even count', asyn
   const run = (min) => ({ state: { state: 'REPORTED', startedAt: '2026-10-19T00:00:00Z' }, events: [{ type: 'start', at: '2026-10-19T00:00:00Z' }, { type: 'report', at: new Date(Date.parse('2026-10-19T00:00:00Z') + min * 60000).toISOString(), verdict: 'VERIFIED' }] });
   assert.equal(retroMetrics([run(2), run(10)]).medianMinutes, 6);
   assert.equal(retroMetrics([run(2), run(10), run(4)]).medianMinutes, 4);
+});
+
+// G36 (run 20261203-2004-2df0): gitMetrics keys authors (by email) and files in tables without a prototype. Before, the commits of the
+// authors constructor and __proto__ went to Object and Object.prototype, which then had commits, added, deleted and files of their own,
+// and neither author was listed; the root file constructor counted "function Object() { [native code] }1" changes and __proto__ none.
+// Now each counts like nosuch.
+test('G36: retro --git counts the authors constructor and __proto__ and the root files constructor and __proto__ like nosuch, and adds nothing to Object.prototype', () => {
+  const dir = makeRepo();
+  for (const name of ['nosuch', 'constructor', '__proto__']) {
+    write(dir, { [name]: 'x\n' });
+    git(dir, 'add', '--', name);
+    git(dir, 'commit', '-qm', name, `--author=${name} <${name}>`);
+  }
+  const own = () => [Object.prototype, Object].map((o) => Object.getOwnPropertyNames(o));
+  const before = own(), g = gitMetrics(dir), after = own();
+  // before the fix the counts landed on Object.prototype and Object: take them off again so the assert and the tests after it run clean
+  [Object.prototype, Object].forEach((o, i) => { for (const k of after[i]) if (!before[i].includes(k)) delete o[k]; });
+  assert.deepEqual([g.commits, g.authors.map((a) => `${a.name} ${a.commits} ${a.added} ${a.deleted} ${a.files}`).sort(), g.hotspots.map((h) => `${h.file} ${h.changes}`).sort(), after],
+    [4, ['Test 1 1 0 1', '__proto__ 1 1 0 1', 'constructor 1 1 0 1', 'nosuch 1 1 0 1'], ['README.md 1', '__proto__ 1', 'constructor 1', 'nosuch 1'], before]);
 });

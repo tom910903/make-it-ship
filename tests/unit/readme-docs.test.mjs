@@ -131,9 +131,10 @@ test('README and docs/reference (en, ko): what the guard and questions (off by d
   assert.match(ref, /^- \*\*Questions[^\n]*a settings change or `MIS_STATE_HOME` or `HOME` prefix in the same command, direct edits of `config\.json` or switching questions off outside a run \(both asked only with the guard on\), a wrapper the guard does not follow \(`npx`, `find -exec`, `watch`, `script` and the like, not asked with the guard on either\), a program started by a tool other than Bash \(the plugin's own `python_repl`\), and hosts that run no hooks \(the Codex adapter, `disableAllHooks`\), where the approval is recorded as asked, get past it; every report lists these\./m);
   assert.match(refKo, /^- \*\*질문 설정[^\n]*같은 명령 안의 설정 변경이나 `MIS_STATE_HOME`·`HOME` 접두사, `config\.json`을 직접 고치거나 run 밖에서 질문 설정을 끄는 것\(둘 다 guard가 켜져 있을 때만 물음\), guard가 따라가지 못하는 래퍼 명령\(`npx`, `find -exec`, `watch`, `script` 등, guard가 켜져 있어도 묻지 않음\), Bash가 아닌 도구가 띄운 프로그램\(플러그인의 `python_repl`\), 훅이 돌지 않는 호스트\(Codex 어댑터, `disableAllHooks`; 승인은 물은 것으로 기록됨\)는 이 질문을 거치지 않으며, 모든 보고서에 이 목록이 나옵니다\./m);
   // G19: a guard error on a command holding an always-denied action is denied in both states; otherwise it asks with the guard on and is
-  // recorded with it off, except (G21) that with plan approval (G41: questions) on a guard error on a command naming approve still asks
-  assert.match(ref, /only the guard fails closed: a guard error on a command whose text holds an always-denied action \(a force push to `main` or `master`, a run-state write\) is denied in both states; otherwise with it on an error makes it ask, and a setting it cannot read counts as on; with it off an error is recorded for `mis doctor session` instead of asking, except that with questions on a command whose text holds the word `approve` \(it may be a plan approval\) still asks/);
-  assert.match(refKo, /guard만 실패 시 닫힌 쪽으로 동작합니다: guard 오류가 나도 명령 텍스트에 늘 막는 동작\(`main`\/`master`로 force push, run 상태 쓰기\)이 있으면 두 상태 모두 막습니다\. 그 밖에는 켜져 있으면 오류가 나도 묻고, 읽을 수 없는 설정은 켜진 것으로 봅니다\. 꺼져 있으면 묻는 대신 오류를 `mis doctor session`에 기록합니다\. 다만 질문 설정이 켜져 있으면 텍스트에 `approve`라는 단어가 있는 명령은\(계획 승인일 수 있으므로\) 여전히 묻습니다/);
+  // recorded with it off, except (G21) that with plan approval (G41: questions) on a guard error on a command naming approve still asks.
+  // run L Q21 (run 20261203-2004-2df0): the deny-only scan refuses a write of a file named .git too, and (security review r1 M1) commondir
+  assert.match(ref, /only the guard fails closed: a guard error on a command whose text holds an always-denied action \(a force push to `main` or `master`, a run-state write, a write of a file named `\.git` or `commondir`\) is denied in both states; otherwise with it on an error makes it ask, and a setting it cannot read counts as on; with it off an error is recorded for `mis doctor session` instead of asking, except that with questions on a command whose text holds the word `approve` \(it may be a plan approval\) still asks/);
+  assert.match(refKo, /guard만 실패 시 닫힌 쪽으로 동작합니다: guard 오류가 나도 명령 텍스트에 늘 막는 동작\(`main`\/`master`로 force push, run 상태 쓰기, 이름이 `\.git`이나 `commondir`인 파일 쓰기\)이 있으면 두 상태 모두 막습니다\. 그 밖에는 켜져 있으면 오류가 나도 묻고, 읽을 수 없는 설정은 켜진 것으로 봅니다\. 꺼져 있으면 묻는 대신 오류를 `mis doctor session`에 기록합니다\. 다만 질문 설정이 켜져 있으면 텍스트에 `approve`라는 단어가 있는 명령은\(계획 승인일 수 있으므로\) 여전히 묻습니다/);
   // G21 (run 20261120-1436-15e6): the reference quotes mis status's default Guard line (render.mjs); G41: the new default, with
   // questions off, as T1 built it
   assert.match(ref, /`mis status` shows both, by default `Guard: off \(approvals are recorded with no guard question; mis setup guard on turns it on\); questions: off \(mis setup questions on turns it on\)`\./);
@@ -981,4 +982,67 @@ test('both READMEs: the old planApproval values, the amended-plan exception, wha
     ['Before a command that sends content to a service outside the ones your company allows (other models, deploys, telemetry, which is off by default) the agent asks you, unless you directly asked for it in the conversation, and with the guard on the guard asks too. Their skills say company policy may forbid them.',
       '회사가 허용한 서비스 밖으로 내용을 보내는 명령(다른 모델, 배포, 기본으로 꺼진 텔레메트리) 앞에서는 사용자가 대화에서 직접 요청하지 않았다면 에이전트가 먼저 묻고, guard가 켜져 있으면 guard도 묻습니다. 해당 스킬은 회사 정책상 금지될 수 있다고 안내합니다.'],
   ]) { assert.ok(en.includes(e), `en: ${e}`); assert.ok(ko.includes(k), `ko: ${k}`); }
+});
+
+// run L Q21 and r4 §2 (c) (run 20261203-2004-2df0): the denies that stay in both states add the .git file deny (the G19 pin above names
+// it for a guard error too), and a sentence of its own right after the lasting changes outside the repository names the git configuration
+// and hooks the guard asks about when it is on, and the risks left (the .git and commondir files git writes itself, a bare repository's
+// config, ~/.gitconfig); the same code spans in both languages. Security review r1 M1: the deny names commondir, git's common-directory
+// pointer, too
+test('docs/reference (en, ko): the .git and commondir file deny stays in both states; with the guard on writes to a .git directory\'s config and hooks and a git config of a key that runs commands ask; the risks left', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const DENY = ['force push to `main`/`master`, and no file named `.git` or `commondir` is written (by a file tool, an MCP file tool or a shell command: such a file points git and `mis` at another git directory, so `mis` would write that repository\'s run state). They stop careless mistakes',
+    '`main`/`master`로 force push, 그리고 이름이 `.git`이나 `commondir`인 파일은 쓰지 않음(파일 도구, MCP 파일 도구, 셸 명령 모두. 이런 파일은 git과 `mis`를 다른 git 디렉터리로 보내므로 `mis`가 그 저장소의 run 상태를 쓰게 됨). 이 규칙들은'];
+  const GIT = ['With the guard on it also asks, as a lasting change to git configuration or hooks, before writes to a `.git` directory\'s `config`, `config.worktree` and `hooks` (anywhere in it, `worktrees/` and `modules/` included, and replacing `hooks` itself) and before a `git config` that sets `core.fsmonitor`, `core.hooksPath`, `filter.*`, `diff.*.textconv`, `diff.external`, `diff.*.command`, `merge.*.driver`, `include.path` or `includeIf.*.path` (in any letter case; also through `set`, `--add` or `--replace-all`, not `--get`, `--list` or another read), since git runs the commands they name; with it off neither asks. Not checked: the `.git` and `commondir` files git writes itself (`git init --separate-git-dir`, `git clone --separate-git-dir`, `git worktree add`), and writes to a bare repository\'s `config` or to `~/.gitconfig`.',
+    'guard가 켜져 있으면 `.git` 디렉터리의 `config`, `config.worktree`, `hooks`에 쓰기 전(그 안 어디서든, `worktrees/`와 `modules/` 포함, `hooks` 자체를 바꾸는 것도)과 `core.fsmonitor`, `core.hooksPath`, `filter.*`, `diff.*.textconv`, `diff.external`, `diff.*.command`, `merge.*.driver`, `include.path`, `includeIf.*.path`를 설정하는 `git config` 전(대소문자 무관. `set`, `--add`, `--replace-all`로도. `--get`, `--list` 같은 읽기는 아님)에도 git 설정이나 훅의 지속적 변경으로 묻습니다. git이 거기 적힌 명령을 실행하기 때문이며, 꺼져 있으면 둘 다 묻지 않습니다. 검사하지 않는 것: git이 직접 쓰는 `.git` 파일과 `commondir` 파일(`git init --separate-git-dir`, `git clone --separate-git-dir`, `git worktree add`), bare 저장소의 `config`나 `~/.gitconfig`에 쓰는 일.'];
+  assert.ok(ref.includes(DENY[0]), 'en: the .git file deny among the denies that stay'); assert.ok(refKo.includes(DENY[1]), 'ko: the .git file deny among the denies that stay');
+  assert.ok(ref.includes(`with it off none of these asks. ${GIT[0]} \`mis version\``), 'en: the git sentence right after the lasting changes outside the repository');
+  assert.ok(refKo.includes(`꺼져 있으면 이 중 아무것도 묻지 않습니다. ${GIT[1]} \`mis version\``), 'ko: the git sentence right after the lasting changes outside the repository');
+  assert.deepEqual(codeSpans(DENY[1]), codeSpans(DENY[0]), 'the deny: the same code spans in both languages');
+  assert.deepEqual(codeSpans(GIT[1]), codeSpans(GIT[0]), 'the git sentence: the same code spans in both languages');
+});
+
+// run L r4 §2 (c) (run 20261203-2004-2df0): a sub-bullet of the mis commands without prompts, right after the one on the project's own code,
+// names the repository configuration the auto-approved git commands run (fsmonitor, the clean filter of a changed tracked file: security
+// review r1 open question 1, external diff drivers, textconv: git blame runs it too), the git calls of mis that turn fsmonitor off with the
+// slowdown, and the filter drivers and hooks that still run; the same code spans
+test('docs/reference (en, ko): what the auto-approved git commands run from the repository configuration, the git calls of mis that turn fsmonitor off and their slowdown, and the filter drivers and hooks that still run', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const FSM = ['Git also runs commands that the repository\'s configuration names: the auto-approved read-only `git status`, `git diff`, `git ls-files` and `git blame` run its `core.fsmonitor`, `git status` and `git diff` the clean filter of a changed tracked file (`filter.*.clean`, `filter.*.process`), `git diff` its external diff drivers (`diff.external`, `diff.*.command`), and `git diff`, `git show`, `git log -p` and `git blame` its diff textconv (`diff.*.textconv`). `mis` turns `core.fsmonitor` off in these git calls of its own, which read the working tree: the working-tree hash (taken by `mis check`, `mis verdict`, `mis status` and the status line), the status line\'s `git status`, `mis ship`, `mis worktree add|merge`, `mis 3d assets` and `mis 3d ar`, the codebase map at session start, and the layout `mis init` proposes. In a large repository that relies on fsmonitor this can make them slower. Filter drivers (`filter.*`) and hooks still run in the git calls of `mis`.',
+    'git은 저장소 설정에 적힌 명령도 실행합니다: 자동 허용되는 읽기 전용 `git status`, `git diff`, `git ls-files`, `git blame`은 그 `core.fsmonitor`를, `git status`와 `git diff`는 바뀐 추적 파일의 clean 필터(`filter.*.clean`, `filter.*.process`)를, `git diff`는 외부 diff 드라이버(`diff.external`, `diff.*.command`)를, `git diff`, `git show`, `git log -p`, `git blame`은 diff textconv(`diff.*.textconv`)를 실행합니다. `mis`는 작업 트리를 읽는 자신의 다음 git 호출에서 `core.fsmonitor`를 끕니다: 작업 트리 해시(`mis check`, `mis verdict`, `mis status`와 상태 표시줄이 씀), 상태 표시줄의 `git status`, `mis ship`, `mis worktree add|merge`, `mis 3d assets`와 `mis 3d ar`, 세션 시작 때의 코드베이스 맵, `mis init`이 제안하는 레이아웃. 그래서 fsmonitor에 기대는 큰 저장소에서는 이 호출들이 느려질 수 있습니다. 필터 드라이버(`filter.*`)와 훅은 `mis`의 git 호출에서 여전히 실행됩니다.'];
+  assert.ok(ref.includes(`such as \`curl\`, \`wget\` or \`nc\`.\n  - ${FSM[0]}\n  - A permissions ask rule`), 'en: a sub-bullet of the mis commands without prompts, after the one on the project\'s own code');
+  assert.ok(refKo.includes(`데이터를 밖으로 보내는 명령을 모두 가려내지는 못합니다.\n  - ${FSM[1]}\n  - 입력한 그대로의 명령에 맞춰 쓴 권한 ask 규칙`), 'ko: a sub-bullet of the mis commands without prompts, after the one on the project\'s own code');
+  assert.deepEqual(codeSpans(FSM[1]), codeSpans(FSM[0]), 'the same code spans in both languages');
+});
+
+// G38 (run 20261203-2004-2df0): Before, the UI-file list of step 6 named web and XAML files only; now it adds .kt, .dart, .swift and the
+// Android layout files, the same code spans in both languages
+test('docs/reference (en, ko): the UI-file warning lists .kt, .dart, .swift and the Android layout files res/layout*/…xml', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const UI = ['When the change adds or edits UI files (`.html`, `.htm`, `.css`, `.scss`, `.sass`, `.less`, `.jsx`, `.tsx`, `.vue`, `.svelte`, `.astro`, `.xaml`, `.kt`, `.dart`, `.swift` and the Android layout files `res/layout*/…xml`) under a plan without `ui: true`, `mis verdict` (`warnings`) and `mis report` (section 6) name up to 10 of them as a warning; the verdict does not change.',
+    '`ui: true`가 아닌 계획에서 변경이 UI 파일(`.html`, `.htm`, `.css`, `.scss`, `.sass`, `.less`, `.jsx`, `.tsx`, `.vue`, `.svelte`, `.astro`, `.xaml`, `.kt`, `.dart`, `.swift`, Android 레이아웃 파일 `res/layout*/…xml`)을 추가하거나 고치면 `mis verdict`(`warnings`)와 `mis report`(6절)가 그중 최대 10개를 경고로 적습니다. 판정은 바뀌지 않습니다.'];
+  assert.ok(ref.includes(UI[0]), 'en: the UI-file list'); assert.ok(refKo.includes(UI[1]), 'ko: the UI-file list');
+  assert.deepEqual(codeSpans(UI[1]), codeSpans(UI[0]), 'the same code spans in both languages');
+});
+
+// G40 (run 20261203-2004-2df0): Before, the Status line bullet said two rows with a two-row example, its add example put `cost` after
+// `prompt` (focused has cost now) and manual check 5 said two rows; now the default is the user's five rows, the example block rendered
+// from them (renderExtras with PRESETS.focused), the same block and code spans in both languages
+test('docs/reference and docs/manual-checks (en, ko): the default status line is five themed rows with its example block, an added worktree lands after session, check 5 says five rows', () => {
+  const [ref, refKo, mc, mcKo] = ['docs/reference.md', 'docs/reference.ko.md', 'docs/manual-checks.md', 'docs/manual-checks.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const EXAMPLE = ['```', 'MIS ▸ idle · repo make-it-ship · main · +1 !2 ?1 ⇡1', 'Opus 5.5 · effort max · think · ctx ████░░░░░░ 42% · 5h ██░░░░░░░░ 23% (3h42m) · 7d ███████░░░ 71% (2d4h)',
+    'hud-work', '1h13m · prompt 1m23s · $3.46 · cache 5m 92% · +120 -35', 'skill review · 🔧42 🤖7 ⚡3 · bg 1 · agents 2 · todo 1/3 · style full', '├─ explorer 2m5s', '└─ critic 13s', '```']
+    .map((l) => `  ${l}\n`).join('');
+  const LEAD = ['- **Status line:** five themed rows by default (the `focused` preset; the session row shows only in a named session):',
+    '- **상태 표시줄:** 기본은 주제별 다섯 줄입니다(`focused` 프리셋. 세션 줄은 이름이 있는 세션에서만 보임):'];
+  const FOCUSED = ['`focused` (the default, above: `full`\'s rows without `worktree`, `agent`, `output-style`, `vim` and `apikey`)',
+    '`focused`(기본, 위 예시. `full`의 줄에서 `worktree`, `agent`, `output-style`, `vim`, `apikey`를 뺀 것)'];
+  const ADD = ['so `worktree` added to `focused` lands after `session`', '`focused`에 넣은 `worktree`는 `session` 뒤에 옴'];
+  const CHECK = ['2. In a repository without a run, the default `focused` preset shows five rows. The first starts with `MIS ▸ idle` and has the repository, branch and git status; the second the model, effort, context and plan usage; the third the session name (only in a named session: without a name the row is left out); the fourth the session time, time since the last prompt, cost, prompt cache and changed lines; the fifth recent activity and the coding style. A part shows only when it has a value.',
+    '2. run이 없는 저장소에서 기본 `focused` 프리셋은 다섯 줄을 보여 줍니다. 첫 줄은 `MIS ▸ idle`로 시작하고 저장소, 브랜치, git 상태가 있습니다. 둘째 줄에는 모델, effort, 컨텍스트, 요금제 사용량이, 셋째 줄에는 세션 이름이 있습니다(이름이 있는 세션에서만. 이름이 없으면 이 줄은 빠짐). 넷째 줄에는 세션 시간, 마지막 프롬프트 후 경과 시간, 비용, 프롬프트 캐시, 바뀐 줄 수가, 다섯째 줄에는 최근 활동과 코딩 스타일이 있습니다. 각 항목은 값이 있을 때만 나옵니다.'];
+  assert.ok(ref.includes(`\n${LEAD[0]}\n\n${EXAMPLE}`), 'en: the lead and the example block'); assert.ok(refKo.includes(`\n${LEAD[1]}\n\n${EXAMPLE}`), 'ko: the lead and the same example block');
+  assert.ok(ref.includes(FOCUSED[0]), 'en: the focused preset'); assert.ok(refKo.includes(FOCUSED[1]), 'ko: the focused preset');
+  assert.ok(ref.includes(ADD[0]), 'en: the add example'); assert.ok(refKo.includes(ADD[1]), 'ko: the add example');
+  assert.ok(mc.split('\n').includes(CHECK[0]), 'en: check 5 step 2'); assert.ok(mcKo.split('\n').includes(CHECK[1]), 'ko: check 5 step 2');
+  for (const [en, ko] of [LEAD, FOCUSED, ADD, CHECK]) assert.deepEqual(codeSpans(ko), codeSpans(en), `the same code spans in both languages: ${en}`);
 });

@@ -136,6 +136,18 @@ test('shell options with values, HEAD on main, package-manager global flags, she
   assert.equal(decide("cat <<'X'\ngit push origin y\nX"), 'allow', 'cat reads data, not a script');
 });
 
+// run L Q13 (run 20261203-2004-2df0): the delimiter is the word with its quotes removed and its escapes resolved, as bash reads it;
+// <<\EOF, <<'EOF'x, <<E'O'F, <<EO\⏎F and <<EOF\<CR> were read as \EOF, EOF, E, EO\ and EOF\, so the body never ended and hid the push
+test('a heredoc delimiter with quotes or a backslash in its word ends the body where bash does, and the command after it is seen', () => {
+  const push = 'git push --force origin main';
+  // \O stays inside "…"; \⏎ is a line continuation, also before the word or its -; \<CR> escapes the CR; a CR is a word character and a
+  // tab a blank, as for any word (unread, <<<TAB>EOF left the body's ' to swallow the push)
+  const forms = [['\\EOF', 'EOF'], ["'EOF'x", 'EOFx'], ["E'O'F", 'EOF'], ['"E\\OF"', 'E\\OF', 'EOF'], ['EO\\\nF', 'EOF'], ['EOF\\\r', 'EOF\r'],
+    ['\\\n EOF', 'EOF'], ['\\\n-EOF', 'EOF'], ['EOF\r', 'EOF\r'], ['\tEOF', 'EOF', "it's"]];
+  const got = forms.map(([form, delim, body = 'rm -rf /']) => { const src = `cat <<${form}\n${body}\n${delim}\n${push}`; return [form, argvs(src), decide(src)]; });
+  assert.deepEqual(got, forms.map(([form]) => [form, [['cat'], push.split(' ')], decide(push)]));
+});
+
 const MORE_WRAPPERS = ['xargs ', 'xargs -n 1 '];
 const MORE_CONTAINERS = [(c) => `echo start # note: careful\n${c}`, (c) => `bash -o pipefail -c '${c}'`, (c) => `bash <<'EOF'\n${c}\nEOF`];
 for (const [cmd, want] of CASES) {
@@ -204,4 +216,16 @@ test('normalize is linear in the words it strips: 50,000 repeated wrappers, keyw
     assert.deepEqual(commandsOf(pre.repeat(50000) + 'git push --force origin main').commands.map((c) => c.argv), [['git', 'push', '--force', 'origin', 'main']], pre);
     assert.ok(performance.now() - t < 2000, `${pre}: ${Math.round(performance.now() - t)} ms`);
   }
+});
+
+// run L Q21 (run 20261203-2004-2df0): an input redirect (<, <<<, <&word) reads its target, so the guard's .git rule needs the direction.
+// Before, redirects held every target and nothing told them apart; now inputs lists the input targets too, also for the commands sh -c,
+// a function body and a bare redirect give, and redirects keeps every target as before (the run-state deny, configAsk and readonly.mjs
+// read it). <> opens its file for writing, so it is no input; a dup (3<&0) has no target
+test('run L Q21: input redirect targets are listed in inputs as well, through sh -c, a function and a bare redirect; redirects keeps every target', () => {
+  const io = (src) => commandsOf(src).commands.map((c) => [c.argv[0], c.redirects, c.inputs]);
+  assert.deepEqual(io('cat < a <<< b <> c > d 2>> e <&f 3<&0'), [['cat', ['a', 'b', 'c', 'd', 'e', 'f'], ['a', 'b', 'f']]]);
+  assert.deepEqual(io("sh -c 'tr x y < a > a'"), [['tr', ['a', 'a'], ['a']], ['sh', [], []]]);
+  assert.deepEqual(io('f(){ cat < a; }; f').filter(([n]) => n === 'cat'), [['cat', ['a'], ['a']], ['cat', ['a'], ['a']], ['cat', ['a'], ['a']]]);
+  assert.deepEqual(io('< a'), [[':', ['a'], ['a']]]);
 });

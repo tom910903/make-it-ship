@@ -82,6 +82,19 @@ test('UI files added or edited under a plan without ui: true: mis verdict and mi
   assert.ok(notVerified.includes(w), notVerified);
 });
 
+// G38 (run 20261203-2004-2df0): Before, the warning knew web and XAML files only; now Kotlin, Dart and Swift files and Android layouts (an
+// .xml file in res/layout or res/layout-<qualifier>, also at the repository root) are UI files too, while an .xml file elsewhere, a .kts
+// build script and a res/values file are not. One run per kind, the three that are not UI files changed beside it.
+const NOT_UI = ['app/src/main/AndroidManifest.xml', 'app/build.gradle.kts', 'app/src/main/res/values/strings.xml'];
+for (const f of ['app/src/main/java/a/Main.kt', 'lib/main.dart', 'ios/App/ContentView.swift', 'app/src/main/res/layout/main.xml', 'app/src/main/res/layout-land/main.xml', 'res/layout/main.xml']) {
+  test(`the UI-file warning names ${f} (G38), and not an .xml file elsewhere, a .kts build script or a res/values file`, () => {
+    const dir = run({ '.make-it-ship.json': { version: 1, checks: UNIT } }, {}, 'quick');
+    write(dir, Object.fromEntries([f, ...NOT_UI].map((p) => [p, 'x\n'])));
+    const { warnings } = ok(mis(dir, ['verdict'])), [w = ''] = warnings;
+    assert.deepEqual([f, ...NOT_UI].filter((p) => w.includes(p)), [f], JSON.stringify(warnings));
+  });
+}
+
 test('a ui: true plan gets no UI-file warning', () => {
   const dir = run({ '.make-it-ship.json': { version: 1, checks: UNIT } }, UI_PLAN, 'quick');
   write(dir, { 'src/app.tsx': 'export {};\n' });

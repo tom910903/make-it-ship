@@ -17,7 +17,9 @@ export function newRunId(now = new Date()) {
 
 // §5.3. BLOCKED/CANCELLED reachable from any non-terminal state. G3 (run 20261201-1556-f925): an amended plan (mis plan set in EXECUTING
 // or VERIFYING) goes back to AWAITING_APPROVAL when it needs approval.
+// G37 (run 20261203-2004-2df0): both tables have no prototype, so toString or __proto__ is an unknown state (it threw before).
 const NEXT = {
+  __proto__: null,
   PLANNING: ['AWAITING_APPROVAL', 'EXECUTING'],
   AWAITING_APPROVAL: ['PLANNING', 'EXECUTING'],
   EXECUTING: ['VERIFYING', 'AWAITING_APPROVAL'],
@@ -25,7 +27,7 @@ const NEXT = {
 };
 export const TERMINAL = ['REPORTED', 'BLOCKED', 'CANCELLED'];
 // SPEC_CHANGES (PROPOSALS b): a code review recorded after the report reopens it; nothing else leaves a terminal state.
-const REOPEN = { REPORTED: ['VERIFYING'] };
+const REOPEN = { __proto__: null, REPORTED: ['VERIFYING'] };
 
 export function canTransition(from, to) {
   if (TERMINAL.includes(from)) return (REOPEN[from] ?? []).includes(to);

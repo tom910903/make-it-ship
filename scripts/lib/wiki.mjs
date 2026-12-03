@@ -106,7 +106,8 @@ function reindex(cwd) {
   atomicWrite(join(wikiDir(cwd), 'index.md'), lines.join('\n'));
 }
 
-const RANK = { low: 1, medium: 2, high: 3 };
+// G36 (run 20261203-2004-2df0): no prototype, so a stored toString ranks as an unknown value (2) instead of NaN, never raised
+const RANK = { __proto__: null, low: 1, medium: 2, high: 3 };
 
 /** Create a page or append-merge into the existing one (never replaces content). */
 export function ingest(cwd, { title, content, tags = [], category = 'reference', sources = [], confidence = 'medium' }) {

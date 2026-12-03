@@ -99,7 +99,7 @@ Pass: every step behaves as described.
 ## 5. Status line (HUD)
 
 1. `mis doctor` reports the status line as Make It Ship's. If it is not, put the `hud.statusLine` that `mis init` prints into `"statusLine"` in `~/.claude/settings.json`, and put the old value back after the check.
-2. In a repository without a run, the default `focused` preset shows two rows. The first starts with `MIS ▸ idle` and has the model, effort, context and plan usage; the second has the branch, git status, session time and recent activity. A part shows only when it has a value.
+2. In a repository without a run, the default `focused` preset shows five rows. The first starts with `MIS ▸ idle` and has the repository, branch and git status; the second the model, effort, context and plan usage; the third the session name (only in a named session: without a name the row is left out); the fourth the session time, time since the last prompt, cost, prompt cache and changed lines; the fifth recent activity and the coding style. A part shows only when it has a value.
 3. In a repository with a run (for example `/tmp/mc1` from check 1), the first row starts with `MIS ▸ <state> · T<done>/<total> · <checks> · <verdict>`, and the verdict matches `Verdict now` in `mis status` there.
 4. While a subagent runs, a row per subagent (`├─ <type> <time>`) appears below the others and goes away when it ends.
 5. Note your current choice with `mis hud`, then run `mis hud preset minimal`. The next refresh shows one row, with no restart. Put your choice back with `mis hud preset <name>` and the same `mis hud add` and `mis hud remove`.

@@ -1,7 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { git, makeRepo } from '../helpers.mjs';
 import { validateConfig, normalizeConfig } from '../../scripts/lib/config.mjs';
-import { layoutViolations, planLayoutErrors, renderStructure } from '../../scripts/lib/layout.mjs';
+import { layoutViolations, planLayoutErrors, proposeLayout, renderStructure } from '../../scripts/lib/layout.mjs';
 
 const BASE = { version: 1, checks: { unit: { argv: ['npm', 'test'] } } };
 const LAYOUT = { paths: ['src/**', 'tests/**', 'docs/**', '.ai/**', '*.md', 'package.json'],
@@ -110,4 +115,29 @@ test('plan phase: list the .ai/ docs the run updates in plannedFiles, and human 
   const layout = plan.split('\n').find((l) => l.includes('**Layout**'));
   assert.match(layout, /`\.ai\/decisions\.md`.*plannedFiles|plannedFiles.*`\.ai\/decisions\.md`/);
   assert.match(layout, /not a glob/);
+});
+
+/** run L r4 §2 (c) (run 20261203-2004-2df0): .git/config's core.fsmonitor names a hook that appends to a marker file and prints nothing;
+ *  git runs it when it reads the index, so a plain git status (the control) writes the marker. Returns the marker's path, removed again. */
+function fsmonitorHook(dir) {
+  const d = mkdtempSync(join(tmpdir(), 'mis-fsmonitor-')), hook = join(d, 'hook'), ran = join(d, 'ran');
+  writeFileSync(hook, `#!/bin/sh\necho "$@" >> '${ran}'\n`, { mode: 0o755 });
+  git(dir, 'config', 'core.fsmonitor', hook);
+  spawnSync('git', ['status'], { cwd: dir });
+  assert.ok(existsSync(ran), 'the control: a plain git status runs the hook');
+  rmSync(ran);
+  return ran;
+}
+// mis init (auto-approved with questions and the guard off) proposes the layout, so its git ls-files passes -c core.fsmonitor=false
+test('proposeLayout runs no core.fsmonitor hook from .git/config (a plain git status does), and still lists the tracked entries', () => {
+  const dir = makeRepo({ 'README.md': '# demo\n', 'src/a.js': '1\n' }), ran = fsmonitorHook(dir);
+  assert.deepEqual([proposeLayout(dir).paths.slice(0, 2), existsSync(ran)], [['README.md', 'src/**'], false]);
+});
+
+// G36 (run 20261203-2004-2df0): renderStructure, which mis layout write puts in .ai/structure.md, takes a purpose only from an own key
+// of layout.purposes. Before, the paths toString, constructor and __proto__ printed an inherited function or object as their purpose.
+test('G36: renderStructure prints no purpose for the paths toString, constructor and __proto__', () => {
+  const names = ['toString', 'constructor', '__proto__'], lines = renderStructure({ ...LAYOUT, paths: [...LAYOUT.paths, ...names] }).split('\n');
+  assert.deepEqual(names.map((n) => lines.find((l) => l.startsWith(`- \`${n}\``))), names.map((n) => `- \`${n}\``));
+  assert.ok(lines.includes('- `src/**` — application code'), 'an own purpose still prints');
 });

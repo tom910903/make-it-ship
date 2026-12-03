@@ -1,6 +1,6 @@
 // Small helpers shared by the M9-D command modules (argument parsing, project dirs, PATH lookup, JSON files).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoRoot } from './tree-hash.mjs';
 
@@ -36,8 +36,10 @@ export function projectDir(cwd, ...sub) {
   return d;
 }
 
+/** run N N1 (run 20261203-2004-2df0): only absolute PATH entries count. Before, a relative one (bin, ./bin, node_modules/.bin) was read
+ *  from the cwd, so a repository's own godot, blender or usdchecker ran in place of the installed one or of BLOCKED. */
 export function which(name) {
-  for (const d of (process.env.PATH ?? '').split(':')) if (d && existsSync(join(d, name))) return join(d, name);
+  for (const d of (process.env.PATH ?? '').split(':')) if (isAbsolute(d) && existsSync(join(d, name))) return join(d, name);
   return null;
 }
 

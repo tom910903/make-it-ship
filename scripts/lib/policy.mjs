@@ -30,6 +30,13 @@ const BASH_STATE = /make-it-ship\/(?:runs|current)\b/; // §7: state paths; `cd`
 const GIT_WORD = fromFirst(/\.git\//i, /^\.git\/(?:\S*\/)?make-it-ship\/(?:runs|current)\b/i);
 const BASH_STATE_GIT = { test: (s) => s.split(/\s+/).some((w) => GIT_WORD.test(w)) }; // in any letter case only under .git/ (~/Make-It-Ship/x is no state)
 const bashState = (s) => BASH_STATE.test(s) || BASH_STATE_GIT.test(s);
+// run L Q21 (run 20261203-2004-2df0): a file named .git (gitdir: <path>) points git and mis at another git directory, so mis would write
+// that repository's run state (run L probe p17): no tool or command writes one, with or without a run. Its last path component is
+// compared in any letter case, as the state patterns are; git writes its own (git init --separate-git-dir, git worktree add). Security
+// review r1 M1: a file named commondir in a git directory (or in a folder git finds as a bare repository) is the same kind of pointer,
+// to the common directory with the config, hooks and run state, so it is refused the same (git worktree add writes its own)
+const GIT_FILE = "writing a file named .git or commondir is not allowed: it points git and mis at another git directory, so mis would write that repository's run state";
+const gitName = (p) => ['.git', 'commondir'].includes(basename(p).toLowerCase());
 const MCP_WRITE = /create|update|delete|send|push|merge|upload|transition|edit|write/i;
 const CONFIG = '.make-it-ship.json';
 // The plugin's own MCP server (M7): its memory/state/wiki writes are local, not external; file rewriters are checked.
@@ -237,7 +244,8 @@ const pick = (rules) => { const rs = rules.map(attempt), r = rs.find((x) => x.de
 // --text word (what mis detach, tty start and wait run later), past assignments, keywords, wrappers with their option values and mis
 // tty send|keys <pane>. Stricter than classification: quoted text and heredoc bodies count. Its walk is linear: once the words it
 // examined after -- or --text reach 8 times the text's words plus 64, which only crafted text does, it denies. The state patterns it
-// reuses are linear too (Q13, run 20261126-1721-6473).
+// reuses are linear too (Q13, run 20261126-1721-6473). Run L Q21 (run 20261203-2004-2df0): a write of a file named .git too, a redirect
+// target or a part's write destination (scanFrom)
 const SCAN_SEP = /\$\(|[;&|\n\r(){}`]/;
 const SHELL_WORDS = /(?:[^\s'"]+|'[^']*'?|"[^"]*"?)+/g;
 const stateWord = (w) => STATE_PATH.test(w) || STATE_DIR.test(w);
@@ -246,7 +254,11 @@ export function denyScan(text, branch) {
   const t = text.replace(/\\\r?\n/g, ' '), flat = t.replace(/['"\\]/g, ''); // a line continuation joins its lines, as in bash
   if (bashState(flat)) return deny('run state is written only by mis.mjs; use `mis status` to read it');
   // a redirect target; tried from the start of each run of > | & only, so that a long run is not matched again from each of its characters
-  for (const m of flat.matchAll(/(?<![>|&])[|&]*>[>|&]*\s*([^\s;&|<>(){}`]+)/g)) if (stateWord(m[1])) return deny('run state is written only by mis.mjs');
+  // (an output one: < and <<< hold no >, <> does). Run L Q21 (run 20261203-2004-2df0): one named .git is denied too
+  for (const m of flat.matchAll(/(?<![>|&])[|&]*>[>|&]*\s*([^\s;&|<>(){}`]+)/g)) {
+    if (stateWord(m[1])) return deny('run state is written only by mis.mjs');
+    if (gitName(m[1])) return deny(GIT_FILE);
+  }
   for (const s of flat.split(/[;&|\n\r]/)) {
     const ws = s.split(/[\s(){}`]+/);
     if (ws.some((w) => /(?:^|\/)(?:rm|mv|cp|rsync|ln|tee|truncate)$/.test(w)) && ws.some(stateWord)) return deny('run state is managed only by mis.mjs (deleting or moving it destroys the run history)');
@@ -279,14 +291,25 @@ function scanFrom(ws, i, branch) {
   const c = ws.slice(i);
   c[0] = c[0].split('/').pop();
   const g = gitSub(c), push = g?.sub === 'push' ? classifyPush(g.rest, { currentBranch: branch }) : null;
-  return push?.decision === 'deny' ? push : null;
+  if (push?.decision === 'deny') return push;
+  // run L Q21 (run 20261203-2004-2df0): a write destination named .git, as classify() collects it but with no file-system reads (a cp,
+  // mv, ln, install, rsync or scp into a directory only when its last word ends with /), from the words without their redirects (judged
+  // above), to the end and again up to a later -- or --text (mis wait auto --text '<cmd>' -- …). shellTargets spreads its words, which
+  // throws past about 120,000 of them: the scan's other denies still run then
+  const end = c.findIndex((w, k) => k > 0 && (w === '--' || w === '--text'));
+  const named = (x) => { try { return gitTargets(x.filter((w, k) => !/^\d*(?:[<>]|&>)/.test(w) && !/^\d*(?:[<>]+[|&]?|&>>?)$/.test(x[k - 1] ?? '')), [], null).some(gitName); } catch { return false; } };
+  return named(c) || (end > 0 && named(c.slice(0, end))) ? deny(GIT_FILE) : null;
 }
 /** G19: what guard.mjs's catch still denies once classify() threw: the deny-only scan of a Bash command; for another tool, any string
- *  of its input (every key, nested objects and arrays as bounded as mcpPathsDeep walks them) that is the run state, against cwd. */
+ *  of its input (every key, nested objects and arrays as bounded as mcpPathsDeep walks them) that is the run state, against cwd, and
+ *  (run L Q21) a path-like key's value named .git. */
 export function denyOnError(input, branch) {
   const ti = input.tool_input ?? {}, cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   if (input.tool_name === 'Bash') return denyScan(String(ti.command ?? ''), branch);
-  return mcpPathsDeep(ti, /^/).some((p) => stateWord(resolve(cwd, p))) ? deny('run state is written only by mis.mjs') : null;
+  if (mcpPathsDeep(ti, /^/).some((p) => stateWord(resolve(cwd, p)))) return deny('run state is written only by mis.mjs');
+  // run L Q21 (run 20261203-2004-2df0): a path named .git under a path-like key (a file tool's path, an MCP writer's destination; not a
+  // move's source, a content or a pattern), read as the file tools read it, with no real-path lookup
+  return mcpPathsDeep(ti).some((p) => gitName(toolPath(p, cwd))) ? deny(GIT_FILE) : null;
 }
 
 /** G19 (run 20261120-1436-15e6): whenever something throws during a classification, the deny-only scan of its own text runs and its
@@ -403,7 +426,7 @@ function classifyCommands(cmd, ctx, cwd) {
   const attended = /attended/i.test(cmd), openai = /\bMIS_OPENAI_BASE_URL=(\S+)/.exec(text)?.[1], misVars = new Set();
   for (const s of text.split(/[;&|\n]/)) for (const v of s.slice(0, s.lastIndexOf('mis.mjs') + 1).matchAll(/(?<![^\s(])(\w+)\+?=/g)) misVars.add(v[1]);
   const hidden = commands.some(({ env: e = [] }) => e.some((x) => /^[A-Za-z_]\w*=$/.test(x))); // an empty-valued X=, for an empty program word below
-  for (const { argv: raw, redirects, env = [], chdir } of commands) {
+  for (const { argv: raw, redirects, inputs, env = [], chdir } of commands) {
     const { argv: ws, dropped } = joined(raw);
     if (['cd', 'pushd', 'popd'].includes(ws[0])) {
       if (ws[0] === 'cd' && ws[1] && ws[1] !== '-' && !/[$`]/.test(ws[1])) dir = resolve(dir, ws[1].replace(/^~/, homedir())); else lost = true;
@@ -431,7 +454,7 @@ function classifyCommands(cmd, ctx, cwd) {
     let r = pick([() => careful(ws, ctx, dir, functions), () => otherModelTeam(m, team), () => browserLaunchOverride(m, launch), () => misInner(m, skill, ctx, dir),
       () => storedMis(m, ctx, dir, openai, env, lost || chdir || (dir !== cwd && !existsSync(dir))), () => externalMis(m, dir, openai, env), () => unresolvedSub(m, positional, ctx.activeRun),
       () => hiddenUnattended(m, fromVar, attended), () => outsideRepoMis(misSub(ws, functions)), () => lastingChange(ws, misSub(ws, functions), xargs, redirects, dir, ctx),
-      () => (ctx.activeRun ? runOnly(ws, ctx, functions) : allow)]);
+      () => gitFile(ws, redirects, inputs, dir), () => (ctx.activeRun ? runOnly(ws, ctx, functions) : allow)]);
     // bash and zsh drop an empty unquoted expansion: '' here or $X that this command sets empty anywhere, and before the program or
     // between git and its subcommand also a word that may be empty (unexpanded, G12). A careful rule's deny on the words without them
     // wins (G18); the other rules keep the words (mis $S plan with S=(approve) still asks as before)
@@ -921,6 +944,11 @@ const under = (p, d) => (p + sep).startsWith(d + sep);
 // odd-case names like ~/.claude/Settings.json; detect the volume's case rule if that ever matters.
 const lc = (p) => p.toLowerCase();
 const CLAUDE_MD = /^claude(?:\.local)?\.md$/;
+// run L r4 §2 (c) (run 20261203-2004-2df0): git runs what a .git directory's config and config.worktree name (core.fsmonitor at each
+// index read, filters, textconv and merge drivers) and its hooks, anywhere in it (worktrees/<name>/, modules/<name>/): config files, the
+// hooks folder and what is under it. Tried once, from the first .git/ segment, so a word of 48,000 .git/ stays linear (Q13); the reason
+// ends in GIT_RUNS, which lastingChange reads to name git configuration, not a change outside this repository
+const GIT_CONFIG = fromFirst(/(?:^|\/)\.git\//, /^\/?\.git\/(?:[^]*\/)?(?:config(?:\.worktree)?$|hooks(?:\/|$))/), GIT_RUNS = ': git runs the commands it names';
 function protectedFile(abs, repoRoot) {
   const home = lc(homedir()), mh = lc(homeDir()), cds = [...new Set([claudeDir(), join(homedir(), '.claude')].flatMap((c) => [lc(c), lc(real(c))]))];
   for (const shown of new Set([abs, real(abs)])) {
@@ -933,6 +961,7 @@ function protectedFile(abs, repoRoot) {
     if (CLAUDE_MD.test(name) && !under(p, lc(real(repoRoot)))) return `${shown} is a ${basename(shown)} outside this repository (instructions for other sessions)`;
     // G13: the home itself too, since moving or removing it takes config.json and the guard setting with it
     if (p === mh || p === join(mh, 'config.json') || under(p, join(mh, 'skills')) || p === join(mh, 'trusted-repos.json')) return `${shown} is Make It Ship user configuration (applies to every repository)`;
+    if (GIT_CONFIG.test(p)) return `${shown} is a repository's git configuration or a hook${GIT_RUNS}`;
   }
   return null;
 }
@@ -964,7 +993,7 @@ function shellTargets(ws, redirects, dir) {
   // a copy or move into a directory writes dest/<basename of each source>
   const intoDir = (dest, srcs) => {
     let isDir = dest.endsWith('/');
-    try { isDir ||= statSync(resolve(dir, expandHome(dest))).isDirectory(); } catch { /* not there: a file name */ }
+    try { isDir ||= dir !== null && statSync(resolve(dir, expandHome(dest))).isDirectory(); } catch { /* not there: a file name */ } // dir null: no reads (denyScan)
     return isDir ? srcs.map((a) => join(dest, basename(a))) : [];
   };
   const valueOf = (short, long) => rest.flatMap((w, i) => (new RegExp(`^-[a-zA-Z]*${short}$`).test(w) ? [rest[i + 1]] : w === long ? [rest[i + 1]] : w.startsWith(`${long}=`) ? [w.slice(long.length + 1)] : []));
@@ -978,6 +1007,37 @@ function shellTargets(ws, redirects, dir) {
   else if (n === 'wget') t.push(...valueOf('O', '--output-document'));
   else if (n === 'patch') t.push(...args);
   return t.filter(Boolean);
+}
+
+/** Run L Q21 (run 20261203-2004-2df0): the write destinations the .git rule judges: shellTargets' (dir null: no file-system reads)
+ *  without rm's and truncate's arguments, mv's sources (mv is read as cp), sed's script (its -e, -f, --expression or --file value, else
+ *  its first word: an empty one is BSD's -i '' suffix), perl's -e values and rsync's patterns and lists (--exclude .git src/ dst/) */
+function gitTargets(ws, outs, dir) {
+  const [n, ...rest] = ws;
+  if (n === 'rm' || n === 'truncate') return outs;
+  const value = { __proto__: null, sed: /^-[nrsuzEa]*[ef]$|^--(?:expression|file)$/, perl: /^-[acnpsStTuUvwWXl]*[eE]$/, rsync: /^(?:-f|--(?:exclude|include|filter|exclude-from|include-from|files-from))$/ }[n];
+  const drop = new Set(value ? rest.flatMap((w, i) => (value.test(w) ? [i + 1] : [])) : []);
+  if (n === 'sed' && !rest.some((w) => /^-[nrsuzEa]*[ef]|^--(?:expression|file)(?:=|$)/.test(w))) drop.add(rest.findIndex((w) => w && !w.startsWith('-')));
+  return shellTargets([n === 'mv' ? 'cp' : n, ...rest.filter((_, i) => !drop.has(i))], outs, dir);
+}
+/** Run L Q21: a write whose destination is named .git, an input redirect's target (inputs, shell.mjs) not counting */
+function gitFile(ws, redirects, inputs = [], dir) {
+  let j = 0; // inputs is a subsequence of redirects, so one pass drops each input target once (tr a b < x > x still writes x)
+  const outs = redirects.filter((t) => (t === inputs[j] ? (j++, false) : true));
+  return gitTargets(ws, outs, dir).some(gitName) ? deny(GIT_FILE) : allow;
+}
+
+// run L r4 §2 (c) (run 20261203-2004-2df0): keys, in any letter case, whose value git runs or reads as more configuration: at each index
+// read (fsmonitor, filters), at a commit or checkout (hooks), in a diff (textconv and diff drivers) or merge (merge drivers), or an include
+const GIT_RUN_KEY = /^(?:core\.(?:fsmonitor|hookspath)|filter\..+|diff\.(?:external|.+\.(?:textconv|command))|merge\..+\.driver|include\.path|includeif\..+\.path)$/;
+/** The key a git config command sets to a value (the old form, set, --add, --replace-all, any scope or --file) when it is one of these:
+ *  such a key followed by another word, so that option values (--file f, --type t) need no list; null for a read or unset form */
+function gitConfigKey(ws) {
+  const g = gitSub(ws);
+  if (g?.sub !== 'config') return null;
+  const words = g.rest.filter((w) => !w.startsWith('-'));
+  if (['get', 'list', 'unset', 'rename-section', 'remove-section', 'edit'].includes(words[0]) || g.rest.some((w) => /^(?:--(?:get(?:-[\w-]+)?|list|unset(?:-all)?|rename-section|remove-section|edit)|-[le])$/.test(w))) return null;
+  return words.find((w, i) => i + 1 < words.length && GIT_RUN_KEY.test(lc(w))) ?? null;
 }
 
 function lastingChange(ws, m, xargs, redirects, dir, ctx) {
@@ -1006,10 +1066,13 @@ function lastingChange(ws, m, xargs, redirects, dir, ctx) {
       const verb = key === 'plugin marketplace' ? cl[i + 2] : cl[i + 1];
       if (CLAUDE_CHANGES[key]?.includes(verb)) return `claude ${key} ${verb} changes your Claude Code configuration for every session`;
     }
+    const key = gitConfigKey(ws);
+    if (key) return `git config sets ${show(key, 80)}${GIT_RUNS}`;
     for (const p of shellTargets(ws, redirects ?? [], dir)) { const w = protectedFile(resolve(dir, expandHome(p)), ctx.sessionRoot ?? ctx.repoRoot); if (w) return w; }
     return null;
   })();
-  const r = why ? ask(`${why} — a lasting change outside this repository; needs your approval`) : allow;
+  // run L r4 §2 (c): git configuration (the repository's, or yours with git config --global) and hooks are no change outside this repository
+  const r = why ? ask(`${why} — a lasting change ${why.endsWith(GIT_RUNS) ? 'to git configuration or hooks' : 'outside this repository'}; needs your approval`) : allow;
   // G21, G41: a key the guard cannot read ($K) may be questions or planApproval: in a run its ask (a key the guard cannot check) carries the marker
   return marked(r, ctx.activeRun && r.decision === 'ask' && m?.[0] === 'config' && m[1] === 'set' && /[$`{*?[\s]/.test(m[2] ?? ''));
 }
@@ -1077,6 +1140,7 @@ export function classify(input, ctx) {
     // as Claude Code's file tools read it (toolPath): $HOME/x is a literal path under cwd (G13: ~/.make-it-ship/config.json is the protected file)
     const abs = toolPath(p, cwd);
     if (STATE_PATH.test(abs) || STATE_PATH.test(realish(abs))) return deny('run state is written only by mis.mjs'); // also through a link to .git
+    if (gitName(abs) || gitName(realish(abs))) return deny(GIT_FILE); // run L Q21: also through a link to a path named .git
     if (ctx.freezeDir && outsideFreeze(abs, ctx.freezeDir)) return deny(`edits are frozen to ${ctx.freezeDir} (run mis unfreeze to lift)`);
     if (isStored(abs)) return storedWrite(abs, ti.content ?? ti.new_string ?? ti.edits?.map((e) => e.new_string).join(' | ') ?? ti.new_source);
     if (ctx.debugScope?.length && outsideScope(abs, ctx.debugScope)) return ask(`${abs} is outside the debug scope (${ctx.debugScope.join(', ')}); a fix outside the hypothesis widens the change (mis debug scope --clear to lift)`);
@@ -1104,6 +1168,8 @@ export function classify(input, ctx) {
   // counts here (moving the run state away destroys it), not for the protected-file asks below (a source is only read there)
   const moved = writer || ownWrites ? mcpPathsDeep(ti, /path|file|dest|target|uri|url|source|src|from/i) : [];
   if ((own === null ? writer : ownWrites) && moved.some((p) => STATE_DIR.test(resolve(cwd, p)) || STATE_DIR.test(realish(resolve(cwd, p))))) return deny('run state is written only by mis.mjs');
+  // run L Q21 (run 20261203-2004-2df0): nor a file named .git, by the paths it writes (a move's or copy's source is only read)
+  if ((own === null ? writer : ownWrites) && deep.some((p) => gitName(resolve(cwd, p)) || gitName(realish(resolve(cwd, p))))) return deny(GIT_FILE);
   // freeze (a deny) before the protected-file and stored-file asks, as for Write and Edit (final review 1B, scan a): the own
   // rewriters ast_grep_replace and lsp_rename are MCP writers too
   if (ownWrites && ctx.freezeDir) {

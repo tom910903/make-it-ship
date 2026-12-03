@@ -152,3 +152,12 @@ test('a fresh empty lock is kept even when the filesystem reuses the old inode n
   assert.equal(reclaimLock(lock, '', statSync(lock).ino), true);
   assert.ok(!_ex(lock), 'a still-old empty lock is reclaimed');
 });
+
+// G37 (run 20261203-2004-2df0): the transition tables have no prototype. Before, canTransition from toString, constructor or __proto__
+// threw ("includes is not a function") for every target but BLOCKED and CANCELLED; now each answers as the unknown state NOPE does.
+test('G37: canTransition from toString, constructor or __proto__ answers as from the unknown state NOPE', () => {
+  const targets = ['PLANNING', 'AWAITING_APPROVAL', 'EXECUTING', 'VERIFYING', 'REPORTED', 'BLOCKED', 'CANCELLED', 'NOPE', 'toString', 'constructor', '__proto__'];
+  const answers = (from) => targets.map((to) => canTransition(from, to));
+  assert.deepEqual(answers('NOPE'), targets.map((to) => to === 'BLOCKED' || to === 'CANCELLED'));
+  for (const name of ['toString', 'constructor', '__proto__']) assert.deepEqual(answers(name), answers('NOPE'), name);
+});

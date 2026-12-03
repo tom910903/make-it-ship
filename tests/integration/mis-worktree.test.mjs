@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, write, mis, git, GUARD, passingReview } from '../helpers.mjs';
 
@@ -40,6 +41,31 @@ test('parallel: independent tasks in isolated worktrees, merged back', () => {
   assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'A\n');
   assert.equal(readFileSync(join(dir, 'b.txt'), 'utf8'), 'B\n');
   assert.ok(!existsSync(w1), 'worktree removed after merge');
+});
+
+/** run L r4 §2 (c) (run 20261203-2004-2df0): .git/config's core.fsmonitor names a hook that appends to a marker file and prints nothing;
+ *  git runs it when it reads the index, so a plain git status (the control) writes the marker. Returns the marker's path, removed again. */
+function fsmonitorHook(dir) {
+  const d = mkdtempSync(join(tmpdir(), 'mis-fsmonitor-')), hook = join(d, 'hook'), ran = join(d, 'ran');
+  writeFileSync(hook, `#!/bin/sh\necho "$@" >> '${ran}'\n`, { mode: 0o755 });
+  git(dir, 'config', 'core.fsmonitor', hook);
+  spawnSync('git', ['status'], { cwd: dir });
+  assert.ok(existsSync(ran), 'the control: a plain git status runs the hook');
+  rmSync(ran);
+  return ran;
+}
+// mis worktree add|merge run with no prompt, so gitOut and gitTry (with the git they start) pass -c core.fsmonitor=false
+test('worktree add and merge run no core.fsmonitor hook from .git/config (a plain git status does)', () => {
+  const dir = setup([{ id: 'T1', title: 'a', acceptance: ['a'], files: ['a.txt'] }]);
+  let ran = fsmonitorHook(dir);
+  const w1 = ok(mis(dir, ['worktree', 'add', 'T1'])).path;
+  assert.equal(existsSync(ran), false, 'worktree add ran the hook');
+  git(dir, 'config', '--unset', 'core.fsmonitor'); // the test's own git commits run it
+  work(w1, 'T1', { 'a.txt': 'A\n' });
+  ran = fsmonitorHook(dir);
+  assert.equal(ok(mis(dir, ['worktree', 'merge', 'T1'])).merged, true);
+  assert.equal(existsSync(ran), false, 'worktree merge ran the hook');
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'A\n');
 });
 
 test('conflict: overlapping edits are detected, the merge is aborted, the run stays PARTIAL', () => {

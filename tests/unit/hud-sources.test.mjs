@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitCounts, lastInput, rememberInput, repoName, transcriptStats } from '../../scripts/lib/hud-sources.mjs';
@@ -43,6 +44,23 @@ test('gitCounts is cached per directory for 5 seconds, and for a minute after gi
   try { assert.equal(gitCounts(slow, t), null, 'git over 500 ms: nothing'); } finally { process.env.PATH = path; }
   assert.equal(gitCounts(slow, t + 30_000), null, 'a slow repo is not asked again within a minute');
   assert.deepEqual(gitCounts(slow, t + 61_000), { staged: 0, modified: 0, untracked: 0, ahead: 0, behind: 0 });
+});
+
+/** run L r4 §2 (c) (run 20261203-2004-2df0): .git/config's core.fsmonitor names a hook that appends to a marker file and prints nothing;
+ *  git runs it when it reads the index, so a plain git status (the control) writes the marker. Returns the marker's path, removed again. */
+function fsmonitorHook(dir) {
+  const d = mkdtempSync(join(tmpdir(), 'mis-fsmonitor-')), hook = join(d, 'hook'), ran = join(d, 'ran');
+  writeFileSync(hook, `#!/bin/sh\necho "$@" >> '${ran}'\n`, { mode: 0o755 });
+  git(dir, 'config', 'core.fsmonitor', hook);
+  spawnSync('git', ['status'], { cwd: dir });
+  assert.ok(existsSync(ran), 'the control: a plain git status runs the hook');
+  rmSync(ran);
+  return ran;
+}
+// the status line runs by itself, so its git status passes -c core.fsmonitor=false: an agent-written hook never runs under it
+test('gitCounts runs no core.fsmonitor hook from .git/config (a plain git status does), and still counts', () => {
+  const dir = makeRepo(), ran = fsmonitorHook(dir);
+  assert.deepEqual([gitCounts(dir), existsSync(ran)], [{ staged: 0, modified: 0, untracked: 0, ahead: 0, behind: 0 }, false]);
 });
 
 

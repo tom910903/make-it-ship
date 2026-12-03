@@ -168,7 +168,7 @@ function startConfig(cwd, root) {
 }
 
 /** G41: one command running this plugin's own mis.mjs with a listed subcommand, in the exact form of run 20261202-0757-da3c (critic
- *  rounds 1-4). The heredoc is checked here, not with shell.mjs's delimiter parsing, which reads <<'MIS'x unlike bash (Q13). */
+ *  rounds 1-4). The heredoc is checked here, not with shell.mjs's delimiter parsing: only a <<'WORD' that ends the first line passes (Q13). */
 function ownMis(raw, cwd, managed) {
   if (!raw.startsWith('node ') || /[\0\r]/.test(raw)) return false;
   const lines = raw.split('\n');

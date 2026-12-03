@@ -190,3 +190,53 @@ test('G33: writer-memory char, char update, char remove, rel add, char add and c
   assert.deepEqual(unknown[1], [], 'no relationship stored');
   for (const name of ['toString', 'constructor', '__proto__']) assert.deepEqual(steps(name), unknown, name);
 });
+
+// G36 (run 20261203-2004-2df0): extractFindings keeps the evidence blocks in a table without a prototype. Before, an evidence block
+// with the id toString, constructor or __proto__ failed with "push is not a function", and a finding without one took the inherited
+// value for its evidence (constructor: Object, length 1, so no "no [EVIDENCE] block"); now each id is an unknown id, like nosuch.
+test('G36: research finding and evidence ids toString, constructor and __proto__ give the findings and problems of an unknown id', () => {
+  const finding = (id) => `[FINDING:${id}] Startup is slow\ncold start is 2.1s\n[CONFIDENCE:HIGH] five runs agree\n[/FINDING]\n`;
+  const evidence = (id) => `[EVIDENCE:${id}]\n- Command: hyperfine 'node app'\n[/EVIDENCE]\n`;
+  const shapes = (id) => [finding(id), finding(id) + evidence(id), evidence(id)]
+    .map((text) => extractFindings(text).map((f) => ({ ...f, id: f.id === id ? 'nosuch' : f.id })));
+  const unknown = shapes('nosuch');
+  assert.deepEqual(unknown.map((fs) => fs.map((f) => [f.evidence, f.problems])), [[[[], ['no [EVIDENCE] block']]], [[["- Command: hyperfine 'node app'"], []]], []]);
+  for (const name of ['toString', 'constructor', '__proto__']) assert.deepEqual(shapes(name), unknown, name);
+});
+
+// G37 (run 20261203-2004-2df0): writer-memory refuses a field named __proto__. Before, char add, char update, world set, scene add and
+// theme add took it (exit 0) and dropped it, since the assignment set the object's prototype; now each fails naming the field and saves
+// nothing. A field named constructor was and stays an own field.
+test('G37: writer-memory char add, char update, world set, scene add and theme add refuse a field named __proto__; constructor stays an own field', () => {
+  const dir = makeRepo(), file = join(dir, '.make-it-ship/writer-memory/memory.json');
+  ok(mis(dir, ['writer-memory', 'init', 'Book']));
+  ok(mis(dir, ['writer-memory', 'char', 'add', 'A']));
+  const steps = (f) => [['char', 'add', 'B', `--${f}`, '{"x":1}'], ['char', 'update', 'A', f, '{"x":1}'], ['world', 'set', f, '{"x":1}'],
+    ['scene', 'add', 'Roof', `--${f}`, '{"x":1}'], ['theme', 'add', 'hope', `--${f}`, '{"x":1}']];
+  const saved = readFileSync(file, 'utf8');
+  for (const a of steps('__proto__')) {
+    const r = mis(dir, ['writer-memory', ...a]);
+    assert.deepEqual([r.code, r.err], [1, 'mis writer-memory: a field cannot be named __proto__\n'], a.join(' '));
+  }
+  assert.equal(readFileSync(file, 'utf8'), saved, 'nothing saved');
+  for (const a of steps('constructor')) ok(mis(dir, ['writer-memory', ...a]));
+  const m = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual([m.characters.B, m.characters.A, m.world.constructor, m.scenes[0].constructor, m.themes[0].constructor],
+    [{ constructor: { x: 1 } }, { constructor: { x: 1 } }, { x: 1 }, { x: 1 }, { x: 1 }]);
+});
+
+// run H Q8 (run 20261203-2004-2df0): writer-memory loads only characters that are a plain object. Before, a string spread into one
+// character per letter, an array into one per item, and null, a number or no characters into none, and the command went on (char add
+// saved the result); now every command fails naming the file and saves nothing.
+test('run H Q8: writer-memory refuses a memory.json whose characters is a string, an array, null, a number or missing', () => {
+  const dir = makeRepo(), file = join(dir, '.make-it-ship/writer-memory/memory.json');
+  ok(mis(dir, ['writer-memory', 'init', 'Book']));
+  const good = JSON.parse(readFileSync(file, 'utf8'));
+  for (const characters of ['Saerang', ['Saerang'], null, 7, undefined]) {
+    const text = JSON.stringify({ ...good, characters });
+    writeFileSync(file, text);
+    const r = mis(dir, ['writer-memory', 'char', 'add', 'Haerang']);
+    assert.deepEqual([r.code, r.err, readFileSync(file, 'utf8')],
+      [1, `mis writer-memory: characters in ${file} is not an object {name: fields}; fix the file or restore a backup\n`, text], JSON.stringify(characters) ?? 'missing');
+  }
+});

@@ -105,14 +105,15 @@ function reducedMotion([sub], cwd, serial) {
   if (!['on', 'off', 'status'].includes(sub)) fail('usage: mis android reduced-motion on|off|status [--serial <serial>]');
   const sh = (...a) => { const r = adb(['-s', serial, 'shell', 'settings', ...a]); if (r.status !== 0) fail(`adb settings failed: ${String(r.stderr).trim()}`); return r.stdout.trim(); };
   const read = () => Object.fromEntries(SCALES.map((k) => [k, sh('get', 'global', k)]));
-  const saved = readHome('android-motion.json', {}) ?? {};
+  // own keys, as mis ios reduced-motion (G36, run 20261203-2004-2df0): with --serial toString, on saved nothing and off put undefined
+  const all = readHome('android-motion.json', {}) ?? {}, saved = Object.hasOwn(all, serial) ? all[serial] : null;
   if (sub === 'on') {
-    if (!saved[serial]) writeHome('android-motion.json', { ...saved, [serial]: read() });
+    if (!saved) writeHome('android-motion.json', { ...all, [serial]: read() });
     for (const k of SCALES) sh('put', 'global', k, '0');
   } else if (sub === 'off') {
-    const back = saved[serial] ?? Object.fromEntries(SCALES.map((k) => [k, '1.0']));
+    const back = saved ?? Object.fromEntries(SCALES.map((k) => [k, '1.0']));
     for (const k of SCALES) back[k] === 'null' ? sh('delete', 'global', k) : sh('put', 'global', k, back[k]);
-    const { [serial]: _, ...rest } = saved;
+    const { [serial]: _, ...rest } = all;
     writeHome('android-motion.json', rest);
   }
   const scales = read();

@@ -4,6 +4,8 @@
 
 // Redirection operator in argv: a value no word can equal, so a quoted '>' stays a literal word (M9 r2 D1).
 const REDIR = Symbol('redirect');
+// run L Q21 (run 20261203-2004-2df0): an input redirect (<, <<<, <&word) reads its target: listed in inputs as well as in redirects
+const INPUT = Symbol('input redirect');
 
 /**
  * @returns {{commands: {argv: string[]}[], text: string, functions: Map<string,string>, vars: Map<string,string>}}
@@ -133,11 +135,18 @@ export function parseShell(src, depth = 0) {
     if (c === '<' && src[i + 1] === '<' && src[i + 2] !== '<') {
       endWord();
       let j = i + 2;
+      // run L Q13: a \⏎ before the - or the word is dropped and a tab skipped like a space, as bash does (<<\⏎-EOF is <<-EOF; zsh reads
+      // -EOF, running nothing after it)
+      while (src.startsWith('\\\n', j)) j += 2;
       const strip = src[j] === '-';
       if (strip) j++;
-      while (src[j] === ' ') j++;
-      const m = src.slice(j).match(/^(['"]?)([^\s'";|&<>()]+)\1/);
-      if (m) { pendingHeredocs.push({ delim: m[2], strip, argvRef: argv }); text += src.slice(i + 1, j + m[0].length); i = j + m[0].length - 1; }
+      while (src[j] === ' ' || src[j] === '\t' || src.startsWith('\\\n', j)) j += src[j] === '\\' ? 2 : 1;
+      // run L Q13 (run 20261203-2004-2df0): the word with its quotes removed and its escapes resolved, as bash reads it (<<\EOF, <<'EOF'x,
+      // <<E'O'F, <<EO\⏎F: EOF, EOFx, EOF, EOF; in "…" only \$ \` \" \\ \⏎ are escapes: <<"E\OF" is E\OF), ended as any word is (not at a
+      // CR). shortcut: $'…', $"…" and $( ) in the word are still read otherwise and can hide what follows the body; upgrade with the $'…'
+      // decoder and matchParen above
+      const m = src.slice(j).match(/^(?:'[^']*'|"(?:\\[^]|[^"\\])*"|\\[^]|[^ \t\n'"\\;|&<>()])+/);
+      if (m) { const delim = m[0].replace(/'([^']*)'|"((?:\\[^]|[^"\\])*)"|\\\n|\\([^])/g, (_, q, d, e) => q ?? e ?? d?.replace(/\\\n|\\(["\\$`])/g, (_, x) => x ?? '') ?? ''); pendingHeredocs.push({ delim, strip, argvRef: argv }); text += src.slice(i + 1, j + m[0].length); i = j + m[0].length - 1; }
       continue;
     }
     if (c === '>' || c === '<' || (c === '&' && src[i + 1] === '>')) {
@@ -146,13 +155,14 @@ export function parseShell(src, depth = 0) {
       endWord();
       let j = i + 1;
       while (src[j] === '>' || src[j] === '<') j++;
+      const input = c === '<' && !src.slice(i, j).includes('>'); // <> opens its file for writing
       if (src[j] === '|') j++;
       const dup = src[j] === '&' && /^[0-9-]/.test(src[j + 1] ?? '');
       if (src[j] === '&') j++;
       if (dup) while (/[0-9-]/.test(src[j] ?? '')) j++;
       text += src.slice(i + 1, j);
       i = j - 1;
-      if (!dup) argv.push(REDIR);
+      if (!dup) argv.push(input ? INPUT : REDIR);
       continue;
     }
     if (c === ';' || c === '|' || c === '&' || c === '(' || c === ')') {
@@ -163,11 +173,11 @@ export function parseShell(src, depth = 0) {
     word = (word ?? '') + c;
   }
   endCmd();
-  // REDIR markers separate redirection targets from argv; drop the operator and its target
+  // REDIR markers separate redirection targets from argv; drop the operator and its target (an INPUT's target goes to inputs too)
   for (const cmd of commands) {
     const out = [];
     for (let k = 0; k < cmd.argv.length; k++) {
-      if (cmd.argv[k] === REDIR) { cmd.redirects ??= []; if (typeof cmd.argv[k + 1] === 'string') cmd.redirects.push(cmd.argv[++k]); continue; }
+      if (cmd.argv[k] === REDIR || cmd.argv[k] === INPUT) { const input = cmd.argv[k] === INPUT; cmd.redirects ??= []; if (typeof cmd.argv[k + 1] === 'string') { cmd.redirects.push(cmd.argv[++k]); if (input) (cmd.inputs ??= []).push(cmd.argv[k]); } continue; }
       out.push(cmd.argv[k]);
     }
     cmd.argv = out;
@@ -315,8 +325,8 @@ export function commandsOf(src, budget = { left: Infinity }, depth = 0, known = 
       for (const [k, v] of inner.functions) functions.set(k, v);
     }
     // `exec 3> f` and a bare `> f` still write f, and a bare `K=V` sets a variable (exported under `set -a`): keep them as a no-op command (`:`)
-    if (!n.argv.length) { if (c.redirects?.length || n.env?.length) out.push({ argv: [':'], redirects: c.redirects ?? [], env: n.env ?? [] }); continue; }
-    out.push({ argv: n.argv, redirects: c.redirects ?? [], env: n.env ?? [], chdir: n.chdir });
+    if (!n.argv.length) { if (c.redirects?.length || n.env?.length) out.push({ argv: [':'], redirects: c.redirects ?? [], inputs: c.inputs ?? [], env: n.env ?? [] }); continue; }
+    out.push({ argv: n.argv, redirects: c.redirects ?? [], inputs: c.inputs ?? [], env: n.env ?? [], chdir: n.chdir });
     if (functions.has(n.argv[0]) && depth < 5 && budget.left >= 0) {
       const inner = commandsOf(functions.get(n.argv[0]), budget, depth + 1, functions).commands, args = n.argv.slice(1);
       // what "$@" or "$*" (all of the call's arguments) and $N (one of them) copy into the body is spent before it is made, like
@@ -327,7 +337,7 @@ export function commandsOf(src, budget = { left: Infinity }, depth = 0, known = 
       for (const ic of inner) {
         if ((budget.left -= ic.argv.reduce((k, w) => k + spend(w), 0)) < 0) break;
         const argv = normalize(substitute(ic.argv, args), new Map()).argv;
-        if (argv.length) out.push({ argv, redirects: ic.redirects, env: ic.env ?? [] });
+        if (argv.length) out.push({ argv, redirects: ic.redirects, inputs: ic.inputs, env: ic.env ?? [] });
       }
     }
   }

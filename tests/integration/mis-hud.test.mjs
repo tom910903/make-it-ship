@@ -75,14 +75,15 @@ test('full: every part in five themed rows (user layout 2026-11-17), the MIS seg
   assert.match(second, /^Opus · effort high · /);
 });
 
-test('the default status line (no config) is the focused preset: model and usage first, then git and session parts', () => {
+// G40 (run 20261203-2004-2df0): before, model and usage led and git and session parts followed on row 2
+test('the default status line (no config) is the focused preset: the user\'s five rows, git first, then model and usage, session, time and cost, activity; a row with nothing to show is left out', () => {
   const dir = makeRepo(), { h } = fresh();
   const input = { cwd: dir, session_id: 'S', model: { display_name: 'Opus' }, effort: { level: 'max' }, context_window: { used_percentage: 42 },
     rate_limits: { five_hour: { used_percentage: 23 }, seven_day: { used_percentage: 41 } }, cost: { total_cost_usd: 1.5, total_duration_ms: 2_520_000, total_lines_added: 3 } };
-  assert.equal(statusline(h, input), 'MIS ▸ idle · Opus · effort max · ctx ████░░░░░░ 42% · 5h ██░░░░░░░░ 23% · 7d ████░░░░░░ 41%\nmain · 42m\n');
+  assert.equal(statusline(h, input), 'MIS ▸ idle · main\nOpus · effort max · ctx ████░░░░░░ 42% · 5h ██░░░░░░░░ 23% · 7d ████░░░░░░ 41%\n42m · $1.50 · +3 -0\nstyle full\n');
   writeFileSync(join(dir, 'new.txt'), 'x');
   rmSync(join(h, 'hud-git.json')); // past the 5-second git status cache
-  assert.equal(statusline(h, input).split('\n')[1], 'main · ?1 · 42m', 'git changes next to the branch');
+  assert.equal(statusline(h, input).split('\n')[0], 'MIS ▸ idle · main · ?1', 'git changes next to the branch');
 });
 
 test('mis config set checks the preset and the parts', () => {
@@ -120,6 +121,7 @@ test('the hud skill walks through presets and groups from one mis hud call, with
   const t = readFileSync(join(ROOT, 'skills', 'hud', 'SKILL.md'), 'utf8');
   for (const re of [/Run `mis hud` once/, /AskUserQuestion/, /`mis hud preset <name>` first/, /`mis hud add …`/, /`mis hud remove …`/, /`mis hud set /, /"Other"/, /four/, /Never ask them to type a part name/]) assert.match(t, re);
   assert.match(t, /`full`[^\n]*every part in five themed rows/);
+  assert.match(t, /`focused`, the default, is those rows without `worktree`, `agent`, `output-style`, `vim` and `apikey`/, 'G40: the focused rows');
   assert.match(t, /^6\. [^\n]*run where the MIS run segment goes[^\n]*without `run` the segment leads row 1/m, 'step 6');
   assert.match(t, /^- `run` places the MIS run segment[^\n]*without it the segment leads row 1/m, 'notes');
 });

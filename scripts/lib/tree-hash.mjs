@@ -10,6 +10,11 @@ export const REPORT_DIR = 'docs/make-it-ship';
 // Everything else there is written by mis itself (reports, ledgers, retros) and stays out, or reporting would stale it.
 export const INPUT_DIRS = ['plans', 'specs'].map((d) => `${REPORT_DIR}/${d}`);
 
+// run L r4 §2 (c) (run 20261203-2004-2df0): fsmonitor off in every call that reads the index here: the tree hash runs with no prompt
+// (mis check, verdict, status) and by itself (the status line), so a core.fsmonitor hook an agent wrote into .git/config must not run
+// under it. repoRoot's rev-parse reads no index, so it keeps its plain form and git's error message (mis qa and others quote it).
+const git = (args, opts) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], opts);
+
 // stderr is captured (kept in the error), never inherited: hooks outside a repository must not print git's fatal line.
 export const repoRoot = (cwd) => execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
 
@@ -19,11 +24,11 @@ export function treeHash(cwd) {
   const env = { ...process.env, GIT_INDEX_FILE: join(tmp, 'index') };
   try {
     // not an exclude pathspec: naming a gitignored REPORT_DIR there makes git add exit 1
-    execFileSync('git', ['add', '-A', '--', '.'], { cwd: top, env, stdio: 'pipe' });
-    execFileSync('git', ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', REPORT_DIR], { cwd: top, env, stdio: 'pipe' });
+    git(['add', '-A', '--', '.'], { cwd: top, env, stdio: 'pipe' });
+    git(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', REPORT_DIR], { cwd: top, env, stdio: 'pipe' });
     const inputs = INPUT_DIRS.filter((d) => existsSync(join(top, d))); // a pathspec that matches nothing is fatal
-    if (inputs.length) execFileSync('git', ['add', '-A', '-f', '--', ...inputs], { cwd: top, env, stdio: 'pipe' }); // -f: inputs count even when ignored
-    return execFileSync('git', ['write-tree'], { cwd: top, env, encoding: 'utf8' }).trim();
+    if (inputs.length) git(['add', '-A', '-f', '--', ...inputs], { cwd: top, env, stdio: 'pipe' }); // -f: inputs count even when ignored
+    return git(['write-tree'], { cwd: top, env, encoding: 'utf8' }).trim();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

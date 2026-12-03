@@ -45,9 +45,10 @@ export const ONE_ROW_ITEMS = ['style', 'loop', 'frozen', 'agents', 'todo', 'bran
 
 const rows = (...r) => r.flatMap((row, i) => [...(i ? ['br'] : []), ...row.split(' ')]);
 // full holds every part but run, and its order and rows are where an added part goes (place below). agents-list makes its own rows: last.
+// G40 (run 20261203-2004-2df0): focused, the default, is the user's layout: full's rows without worktree, agent, output-style, vim and apikey.
 export const PRESETS = {
   minimal: rows('model effort fast ctx 5h 7d spend loop frozen agents todo'),
-  focused: rows('model effort fast thinking ctx 5h 7d spend', 'branch git pr worktree duration prompt skill calls loop frozen agents bg todo agents-list'),
+  focused: rows('repo branch git pr', 'model effort thinking fast ctx 5h 7d spend', 'session', 'duration prompt cost cache lines', 'skill calls bg loop agents todo frozen style agents-list'),
   full: rows('repo branch git pr', 'model effort thinking fast ctx 5h 7d spend', 'session worktree agent output-style vim apikey', 'duration prompt cost cache lines',
     'skill calls bg loop agents todo frozen style agents-list'),
 };

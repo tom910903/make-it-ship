@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { claudeDir, homeDir, readHome, writeHome } from './home.mjs';
 
 const safe = (s) => String(s || 'default').replace(/[^\w.-]/g, '_');
-// --no-optional-locks: a refresh must never hold index.lock while the user runs git
-const git = (cwd, args) => execFileSync('git', ['--no-optional-locks', ...args], { cwd, encoding: 'utf8', timeout: 500, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+// --no-optional-locks: a refresh must never hold index.lock while the user runs git. fsmonitor off (run L r4 §2 (c), run
+// 20261203-2004-2df0): the status line runs by itself, so an agent-written core.fsmonitor must not run under it
+const git = (cwd, args) => execFileSync('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], { cwd, encoding: 'utf8', timeout: 500, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
 
 const GIT_TTL = 5000, GIT_SLOW_TTL = 60000; // a repo where git status timed out is not asked again for a minute
 

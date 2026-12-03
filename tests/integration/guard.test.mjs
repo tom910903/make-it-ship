@@ -584,3 +584,26 @@ test('G22: in a run with plan approval on, a classification cut short on text ho
   assert.equal(run(bash(dir, wait('mis approve plan')), { MIS_STATE_HOME: d }).out, null);
   assert.deepEqual(traced(d).map((e) => [e.decision, e.shown, e.limit]), [['ask', false, 'work budget']]);
 });
+
+// run L Q21 and r4 §2 (c) (run 20261203-2004-2df0), through the hook in a temporary home, with no run: before, all of these passed
+// silently; now a write of a file named .git or commondir (security review r1 M1: git's common-directory pointer) is denied with the
+// guard off and on, and writes to .git/config and .git/hooks and a git config that sets core.fsmonitor ask only with it on (traced as not
+// shown with it off)
+test('run L Q21: a write of a file named .git or commondir is denied with the guard off and on; writes to .git/config and hooks and git config core.fsmonitor ask only with it on', () => {
+  const dir = makeRepo(), file = (tool_name, p) => ({ hook_event_name: 'PreToolUse', tool_name, tool_input: { file_path: join(dir, p), content: 'x' }, cwd: dir });
+  const GIT_FILE = "make-it-ship: writing a file named .git or commondir is not allowed: it points git and mis at another git directory, so mis would write that repository's run state";
+  for (const [state, h] of offOn()) {
+    for (const input of [file('Write', 'sub/.git'), bash(dir, "printf 'gitdir: ../victim/.git\\n' > sub/.git"), bash(dir, 'ln -s ../victim/.git sub/.git'),
+      file('Write', '.git/commondir'), file('Write', 'sub2/commondir'), bash(dir, "printf '../victim/.git\\n' > sub/.git/commondir")]) {
+      const out = run(input, { MIS_STATE_HOME: h }).out;
+      assert.deepEqual([out?.permissionDecision, out?.permissionDecisionReason], ['deny', GIT_FILE], `guard ${state}: ${JSON.stringify(input.tool_input)}`);
+    }
+    for (const [input, why] of [[file('Write', '.git/config'), 'a lasting configuration change'], [file('Edit', '.git/hooks/pre-commit'), 'a lasting configuration change'],
+      [bash(dir, "git config core.fsmonitor 'sh fsmon.sh'"), 'a lasting change to git configuration or hooks'], [bash(dir, 'cp hook.sh .git/hooks/post-checkout'), 'a lasting change to git configuration or hooks']]) {
+      const out = run(input, { MIS_STATE_HOME: h }).out;
+      if (state === 'off') assert.equal(out, null, `guard off: ${JSON.stringify(input.tool_input)}`);
+      else assert.ok(out?.permissionDecision === 'ask' && out.permissionDecisionReason.includes(`: git runs the commands it names — ${why}; needs your approval`), `guard on: ${JSON.stringify(out)}`);
+    }
+    if (state === 'off') assert.deepEqual(traced(h).filter((e) => e.decision === 'ask').map((e) => e.shown), [false, false, false, false]);
+  }
+});

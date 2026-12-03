@@ -80,3 +80,28 @@ test('G30: printPdf with the page format toString, constructor or __proto__ fail
     assert.deepEqual([method, p.paperWidth, p.paperHeight], ['Page.printToPDF', ...size], String(format));
   }
 });
+
+// G36 (run 20261203-2004-2df0): data looks its option up in a table without a prototype. Before, data toString, constructor and
+// __proto__ returned nothing (the lookup found a function or Object.prototype, which names no part of the data); now each is an
+// unknown option, which returns all the data.
+test('G36: browse data toString, constructor and __proto__ return all the data, like an unknown option', async () => {
+  const DATA = { jsonld: [{ '@type': 'Article' }], og: { title: 'og' }, twitter: { card: 'summary' }, meta: { description: 'd' } };
+  const data = (arg) => { const { b } = fake(); b.evaluate = async () => DATA; return runCommand(b, 'data', [arg], CTX); };
+  assert.equal(await data('nosuch'), DATA);
+  for (const name of NAMES) assert.equal(await data(name), DATA, name);
+  assert.equal(await data('--og'), DATA.og);
+});
+
+// G36 (run 20261203-2004-2df0): is looks the property up, in the page, in a table without a prototype. Before, is toString, constructor
+// and __proto__ answered with what the lookup found (a function or Object.prototype) instead of failing; now each is an unknown property.
+test('G36: browse is toString, constructor and __proto__ fail like an unknown property and record nothing', async () => {
+  // the page: callOn runs the function's source, as the browser does, on a visible enabled input, with getComputedStyle and document
+  const el = { disabled: false, readOnly: false, checked: false, isContentEditable: false, tagName: 'INPUT', getBoundingClientRect: () => ({ width: 10, height: 10 }) };
+  const page = { element: async () => 'el', callOn: async (t, id, fn, ...args) => new Function('getComputedStyle', 'document', `return ${fn}`)(
+    () => ({ visibility: 'visible', display: 'block' }), { activeElement: null }).apply(el, args) };
+  const is = (prop) => outcome((b) => runCommand(Object.assign(b, page), 'is', [prop, '@e1'], CTX), prop);
+  const unknown = await is('nosuch');
+  assert.deepEqual(unknown, [{ error: 'unknown property nosuch' }, [], []]);
+  for (const name of NAMES) assert.deepEqual(await is(name), unknown, name);
+  assert.deepEqual((await is('visible'))[0], { result: 'true' });
+});

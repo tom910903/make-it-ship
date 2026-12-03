@@ -253,6 +253,23 @@ test('reduced-motion: on sets the three animation scales to 0 and remembers them
   assert.match(mis(makeRepo(), ['android', 'reduced-motion', 'maybe'], { env: h.env }).err, /usage: mis android reduced-motion on\|off\|status/);
 });
 
+// G36 (run 20261203-2004-2df0): reduced-motion looks the serial up by own key, as mis ios reduced-motion does. Before, on with --serial
+// toString, constructor or __proto__ saved nothing (the lookup found a function or Object.prototype), and off then put the word
+// undefined into the three scales (Node 22 passes an undefined argument to adb as that word); now each saves the values it replaces and
+// off puts them back (transition_animation_scale unset again), like any serial.
+test('G36: reduced-motion on and off with --serial toString, constructor or __proto__ save and restore like any serial', () => {
+  const h = androidHome('emulator-5554 device model:sdk_gphone64'), dir = makeRepo(), file = join(h.state, 'android-motion.json');
+  const was = { window_animation_scale: '1.0', transition_animation_scale: 'null', animator_duration_scale: '1.0' };
+  for (const serial of ['nosuch', 'toString', 'constructor', '__proto__']) {
+    const run = (sub) => {
+      const r = mis(dir, ['android', 'reduced-motion', sub, '--serial', serial], { env: h.env });
+      return [r.code, r.err, r.json?.scales, existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null];
+    };
+    assert.deepEqual([run('on'), run('off')], [[0, '', { window_animation_scale: '0', transition_animation_scale: '0', animator_duration_scale: '0' }, { [serial]: was }],
+      [0, '', was, {}]], serial);
+  }
+});
+
 // G29 (run 20261126-1452-c604): mis android looks its device subcommands up by own key. Before, toString picked the device and ran
 // Object.prototype.toString (exit 0, "[object Object]"), constructor ran Object and __proto__ failed with "is not a function".
 test('G29: mis android toString, constructor and __proto__ fail with the usage, like an unknown subcommand', () => {

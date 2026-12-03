@@ -503,7 +503,7 @@ const HANDLERS = {
   async accessibility(b, tab) { return (await axTree(b, tab, { refs: false, all: true })).text; },
   async data(b, tab, args) {
     const d = await b.evaluate(tab, JS.data);
-    const pick = { '--jsonld': 'jsonld', '--og': 'og', '--twitter': 'twitter', '--meta': 'meta' }[args[0]];
+    const pick = { __proto__: null, '--jsonld': 'jsonld', '--og': 'og', '--twitter': 'twitter', '--meta': 'meta' }[args[0]]; // G36 (run 20261203-2004-2df0)
     return pick ? d[pick] : d;
   },
 
@@ -532,13 +532,14 @@ const HANDLERS = {
     if (!sel) throw USAGE_ERR('attrs <selector|@ref>');
     return b.callOn(tab, await b.element(tab, sel), function () { return Object.fromEntries([...this.attributes].map((a) => [a.name, a.value])); });
   },
+  // G36 (run 20261203-2004-2df0): the page looks the property up in a table without a prototype, so toString is an unknown property
   async is(b, tab, [prop, sel]) {
     if (!sel) throw USAGE_ERR('is <visible|hidden|enabled|disabled|checked|editable|focused> <selector|@ref>');
     return String(await b.callOn(tab, await b.element(tab, sel, 0), function (p) {
       const s = getComputedStyle(this), r = this.getBoundingClientRect();
       const visible = s.visibility !== 'hidden' && s.display !== 'none' && r.width > 0 && r.height > 0;
       const editable = !this.disabled && !this.readOnly && (this.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(this.tagName));
-      const v = { visible, hidden: !visible, enabled: !this.disabled, disabled: !!this.disabled, checked: !!this.checked, editable, focused: document.activeElement === this }[p];
+      const v = { __proto__: null, visible, hidden: !visible, enabled: !this.disabled, disabled: !!this.disabled, checked: !!this.checked, editable, focused: document.activeElement === this }[p];
       if (v === undefined) throw new Error(`unknown property ${p}`);
       return v;
     }, prop));

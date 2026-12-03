@@ -15,7 +15,9 @@ export function runTree(argv, { cwd, env, timeoutMs, maxBuffer = 64 * 1024 * 102
     const io = capture ? 'pipe' : 'ignore';
     const child = spawn(argv[0], argv.slice(1), { cwd, env, detached: true, stdio: ['ignore', io, io] });
     const out = { stdout: '', stderr: '' };
-    for (const k of ['stdout', 'stderr']) child[k]?.on('data', (d) => { if (out[k].length < maxBuffer) out[k] += d; });
+    // run J Q8 (run 20261203-2004-2df0): decoded as UTF-8 across reads. Before, each read became a string on its own, so a character
+    // split between two reads turned into U+FFFD.
+    for (const k of ['stdout', 'stderr']) child[k]?.setEncoding('utf8').on('data', (d) => { if (out[k].length < maxBuffer) out[k] += d; });
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
     const onExit = () => group('SIGKILL');
     const onSignal = (sig) => { group('SIGKILL'); process.exit(128 + SIGNALS[sig]); };

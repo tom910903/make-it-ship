@@ -12,11 +12,9 @@ test('no config: the focused preset; an unknown or prototype preset name falls b
 });
 
 test('remove drops preset parts; add puts a part next to its neighbours in the full preset, in the same row', () => {
-  assert.deepEqual(rows(resolveHudItems({ add: ['cost'] }))[1].slice(0, 8), ['branch', 'git', 'pr', 'worktree', 'duration', 'prompt', 'cost', 'skill'], 'cost: after prompt, second row');
-  assert.deepEqual(rows(resolveHudItems({ add: ['repo'] }))[1].slice(0, 2), ['repo', 'branch'], 'repo: before branch, second row');
-  assert.deepEqual(rows(resolveHudItems({ add: ['lines'] }))[1].slice(5, 8), ['prompt', 'lines', 'skill']);
-  const style = resolveHudItems({ add: ['style'] });
-  assert.deepEqual(style.slice(-3), ['todo', 'style', 'agents-list'], 'agents-list stays last');
+  // G40 (run 20261203-2004-2df0): focused has every part of full but worktree, agent, output-style, vim and apikey (its session row)
+  assert.deepEqual(rows(resolveHudItems({ add: ['worktree'] }))[2], ['session', 'worktree'], 'worktree: after session, third row');
+  assert.deepEqual(rows(resolveHudItems({ add: ['apikey', 'agent'] }))[2], ['session', 'agent', 'apikey'], 'agent and apikey: in full\'s order, whatever the order added');
   assert.deepEqual(resolveHudItems({ preset: 'minimal', add: ['git'] }), ['git', 'model', 'effort', 'fast', 'ctx', '5h', '7d', 'spend', 'loop', 'frozen', 'agents', 'todo'],
     'minimal has no git row: before the part nearest after it in full (model)');
   assert.deepEqual(resolveHudItems({ preset: 'minimal', remove: ['ctx', 'spend'] }), ['model', 'effort', 'fast', '5h', '7d', 'loop', 'frozen', 'agents', 'todo']);

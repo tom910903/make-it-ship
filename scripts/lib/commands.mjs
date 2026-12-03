@@ -644,7 +644,10 @@ function changedFiles(root, base, tree) {
   return out.split('\n').filter(Boolean).map((l) => { const [st, ...p] = l.split('\t'); return { status: st, path: p.join(' → ') }; });
 }
 
-const UI_FILE = /\.(html?|css|scss|sass|less|jsx|tsx|vue|svelte|astro|xaml)$/i;
+// G38 (run 20261203-2004-2df0): Kotlin, Dart and Swift files and Android layouts (an .xml file in res/layout or res/layout-<qualifier>)
+// are UI files too. shortcut: told by path alone, so a .kt or .swift file with no UI warns too; read content markers (@Composable,
+// import SwiftUI) if the warning proves noisy
+const UI_FILE = /\.(html?|css|scss|sass|less|jsx|tsx|vue|svelte|astro|xaml|kt|dart|swift)$|(^|\/)res\/layout[^/]*\/[^/]+\.xml$/i;
 
 /** P1: UI files the change adds or edits under a plan without ui: true. For mis verdict and mis report only (a warning, never the
  *  verdict): verdictContext serves the status line and hooks, so it runs only pathspec-narrowed diffs (dependency manifests and, G3,
@@ -798,8 +801,10 @@ function resume([runId, ...more], cwd) {
   });
 }
 
-const gitOut = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const gitTry = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+// fsmonitor off (run L r4 §2 (c), run 20261203-2004-2df0): mis worktree add|merge run with no prompt, so an agent-written core.fsmonitor
+// must not run under them (the git they start inherits it)
+const gitOut = (cwd, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitTry = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=false', ...a], { cwd, encoding: 'utf8' });
 
 function parallel([sub], cwd) {
   if (sub !== 'plan') fail('usage: mis parallel plan');

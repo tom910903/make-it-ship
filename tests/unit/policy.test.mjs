@@ -1575,3 +1575,105 @@ test('G25, Q19: builtin cd, --target-directory= values, install and a find that 
   }
   assert.deepEqual(bad, []);
 });
+
+// run L Q21 (run 20261203-2004-2df0): a file named .git (gitdir: <path>) points git and mis at another git directory, so mis would write
+// that repository's run state (run L probe p17). Before, every route below was allowed; now a write whose destination's last path
+// component is .git, in any letter case, is denied with and without a run (so in both guard states): the file tools' paths (and their
+// real paths), an MCP writer's paths, and every write destination shellTargets collects but rm's and truncate's arguments and mv's
+// sources (an input redirect is none). The deny-only scan (and denyOnError) refuses the same with no file-system reads: a function's
+// body or a directory it would stat are the forms only classify() follows. The mismatches are listed, so a run before the fix names each.
+// Security review r1 M1 (run 20261203-2004-2df0): git reads a file named commondir in a git directory as the path of its common directory
+// (config, hooks, refs, objects and mis's run state), so one written into sub/.git, into the repository's own .git or into a folder that
+// git then finds as a bare repository (HEAD and commondir) led mis to another repository's run state as a .git file does: denied the same
+const GIT_FILE = { decision: 'deny', reason: "make-it-ship: writing a file named .git or commondir is not allowed: it points git and mis at another git directory, so mis would write that repository's run state" };
+const GIT_WRITES = ["printf 'gitdir: ../victim/.git\\n' > sub/.git", "echo 'gitdir: /srv/victim/.git' >> sub/.GIT", 'cat <<EOF > sub/.git\ngitdir: ../victim/.git\nEOF', 'exec 3> sub/.git',
+  'tr a b <> sub/.git', 'tr a b < sub/.git > sub/.git', 'echo x | tee sub/.git', 'tee -a ./sub/.Git < notes', 'cp x sub/.git', 'cp x/.git sub/', 'cp -r ../victim/.git sub/', 'cp -t sub x/.git',
+  'cp --target-directory=sub x/.git', 'mv x sub/.git', 'mv x/.git sub/', 'ln -s ../victim/.git sub/.git', 'ln -sf ../victim/.git sub/', 'cd sub && ln -s ../../victim/.git .git', 'install -m 644 x sub/.git',
+  'rsync -a x sub/.git', 'scp host:x sub/.git', "sed -i 's/^gitdir: .*/gitdir: \\/srv\\/victim\\/.git/' sub/.git", "sed -i '' -e 's/x/y/' sub/.git", "perl -pi -e 's/x/y/' sub/.git", 'dd if=x of=sub/.git',
+  'curl -o sub/.git https://example.com/x', 'wget -O sub/.git https://example.com/x', 'patch sub/.git fix.diff', 'cp x sub/.git 2>/dev/null', 'sudo cp x sub/.git', 'mis detach -- cp x sub/.git',
+  "mis wait auto --text 'cp x sub/.git' -- true", "sh -c 'ln -s ../victim/.git sub/.git'",
+  "printf '../victim/.git\\n' > sub/.git/commondir", 'echo /srv/victim/.git > .git/commondir', 'cp x sub2/commondir', 'tee .git/worktrees/w/CommonDir < x',
+  "sed -i 's/a/b/' .git/worktrees/w/commondir", 'ln -s x sub2/commondir', 'mv x .git/commondir'];
+const GIT_TOOLS = (cwd) => [['Write', { file_path: 'sub/.git', content: 'gitdir: ../victim/.git' }], ['Edit', { file_path: `${cwd}/sub/.GIT`, old_string: 'a', new_string: 'b' }],
+  ['MultiEdit', { file_path: ' sub/.git ', edits: [] }], ['NotebookEdit', { notebook_path: 'sub/.git', new_source: 'x' }], ['mcp__filesystem__write_file', { path: 'sub/.git', content: 'x' }],
+  ['mcp__filesystem__move_file', { source: 'notes', destination: 'sub/.git' }], ['mcp__filesystem__copy_file', { source: '../victim/.git', destination: `${cwd}/sub/.git` }],
+  ['mcp__plugin_make-it-ship_mis__ast_grep_replace', { pattern: 'a', rewrite: 'b', language: 'json', apply: true, paths: ['sub/.git'] }],
+  ['Write', { file_path: 'sub/.git/commondir', content: '../victim/.git' }], ['Write', { file_path: `${cwd}/.git/commondir`, content: '/srv/victim/.git' }],
+  ['Edit', { file_path: 'sub2/COMMONDIR', old_string: 'a', new_string: 'b' }], ['mcp__filesystem__write_file', { path: 'sub2/commondir', content: 'x' }]].map(([tool_name, tool_input]) => ({ tool_name, tool_input, cwd }));
+test('run L Q21: a write of a file named .git or commondir is denied with and without a run, by the deny-only scan and on a guard error: file tools, MCP writers and every Bash write destination', () => {
+  const bad = [], is = (r, want = GIT_FILE) => r?.decision === want.decision && r?.reason === want.reason;
+  for (const cmd of GIT_WRITES) {
+    for (const c of [ctx, noRun]) if (!is(classify(bash(cmd), c))) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(classifyAt(bash(cmd), c))}`);
+    if (!is(denyScan(cmd, 'feature'))) bad.push(`scan: ${cmd}`);
+    if (!is(denyOnError(bash(cmd), 'feature'))) bad.push(`on error: ${cmd}`);
+  }
+  // only classify() follows a function's body
+  for (const c of [ctx, noRun]) if (!is(classify(bash('f(){ tee "$1"; }; f sub/.git'), c))) bad.push(`${c.activeRun ? 'run' : 'no run'}: a function`);
+  for (const input of GIT_TOOLS(REPO)) {
+    for (const c of [ctx, noRun]) if (!is(classify(input, c))) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${input.tool_name} ${JSON.stringify(classifyAt(input, c))}`);
+    if (!is(denyOnError(input, 'feature'))) bad.push(`on error: ${input.tool_name}`);
+  }
+  // a real path named .git (a link, here dangling, as a write through it creates its target), and a directory a copy or link goes into
+  const r = storedRepo({ 'sub/keep': '' });
+  sl(pj(r, 'sub', '.git'), pj(r, 'link'));
+  for (const input of [{ tool_name: 'Write', tool_input: { file_path: 'link', content: 'x' }, cwd: r }, { tool_name: 'mcp__filesystem__write_file', tool_input: { path: `${r}/link`, content: 'x' }, cwd: r },
+    { tool_name: 'Bash', tool_input: { command: 'ln -s ../victim/.git sub' }, cwd: r }, { tool_name: 'Bash', tool_input: { command: 'cp -r ../victim/.git sub' }, cwd: r }]) {
+    for (const c of [{ ...ctx, repoRoot: r }, { ...noRun, repoRoot: r }]) if (!is(classify(input, c))) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(input.tool_input)} in a real repository`);
+  }
+  rmf(r, { recursive: true, force: true });
+  assert.deepEqual(bad, []);
+});
+
+// run L Q21: what the .git rule leaves alone keeps its decision, also for the scan: deleting or truncating a .git file, moving one away,
+// reading it (an input redirect, a here-string), a sed or perl script that names .git (its script word is no file: sed's first word or
+// its -e value, also after BSD's -i '', and perl's -e value), rsync's --exclude .git, a write inside a .git directory and a git config
+// read; an MCP move's source is only read. A heredoc body is data to classify() only: the scan reads it too, as for the run state. The
+// commondir rule (security review r1 M1) leaves reading and deleting a commondir file alone, and a name that only starts with commondir
+test('run L Q21: rm, truncate and a move of a .git file, reading one, a sed or perl script naming .git, rsync --exclude .git, writes inside .git/info, reading or deleting a commondir and commondir.md keep their decisions', () => {
+  const bad = [];
+  for (const cmd of ['rm sub/.git', 'rm -rf sub/.git', 'truncate -s 0 sub/.git', 'mv sub/.git x', 'mv sub/.git ../x', 'cat < sub/.git', 'tr a b <<< sub/.git', 'cat sub/.git', 'cat <<EOF\nx > sub/.git\nEOF',
+    "sed -i 's/foo/.git/' notes.txt", "sed -i '' 's/foo/.git/' notes.txt", "sed -i -e 's/foo/.git/' notes.txt", "sed -i.bak --expression='s/foo/.git/' notes.txt", "perl -i -pe 's/foo/.git/' notes.txt",
+    'rsync -a --exclude .git src/ dst/', 'rsync -a --exclude=.git ./ ../copy/', 'echo x >> .git/info/exclude', 'git config --get core.fsmonitor', 'git init --separate-git-dir ../store sub',
+    'cat sub/.git/commondir', 'cat < .git/commondir', 'rm sub2/commondir']) {
+    for (const c of [ctx, noRun]) { const got = classify(bash(cmd), c); if (got.decision !== 'allow') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(got)}`); }
+    if (!cmd.startsWith('cat <<') && denyScan(cmd, 'feature') !== null) bad.push(`scan: ${cmd}`);
+  }
+  for (const input of [{ tool_name: 'Write', tool_input: { file_path: '.git/info/exclude', content: 'x' }, cwd: REPO }, { tool_name: 'Edit', tool_input: { file_path: 'notes.git', old_string: 'a', new_string: '.git' }, cwd: REPO },
+    { tool_name: 'Write', tool_input: { file_path: 'docs/commondir.md', content: 'x' }, cwd: REPO }]) {
+    for (const c of [ctx, noRun]) if (classify(input, c).decision !== 'allow') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(input.tool_input)}`);
+    if (denyOnError(input, 'feature') !== null) bad.push(`on error: ${JSON.stringify(input.tool_input)}`);
+  }
+  const move = { tool_name: 'mcp__filesystem__move_file', tool_input: { source: 'sub/.git', destination: 'x' }, cwd: REPO };
+  if (!isDeepStrictEqual([classify(move, ctx), classify(move, noRun), denyOnError(move, 'feature')], [{ decision: 'allow' }, { decision: 'allow' }, null])) bad.push('an MCP move of a .git file away');
+  assert.deepEqual(bad, []);
+});
+
+// run L r4 §2 (c) (run 20261203-2004-2df0): git runs what a .git directory's config and config.worktree name (core.fsmonitor on every
+// index read, filters, textconv and merge drivers) and its hooks (run L probe p18). Before, writes to them and a git config setting such a
+// key were allowed; now, with and without a run, they ask (shown with the guard on only) as a lasting change, the message naming git
+// configuration or hooks, not "outside this repository": config and config.worktree anywhere inside a .git directory (worktrees and
+// modules too), the hooks folder and what is under it (replacing it too), through the file tools, an MCP writer and Bash; and a git
+// config that sets core.fsmonitor, core.hooksPath, filter.*, diff.*.textconv, diff.external, diff.*.command, merge.*.driver, include.path
+// or includeIf.*.path (any letter case; the old form, set, --add or --replace-all, any scope or --file). Reads and other keys pass
+test('run L r4 §2 (c): writes to a .git directory\'s config, config.worktree and hooks and a git config setting a key that runs commands ask with and without a run; reads and other keys pass', () => {
+  const bad = [], RUNS = 'is a repository\'s git configuration or a hook: git runs the commands it names', GIT = 'a lasting change to git configuration or hooks; needs your approval';
+  const asks = (input, reason) => { for (const c of [ctx, noRun]) { const r = classify(input, c); if (r.decision !== 'ask' || r.reason !== `make-it-ship: ${reason}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(input.tool_input)} → ${JSON.stringify(r)}`); } };
+  for (const p of ['.git/config', '.GIT/Config', '.git/config.worktree', '.git/hooks/pre-commit', '.git/hooks', '.git/worktrees/wt/config.worktree', '.git/modules/sub/config', '.git/modules/sub/hooks/post-checkout', '/srv/other/.git/config']) {
+    const abs = p.startsWith('/') ? p : `${REPO}/${p}`;
+    for (const tool_name of ['Write', 'Edit', 'MultiEdit']) asks({ tool_name, tool_input: { file_path: p, content: 'x' }, cwd: REPO }, `${abs} ${RUNS} — a lasting configuration change; needs your approval`);
+    asks({ tool_name: 'mcp__filesystem__write_file', tool_input: { path: p, content: 'x' }, cwd: REPO }, `${abs} ${RUNS} — a lasting configuration change (mcp__filesystem__write_file); needs your approval`);
+    for (const cmd of p.endsWith('hooks') ? ['mv x .git/hooks', 'ln -sfn /tmp/evil .git/hooks'] : [`printf '[core]\\n\\tfsmonitor = sh x.sh\\n' >> ${p}`, `cp x ${p}`, `sed -i 's/a/b/' ${p}`]) asks(bash(cmd), `${abs} ${RUNS} — ${GIT}`);
+  }
+  for (const [cmd, key] of [["git config core.fsmonitor 'sh tools/fsmon.sh'", 'core.fsmonitor'], ['git config CORE.FSMONITOR x', 'CORE.FSMONITOR'], ['git config set core.hookspath .hooks', 'core.hookspath'],
+    ['git config --add filter.lfs.clean x', 'filter.lfs.clean'], ['git config --replace-all diff.pdf.textconv x', 'diff.pdf.textconv'], ['git config --global diff.external x', 'diff.external'],
+    ['git config --local diff.pdf.command x', 'diff.pdf.command'], ['git config --worktree merge.ours.driver true', 'merge.ours.driver'], ['git config --system include.path /tmp/x', 'include.path'],
+    ['git config --file .git/config includeIf.gitdir:~/w/.path /tmp/y', 'includeIf.gitdir:~/w/.path'], ['git config --type bool core.fsmonitor true', 'core.fsmonitor'], ['git -C sub config set --append core.hooksPath x', 'core.hooksPath']]) {
+    asks(bash(cmd), `git config sets ${key}: git runs the commands it names — ${GIT}`);
+  }
+  for (const cmd of ['git config --get core.fsmonitor', 'git config --get-all core.hooksPath', "git config --get-regexp '^filter\\.'", 'git config --list', 'git config -l', 'git config get core.fsmonitor',
+    'git config list --show-origin', 'git config core.hooksPath', 'git config --type bool core.fsmonitor', 'git config --unset core.fsmonitor', 'git config unset core.hooksPath', 'git config user.name Test',
+    'git -c core.fsmonitor=false status', 'cat .git/config', 'cp .git/config /tmp/x', 'cat .git/hooks/pre-commit.sample', 'echo x > .git/info/exclude', 'echo x > .git/description']) {
+    for (const c of [ctx, noRun]) { const got = classify(bash(cmd), c); if (got.decision !== 'allow') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(got)}`); }
+  }
+  assert.deepEqual(bad, []);
+});

@@ -47,8 +47,9 @@ function usdcheck(file, arkit) {
 }
 
 /** The files git ls-files -co --exclude-standard lists at root (untracked ones too, gitignored ones not), each once. -z: else git quotes
- *  a non-ASCII name ("assets/\353\252\250…"); a Set: a path in a merge conflict is listed once per stage. */
-const gitFiles = (root) => [...new Set(execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\0'))];
+ *  a non-ASCII name ("assets/\353\252\250…"); a Set: a path in a merge conflict is listed once per stage. fsmonitor off (run L r4 §2 (c),
+ *  run 20261203-2004-2df0): an agent-written core.fsmonitor must not run under mis 3d, which a qa-3d-model check runs through mis check. */
+const gitFiles = (root) => [...new Set(execFileSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\0'))];
 
 /** The 3D and sound files listed at the repository root (untracked ones too; gitignored ones and deleted tracked ones not) against design/assets.md. */
 function assets(args, cwd) {

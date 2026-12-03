@@ -318,6 +318,23 @@ test('mis 3d assets: an escaped pipe (\\|) inside a cell does not split the row 
   assert.deepEqual([r.code, r.json], [0, passing]);
 });
 
+/** run L r4 §2 (c) (run 20261203-2004-2df0): .git/config's core.fsmonitor names a hook that appends to a marker file and prints nothing;
+ *  git runs it when it reads the index, so a plain git status (the control) writes the marker. Returns the marker's path, removed again. */
+function fsmonitorHook(dir) {
+  const d = mkdtempSync(join(tmpdir(), 'mis-fsmonitor-')), hook = join(d, 'hook'), ran = join(d, 'ran');
+  writeFileSync(hook, `#!/bin/sh\necho "$@" >> '${ran}'\n`, { mode: 0o755 });
+  git(dir, 'config', 'core.fsmonitor', hook);
+  spawnSync('git', ['status'], { cwd: dir });
+  assert.ok(existsSync(ran), 'the control: a plain git status runs the hook');
+  rmSync(ran);
+  return ran;
+}
+// mis 3d's git ls-files (gitFiles, for assets and ar) passes -c core.fsmonitor=false: an agent-written hook never runs under it
+test('mis 3d assets runs no core.fsmonitor hook from .git/config (a plain git status does), and still lists the file', () => {
+  const h = fakeHome(), dir = makeRepo({ 'assets/lamp.glb': 'x' }), ran = fsmonitorHook(dir), r = assets(dir, h);
+  assert.deepEqual([r.code, r.json, existsSync(ran)], [1, { ...passing, ok: false, unrecorded: ['assets/lamp.glb'] }, false]);
+});
+
 // G3 (run 20261130-1619-aa53): mis 3d blender. The blender is a fake, a node script first on PATH (never a real Blender): it records its
 // argv and does what its script asks (JSON here): print stdout and stderr, start a child that sleeps (both pids to a file), wait, then
 // write files under --out (base64, with a given mtime if asked), remove --out if asked, and exit with a code. Repositories and outputs

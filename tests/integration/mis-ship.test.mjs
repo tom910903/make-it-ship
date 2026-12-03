@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, write, mis, git, passingReview } from '../helpers.mjs';
 
@@ -38,6 +40,26 @@ test('ship on a VERIFIED run: PR draft, changelog draft, release checklist; noth
   assert.match(md, /사용자 승인/);
   assert.equal(git(dir, 'status', '--porcelain', '--', '.', ':(exclude)docs/make-it-ship'), '', 'ship writes only into the report dir');
   assert.equal(ok(mis(dir, ['verdict'])).verdict, 'VERIFIED', 'and does not invalidate evidence');
+});
+
+/** run L r4 §2 (c) (run 20261203-2004-2df0): .git/config's core.fsmonitor names a hook that appends to a marker file and prints nothing;
+ *  git runs it when it reads the index, so a plain git status (the control) writes the marker. Returns the marker's path, removed again. */
+function fsmonitorHook(dir) {
+  const d = mkdtempSync(join(tmpdir(), 'mis-fsmonitor-')), hook = join(d, 'hook'), ran = join(d, 'ran');
+  writeFileSync(hook, `#!/bin/sh\necho "$@" >> '${ran}'\n`, { mode: 0o755 });
+  git(dir, 'config', 'core.fsmonitor', hook);
+  spawnSync('git', ['status'], { cwd: dir });
+  assert.ok(existsSync(ran), 'the control: a plain git status runs the hook');
+  rmSync(ran);
+  return ran;
+}
+// mis ship runs with no prompt, so its git calls (ship.mjs's helper and the tree hash) pass -c core.fsmonitor=false
+test('ship runs no core.fsmonitor hook from .git/config (a plain git status does); the verdict and the branch line stay', () => {
+  const dir = verifiedRun(), ran = fsmonitorHook(dir);
+  const r = ok(mis(dir, ['ship']));
+  assert.equal(existsSync(ran), false, 'a git call of mis ship ran the hook');
+  assert.equal(r.verdict, 'VERIFIED');
+  assert.match(readFileSync(join(dir, r.path), 'utf8'), /- \[x\] 기본 브랜치가 아님 \(feature\/greet\)/, 'the helper\'s git branch --show-current');
 });
 
 test('ship refuses readiness when not VERIFIED and warns on the default branch', () => {
