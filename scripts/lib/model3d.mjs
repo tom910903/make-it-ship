@@ -1,9 +1,9 @@
 // G3 (run 20261130-1619-aa53): the structural check behind mis 3d inspect for GLB and glTF files, and their statistics. Written here, not
 // the Khronos glTF-Validator (its size and license could not be checked offline; vendoring it is G39): it checks the GLB header and chunks,
 // buffer, bufferView and accessor ranges and primitive accessor indices, never what the data means. Reads files only.
-// checkAssets (at the end) is the design/assets.md record check behind mis 3d assets.
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'node:path';
+// arEntries (G4) is the AR entry-point parser behind mis 3d ar; checkAssets (at the end) is the design/assets.md record check behind mis 3d assets.
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, resolve, sep } from 'node:path';
 
 const GLB_MAGIC = 0x46546c67, JSON_CHUNK = 0x4e4f534a, BIN_CHUNK = 0x004e4942; // "glTF", "JSON", "BIN\0" read little-endian
 const COMPONENT_BYTES = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
@@ -75,13 +75,16 @@ function imageSize(b) {
  * G3 (run 20261130-1619-aa53, review F3): before, a JSON that parses but has another shape threw (buffers: {}, a null accessor, a bare %
  * in a uri) and a missing byteLength or count passed every range check as NaN; now checkGltf reports each, and an exception it still
  * throws is one error with a result as short as for a JSON that does not parse.
+ * G4 (run 20261202-1705-e7f4): with a root (mis 3d ar gives the repository's), a relative uri whose native real path lies outside it
+ * is listed in notRead and never read; without one (mis 3d inspect) every relative uri is read as before.
  */
-export function inspectGltf(file) {
+export function inspectGltf(file, root) {
   const buf = readFileSync(file), errors = [], glb = /\.glb$/i.test(file);
   const { json, bin } = glb ? readGlb(buf, errors) : { json: parseJson(buf.toString('utf8'), errors) };
   if (!json) return { ok: false, errors, bytes: buf.length };
+  const inside = root && realpathSync.native(root) + sep; // native: the on-disk spelling on both sides, as macOS volumes ignore case
   try {
-    const stats = checkGltf(file, json, bin, glb, errors);
+    const stats = checkGltf(file, json, bin, glb, errors, inside);
     return { ok: !errors.length, errors, bytes: buf.length, ...stats };
   } catch (e) {
     errors.push(`the glTF JSON does not have the expected shape: ${e.message}`);
@@ -89,8 +92,8 @@ export function inspectGltf(file) {
   }
 }
 
-/** inspectGltf's checks of the parsed json (bin: a GLB's BIN chunk) into errors; returns the statistics. */
-function checkGltf(file, json, bin, glb, errors) {
+/** inspectGltf's checks of the parsed json (bin: a GLB's BIN chunk) into errors; returns the statistics. inside: the real root + sep, or falsy. */
+function checkGltf(file, json, bin, glb, errors, inside) {
   const notRead = [], bad = new Set(); // items with a number that is not whole: no range check uses them
   const list = (owner, key, name = key) => (owner[key] === undefined ? [] : Array.isArray(owner[key]) ? owner[key] : (errors.push(`${name} is not an array`), []));
   // an entry that is not an object becomes undefined, keeping the indices: the checks and statistics skip it and a reference to it finds nothing
@@ -115,7 +118,7 @@ function checkGltf(file, json, bin, glb, errors) {
     const path = bytes.toString('utf8');
     if (isAbsolute(path)) return notRead.push(uri), null;
     const abs = resolve(dirname(file), path);
-    if (existsSync(abs) && statSync(abs).isFile()) return readFileSync(abs);
+    if (existsSync(abs) && statSync(abs).isFile()) return inside && !realpathSync.native(abs).startsWith(inside) ? (notRead.push(uri), null) : readFileSync(abs);
     return errors.push(`${what}: ${uri} not found (${abs})`), null;
   };
   const [bufs, views, accessors, meshes, materials, images, animations] = ['buffers', 'bufferViews', 'accessors', 'meshes', 'materials', 'images', 'animations'].map((k) => objects(json, k));
@@ -172,6 +175,276 @@ function checkGltf(file, json, bin, glb, errors) {
   const count = (l) => l.filter(Boolean).length;
   return { meshes: count(meshes), primitives, triangles, otherModes: [...otherModes].sort((a, b) => a - b), materials: count(materials), images: imageStats,
     animations: count(animations), extensionsUsed, extensionsRequired, notRead };
+}
+
+// G4 (run 20261202-1705-e7f4), mis 3d ar: the AR entry points a file's text declares and the rules that text alone decides; nothing is
+// read here (commands-3d.mjs resolves and checks the links). The formats follow the official docs as checked on 2026-12-02:
+// modelviewer.dev 4.4.0 and the google/model-viewer source, WebKit's post 'Viewing Augmented Reality Assets in Safari for iOS', Apple's
+// 'Previewing a Model with AR Quick Look' and Google's Scene Viewer page (developers.google.com/ar/develop/scene-viewer, 2024-10-31).
+const RUN_TIME = (what) => `not a literal (${what}): known only at run time`;
+const FETCH = 'a URL: never fetched', BUILT = 'built at run time', NO_HTTPS = 'not an absolute https URL';
+const BOUND = /^(?:[:.?[]|[vx]-bind\b|bind:)/i; // Vue and Alpine :x, v-bind:x, x-bind:x (bare v-bind too), Angular [x], Svelte bind:x, Lit .x and ?x
+// Any path version or none: the page documents 1.0 and 1.1 (intent:// links) and shows the bare path scene-viewer?file=… with no version;
+// model-viewer 3.5 and later write 1.2.
+const SCENE_VIEWER = /\b(?:intent|https):\/\/arvr\.google\.com\/scene-viewer(?![\w-])/gi;
+const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+export const extOf = (p) => /\.([^./]*)$/.exec(p)?.[1].toLowerCase() ?? ''; // the extension of the last path segment
+/** [s percent-decoded, null], or [null, why it cannot be]: a bad % or a NUL byte (percentBytes never throws). */
+const decode = (s) => { const b = percentBytes(s); return !b ? [null, 'a % in it is not followed by two hex digits'] : b.includes(0) ? [null, 'it holds a NUL byte'] : [b.toString('utf8'), null]; };
+/** Why a value is known only at run time, or null for a literal. kt: a Kotlin file, where "$name" is a string template. */
+const why = (v, kt) => (/\{|<%|<\?/.test(v) ? RUN_TIME('a template') : /['"`]\s*\+|\+\s*['"`]|\\['"]/.test(v) ? RUN_TIME('string concatenation')
+  : /%(?:\d+\$)?s/.test(v) ? RUN_TIME('a format placeholder') : kt && /\$[\w{]/.test(v) ? RUN_TIME('a Kotlin string template') : null);
+/** Why an attribute from readTag is known only at run time, or null for a literal (a bare attribute too). */
+const dynamic = (a) => (a.expr ? RUN_TIME('an expression') : BOUND.test(a.name) ? RUN_TIME('a bound attribute') : a.value === null ? null : why(a.value));
+/** An attribute's name in lower case without its binding syntax: :src, v-bind:src, x-bind:src, bind:src, [src] and [attr.src] are src. */
+const norm = (n) => n.toLowerCase().replace(/^(?:[vx]-bind:|bind:|[:.?])/, '').replace(/^\[(?:attr\.)?(.*)\]$/, '$1');
+
+// The text with its comments blanked to spaces, newlines kept so offsets and lines stay: <!-- … --> (to the end when unclosed, as HTML
+// reads it), a closed /* … */ (JSX {/* … */} too) whose /* follows no word character, . or * (a glob such as models/*.glb opens none)
+// and, with code (a file other than .html and .htm), a // line comment whose // follows no colon, quote, backtick, backslash, = or word
+// character (so https://, "//cdn…", src=//host and a regex literal's \// stay), unless inside a '…', "…" or `…` string, which a quote
+// after a backslash does not open. One pass: a /* after the last */ cannot close, so it is passed over without a search (each one
+// searching to the end of the text was quadratic, as was each escaped quote read on as a string).
+// shortcut: a pattern, not a lexer: an apostrophe in markup text pairs with a later one on its line (and a regex literal holding a
+// quote acts as a string), hiding a comment opened between them; a tokenizer per language would not.
+const COMMENTS = /(?<!\\)"(?:\\.|[^"\\\n])*"|(?<!\\)'(?:\\.|[^'\\\n])*'|(?<!\\)`(?:\\[\s\S]|[^`\\])*`|<!--[\s\S]*?(?:-->|$)|(?<![\w.*])\/\*/.source, LINE = /(?<![:\w"'`=\\])\/\/[^\n]*/.source;
+function blank(text, code) {
+  const re = new RegExp(code ? `${COMMENTS}|${LINE}` : COMMENTS, 'g'), last = text.lastIndexOf('*/');
+  let out = '', from = 0;
+  for (let m; (m = re.exec(text));) {
+    if (m[0][0] !== '<' && m[0][0] !== '/') continue; // a string stays
+    let end = re.lastIndex;
+    if (m[0] === '/*') { if (m.index + 2 > last) continue; end = re.lastIndex = text.indexOf('*/', end) + 2; }
+    out += text.slice(from, m.index) + text.slice(m.index, end).replace(/[^\n]/g, ' ');
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
+/** The index after the } that closes the { at i (strings inside skipped), or -1 when none does before limitAt(i): the first start of a
+ *  tag of the caller's kind after this brace, as its pattern finds it (one inside a string in these braces too), or the end of the text.
+ *  Each search stops there, so the parse stays linear, and a quote or brace that pairs with nothing (a regex literal such as /'/g, an
+ *  apostrophe in JSX text) costs only its own tag. Round 3 (spec N8, quality O1): the first start after the brace, not after the tag's
+ *  own start, so one in an earlier quoted attribute of the same tag (title="the <a> tag") no longer hides the tag. */
+function braces(t, i, limitAt) {
+  for (let depth = 0, q = '', k = i, limit = limitAt(i); k < limit; k++) {
+    const c = t[k];
+    if (q) { if (c === '\\') k++; else if (c === q) q = ''; }
+    else if (c === '"' || c === "'" || c === '`') q = c;
+    else if (c === '{') depth++;
+    else if (c === '}' && !--depth) return k + 1;
+  }
+  return -1;
+}
+
+/** The tag whose name ends at i: { attrs: [{ name, value, at, expr }], end, closed }, value null when bare, at the value's index, expr
+ *  for a {…} value and for a nameless {…} (a spread, {{ … }}, {% … %}) or quoted piece of a JS concatenation ('<x ' + a + '>'); end
+ *  is after the >, which ends the tag only outside quotes and braces (=> in a JSX attribute does not); closed for />. null if none,
+ *  also when another tag starts first (the tag is not closed before the next one). limitAt: where braces() stops. */
+function readTag(t, i, limitAt) {
+  const attrs = [], eat = (re) => { re.lastIndex = i; const m = re.exec(t); if (m) i = re.lastIndex; return m; };
+  for (;;) {
+    eat(/[\s/]*/y);
+    if (i >= t.length) return null;
+    if (t[i] === '>') return { attrs, end: i + 1, closed: t[i - 1] === '/' };
+    if ('{"\''.includes(t[i])) {
+      const end = t[i] === '{' ? braces(t, i, limitAt) : t.indexOf(t[i], i + 1) + 1;
+      if (end <= 0) return null;
+      attrs.push({ name: '', value: t.slice(i, end), at: i, expr: true });
+      i = end;
+      continue;
+    }
+    const name = eat(/[^\s"'=<>/{}]+/y)?.[0];
+    // another tag starts (a < before a letter or /) before this one closes (reading each to the end of the text was quadratic); any
+    // other <, as in a template's <%= … %>, is read on below as before
+    if (!name && t[i] === '<' && /[a-z/]/i.test(t[i + 1] ?? '')) return null;
+    if (!name) { i++; continue; } // a stray = or }
+    let value = null, pos = i, expr = false;
+    if (eat(/\s*=\s*/y)) {
+      pos = i;
+      if (t[i] === '"' || t[i] === "'") {
+        const end = t.indexOf(t[i], i + 1);
+        if (end < 0) return null;
+        [value, pos, i] = [t.slice(i + 1, end), i + 1, end + 1];
+      } else if (t[i] === '{' || t.startsWith('${', i)) {
+        const end = braces(t, t[i] === '$' ? i + 1 : i, limitAt);
+        if (end < 0) return null;
+        [value, expr, i] = [t.slice(i, end), t[i] === '{', end];
+      } else value = eat(/(?:[^\s<>]|<(?![a-z/]))*/iy)[0]; // quality review r3 O2: it ends where another tag starts, as a name does
+    }
+    attrs.push({ name, value, at: pos, expr });
+  }
+}
+
+/** The names of the direct child elements of markup content, or null when it holds a component or an expression, either of which can
+ *  render other elements. Names ignore case in an .html file; elsewhere a capital marks a component (<Image>), as a hyphen, a dot, a
+ *  colon, template and slot do everywhere. Text, whitespace and comments are no element; an element's own children are not direct. */
+function children(c, html) {
+  const names = [], tags = /<(\/?)([A-Za-z][\w:.-]*)/g;
+  for (let depth = 0, i = 0; ;) {
+    tags.lastIndex = i;
+    const m = tags.exec(c);
+    if (/\{|<%|['"`]\s*\+|\+\s*['"`]/.test(c.slice(i, m ? m.index : c.length))) return null;
+    if (!m) return names;
+    const name = html ? m[2].toLowerCase() : m[2];
+    if (!/^[a-z][a-z0-9]*$/.test(name) || name === 'template' || name === 'slot') return null;
+    // a void element has no content, so its stray closing tag (</source>, </img>) closes nothing
+    if (m[1]) { if (!VOID.has(name)) depth = Math.max(0, depth - 1); i = c.indexOf('>', tags.lastIndex) + 1 || c.length; continue; }
+    const tag = readTag(c, tags.lastIndex, () => c.length); // null ends the call, so each call has one failing search at most
+    // review F2: Vue's v-if, v-else-if, v-else and v-for and Angular's *ng… directives choose or repeat the element: an expression
+    if (!tag || tag.attrs.some((x) => /^(?:v-(?:if|else-if|else|for)(?![\w-])|\*ng)/i.test(x.name))) return null;
+    if (!depth) names.push(name);
+    if (!tag.closed && !VOID.has(name)) depth++;
+    i = tag.end;
+  }
+}
+
+/**
+ * { entries: [{ line, kind, links }], errors: [{ line, message }], warnings: [{ line, message }] } of the text of file (its name picks
+ * the rules: .html/.htm, .kt, .java, else web code), each in line order (1-based, where the tag or URL starts). kind: model-viewer (with
+ * ar), quick-look (an <a> whose rel holds ar) or scene-viewer (an intent:// or https:// arvr.google.com/scene-viewer URL). A link is
+ * { attr, value, path } for a literal, attr as written and path the value without ?query and #fragment, percent-decoded (a Scene Viewer
+ * file: the decoded pathname of its https URL), or { attr, value?, notRead: reason }: known only at run time, a URL (never fetched),
+ * undecodable (also an error) or missing. Tags in markup and block comments are skipped, and in code (not .html or .htm) // comments.
+ */
+export function arEntries(text, file) {
+  const html = /\.html?$/i.test(file), kt = /\.kt$/i.test(file), native = /\.(kt|java)$/i.test(file);
+  const t = blank(text, !html), entries = [], errors = [], warnings = [], starts = [0];
+  for (const m of t.matchAll(/\n/g)) starts.push(m.index + 1);
+  /** How many of the ascending numbers in list are at most x (a binary search): lineOf(i) is the 1-based line of index i. */
+  const upTo = (list, x) => { let lo = 0, hi = list.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] <= x) lo = mid + 1; else hi = mid; } return lo; };
+  const lineOf = (i) => upTo(starts, i);
+  const err = (line, message) => errors.push({ line, message }), warn = (line, message) => warnings.push({ line, message });
+  const get = (tag, n) => tag.attrs.find((a) => norm(a.name) === n), bound = (tag) => tag.attrs.some(dynamic);
+  let scripted, closes; // whether a script in the file sets src, and where each </a> starts: each looked for once per file, if needed
+
+  /** The link of attribute a of a who (model-viewer, Quick Look) whose path must end in one of exts (said as kinds). A URL (a scheme or
+   *  //) is not read, and only an http(s) or // one whose path has an extension gets the extension rule. */
+  const link = (line, who, a, exts, kinds) => {
+    const attr = a.name, value = a.value ?? '', d = dynamic(a);
+    if (d) return { attr, value, notRead: d };
+    const v = value.replaceAll('&amp;', '&').trim(), web = /^(?:https?:)?\/\/[^/?#]*/i.exec(v), url = !!web || /^[a-z][a-z0-9+.-]*:/i.test(v);
+    const [path, bad] = url ? [web ? v.slice(web[0].length).split(/[?#]/)[0] : '', null] : decode(v.split(/[?#]/)[0]);
+    if (bad) return err(line, `${who} ${attr} "${value}": ${bad}`), { attr, value, notRead: bad };
+    const x = extOf(path);
+    if ((!url || x) && !exts.includes(x)) err(line, `${who} ${attr} "${value}" is not ${kinds}`);
+    if (x === 'reality' && exts.includes(x)) warn(line, `${who} ${attr} "${value}" is a .reality file: usdchecker cannot read it, so it is not checked`);
+    return url ? { attr, value, notRead: FETCH } : { attr, value, path };
+  };
+
+  // model-viewer 4.4.0: src is "The URL to the 3D model. Only glTF/GLB models are supported.", ios-src "The url to a USDZ model" for AR
+  // Quick Look; ar-modes "Allowed values are "webxr", … "scene-viewer", … "quick-look"" (other tokens are dropped silently), and
+  // "Including quick-look here without an ios-src (our default) will generate a USDZ on the fly". Release 0.10.0: "The `ar` attribute is
+  // now required to activate all AR integrations, including iOS Quick Look".
+  // each loop lists its tag starts first: a brace search stops at the first one after its brace (spec review F3, round 3 N8)
+  const after = (list) => (i) => list[upTo(list, i)] ?? t.length, viewers = [...t.matchAll(/<model-viewer(?=[\s/>])/gi)];
+  const viewerAfter = after(viewers.map((x) => x.index));
+  for (const m of viewers) {
+    const tag = readTag(t, m.index + m[0].length, viewerAfter), line = lineOf(m.index);
+    if (!tag) continue;
+    const [on, src, ios, modes] = ['ar', 'src', 'ios-src', 'ar-modes'].map((n) => get(tag, n)), off = [ios && 'ios-src', modes && 'ar-modes'].filter(Boolean);
+    if (!on) { if (off.length) warn(line, `model-viewer has ${off.join(' and ')} but no ar attribute: AR is off (model-viewer 0.10.0 and later need ar)`); continue; }
+    const links = [];
+    if (src) links.push(link(line, 'model-viewer', src, ['glb', 'gltf'], 'a .glb or .gltf file'));
+    else if (bound(tag)) links.push({ attr: 'src', notRead: 'no literal src: the tag has a binding or spread' });
+    else if (scripted ??= /\.src\s*=(?!=)|setAttribute\(\s*['"`]src['"`]/.test(t)) {
+      warn(line, 'model-viewer has ar but no src; a script in this file sets src, so it is not checked');
+      links.push({ attr: 'src', notRead: 'no src attribute: a script sets it' });
+    } else err(line, 'model-viewer has ar but no src');
+    if (ios) links.push(link(line, 'model-viewer', ios, ['usdz'], 'a .usdz file'));
+    if (modes && !dynamic(modes)) {
+      const tokens = (modes.value ?? '').split(/\s+/).filter(Boolean);
+      for (const x of tokens.filter((y) => !['webxr', 'scene-viewer', 'quick-look'].includes(y))) warn(line, `model-viewer ar-modes token "${x}" is not webxr, scene-viewer or quick-look, the values modelviewer.dev documents`);
+      if (!tokens.includes('quick-look') && !ios) warn(line, `model-viewer ar-modes "${modes.value ?? ''}" has no quick-look and there is no ios-src: iOS gets no Quick Look`);
+    }
+    entries.push({ line, kind: 'model-viewer', links });
+  }
+
+  /** Scene Viewer's file=: "This should be URL-escaped", so a value from the URL is percent-decoded once (an appendQueryParameter value is
+   *  as written: Uri escapes it). It must be an absolute https URL ("File loading | HTTPS"; an intent has no base URL to resolve against)
+   *  whose path is .gltf or .glb ("glTF 2.0/glb"); that path, decoded, is what commands-3d.mjs looks up in the repository. */
+  const fileLink = (line, value, escaped) => {
+    const fail = (reason) => (err(line, `Scene Viewer file= "${value}": ${reason}`), { attr: 'file', value, notRead: reason });
+    const [url, bad] = escaped ? decode(value) : [value, null], web = url && /^https:\/\/[^/?#]*/i.exec(url);
+    if (bad) return fail(bad);
+    if (!web) return err(line, `Scene Viewer file= "${value}" is not an absolute https URL (Scene Viewer loads files over HTTPS, and an intent has no base URL)`), { attr: 'file', value, notRead: NO_HTTPS };
+    const [path, bad2] = decode(url.slice(web[0].length).split(/[?#]/)[0]);
+    if (bad2) return fail(bad2);
+    if (!['gltf', 'glb'].includes(extOf(path))) err(line, `Scene Viewer file= "${value}" is not a .gltf or .glb file`);
+    return { attr: 'file', value, path };
+  };
+  /** The Scene Viewer entry of url (&amp; decoded first) at line. code: a string in code, where a URL without file= or with an empty one
+   *  that is no complete intent (…;end;) goes on at run time; after: the index after that string, where Kotlin and Java may add a
+   *  literal file with appendQueryParameter("file", "…") before .build() or the statement's end (Google's own Java example), which then counts. */
+  const sceneViewer = (url, line, code, after) => {
+    const links = [], u = url.replaceAll('&amp;', '&'), hash = u.indexOf('#'), base = hash < 0 ? u : u.slice(0, hash), params = new Map();
+    entries.push({ line, kind: 'scene-viewer', links });
+    for (const p of base.includes('?') ? base.slice(base.indexOf('?') + 1).split('&') : []) {
+      const eq = p.indexOf('=');
+      if (eq > 0 && !params.has(p.slice(0, eq))) params.set(p.slice(0, eq), p.slice(eq + 1));
+    }
+    const extras = hash < 0 ? [] : u.slice(hash + 1).split(';'), extra = (k) => extras.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
+    let file = params.get('file'), escaped = true, d = file === undefined ? null : why(file, kt);
+    if (file === undefined && code && native) {
+      // split's limit: the statement only, not the rest of the file split at each ; (quadratic over many URLs)
+      const call = /appendQueryParameter\(\s*"file"\s*,\s*(?:"((?:\\.|[^"\\])*)"|([^)]*))\)/.exec(t.slice(after).split(/\.build\(\)|;|\n(?!\s*\.)/, 1)[0]);
+      if (call) [file, escaped, d] = call[1] === undefined ? [call[2].trim(), false, RUN_TIME('an expression')] : [call[1], false, why(call[1], kt)];
+    }
+    // review F1: an empty file= in code is a prefix code completes (SCENE_VIEWER + encodeURIComponent(src)), as is no file= at all
+    if (code && !file && !/;end;?$/.test(u)) return links.push({ attr: 'file', notRead: BUILT });
+    if (file === undefined) err(line, 'Scene Viewer URL has no file=');
+    else links.push(d ? { attr: 'file', value: file, notRead: d } : fileLink(line, file, escaped));
+    // "Do not use ar_only mode when launching via explicit Android intent to Google app."
+    if (params.get('mode') === 'ar_only' && extra('package') === 'com.google.android.googlequicksearchbox') err(line, 'Scene Viewer mode=ar_only with package=com.google.android.googlequicksearchbox: the Scene Viewer page says not to use ar_only through the Google app');
+    // S.browser_fallback_url "(required for HTML-based intents)"; a Kotlin or Java app starts its intent itself
+    if (/^intent:/i.test(u) && !native && extra('S.browser_fallback_url') === undefined) err(line, 'Scene Viewer intent:// link has no S.browser_fallback_url (required for HTML-based intents)');
+  };
+
+  // WebKit, 'Viewing Augmented Reality Assets in Safari for iOS': "By adding rel="ar" to your a (link/anchor) element" … "The link must
+  // also contain a single child that is either an img or picture element." Apple: "You provide content for your AR experience in .usdz
+  // or .reality format". The literal href of an <a> or an <area> holding a Scene Viewer URL is read here too, as markup (spec review F2).
+  const marked = new Set(), anchors = [...t.matchAll(/<a(rea)?(?=[\s/>])/gi)], opens = anchors.filter((x) => !x[1]).map((x) => x.index);
+  const anchorAfter = after(anchors.map((x) => x.index));
+  for (const m of anchors) {
+    const tag = readTag(t, m.index + m[0].length, anchorAfter), line = lineOf(m.index);
+    if (!tag) continue;
+    const href = get(tag, 'href'), rel = get(tag, 'rel'), v = href && !href.expr && !BOUND.test(href.name) ? href.value ?? '' : '';
+    if (v.trim().search(SCENE_VIEWER) === 0) {
+      const start = href.at + v.length - v.trimStart().length;
+      marked.add(start);
+      sceneViewer(v.trim(), lineOf(start), false);
+    }
+    if (m[1] || !rel || dynamic(rel) || !(rel.value ?? '').toLowerCase().split(/\s+/).includes('ar')) continue; // an <area> is no Quick Look link
+    const links = [href ? link(line, 'Quick Look', href, ['usdz', 'reality'], 'a .usdz or .reality file')
+      : { attr: 'href', notRead: bound(tag) ? 'no literal href: the tag has a binding or spread' : 'the link has no href' }];
+    // the content ends at the first </a> or <a at or after the tag's end, as an HTML parser closes an open <a> where another <a> (not an
+    // <area>) starts (each link reading on to the end of the file was quadratic); JSX and Vue nest that <a>, so there it is a child
+    closes ??= [...t.matchAll(/<\/a\s*>/gi)].map((x) => x.index);
+    const close = tag.closed ? tag.end : closes[upTo(closes, tag.end - 1)], next = opens[upTo(opens, tag.end - 1)] ?? Infinity;
+    const kids = close === undefined ? [] : children(t.slice(tag.end, Math.min(close, next)), html);
+    if (kids && next < close && !html) kids.push('a');
+    if (!kids) warn(line, 'Quick Look link content has a component or an expression; it must render a single img or picture child element (WebKit)');
+    else if (close !== undefined && (kids.length !== 1 || !['img', 'picture'].includes(kids[0]))) err(line, `Quick Look link needs a single img or picture child element (WebKit); it has ${kids.join(', ') || 'none'}`);
+    entries.push({ line, kind: 'quick-look', links });
+  }
+
+  // Every other Scene Viewer URL is a string in code (JS, TS, Kotlin, Java, a bound attribute). One cut by ${ or by its closing quote
+  // followed by + or .concat( is built at run time and not read; model-viewer builds its own intent this way.
+  for (const m of t.matchAll(SCENE_VIEWER)) {
+    if (marked.has(m.index)) continue;
+    const q = t[m.index - 1], line = lineOf(m.index);
+    let end = m.index;
+    if (q === '"' || q === "'" || q === '`') {
+      for (; end < t.length && t[end] !== q && !(q === '`' ? t.startsWith('${', end) : t[end] === '\n'); end++) if (t[end] === '\\') end++;
+      if (t.startsWith('${', end) || (t[end] === q && /^\s*(?:\+|\.concat\()/.test(t.slice(end + 1, end + 64)))) {
+        entries.push({ line, kind: 'scene-viewer', links: [{ attr: 'file', notRead: BUILT }] });
+        continue;
+      }
+    } else end += /^[^\s"'`<>]*/.exec(t.slice(m.index))[0].length;
+    sceneViewer(t.slice(m.index, end), line, true, end + 1);
+  }
+  const order = (a, b) => a.line - b.line;
+  return { entries: entries.sort(order), errors: errors.sort(order), warnings: warnings.sort(order) };
 }
 
 // G3 (run 20261130-1619-aa53), mis 3d assets: before, nothing asked where a 3D or sound file came from; now each one (3d.md:148-150)

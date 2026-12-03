@@ -18,6 +18,8 @@
 | 10 | 실기기와 데스크톱에서 3D와 모션 | 2026-11-16에 Claude가 WebGL 장면으로 점검: macOS의 Chrome에서 GPU를 켜고 끈 상태(모션 줄이기는 브라우저 에뮬레이션 `--reduced-motion`으로), 그리고 Android 에뮬레이터(Chrome)와 iOS 시뮬레이터(Safari)에서 시스템의 모션 줄이기를 끄고, 켜고, 다시 끈 상태. 실제 휴대폰, 데스크톱 앱, Windows나 Linux, iOS의 프레임 속도는 점검하지 않음 | | | |
 | 11 | 실제 도구에서 Android 접근성 검사, iOS 시뮬레이터 명령, Electron과 Tauri 앱 | 점검하지 않음: 테스트는 가짜 adb와 xcrun으로 실행함(2026-11-30). 에뮬레이터, 휴대폰, 시뮬레이터는 부팅하지 않았고 Electron, Tauri, Rust는 설치되어 있지 않음 | | | |
 | 12 | 실제 Blender, 실제 USDZ, 외부 GLB로 3D 명령 점검 | 점검하지 않음: 테스트는 `mis 3d blender`를 가짜 blender로, `mis 3d inspect`를 테스트가 만든 GLB, glTF, USDZ 파일로 실행하며, USDZ는 `/usr/bin`에 있으면 실제 `usdchecker`로 검사함(2026-12-01). Blender는 설치되어 있지 않고, 다른 곳에서 만든 USDZ나 GLB는 점검하지 않음 | | | |
+| 13 | 실기기에서 AR 배치 | 점검하지 않음: 테스트는 `mis 3d ar`를 테스트가 만든 페이지와 파일로 실행하며, USDZ는 가짜 `usdchecker`로, `/usr/bin`에 있으면 한 번은 실제 `usdchecker --arkit`로 검사함(2026-12-02). iPhone과 Android 휴대폰은 쓰지 않음 | | | |
+| 14 | 실기기에서 AR 프레임 속도 | 점검하지 않음: AR에서 프레임 속도를 재는 테스트는 없고, iPhone과 Android 휴대폰은 쓰지 않음(2026-12-02) | | | |
 
 ## 준비
 
@@ -195,3 +197,29 @@ bpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')
 4. GLB: 다른 도구로 만든 GLB 중 메시마다 그 메시를 쓰는 노드가 하나뿐이고 primitive가 모두 삼각형인 모델(예: Khronos glTF-Sample-Assets 저장소의 모델)을 내려받습니다. `mis 3d inspect <file>.glb`는 `"ok": true`, `"errors": []`, `"otherModes": []`와 함께 0으로 끝나고, 그 `meshes`, `triangles`, `materials`, `images`(각각 `mimeType`, `width`, `height`), `animations`는 빈 장면에 Blender로 가져온 모델과 맞습니다(File > Import > glTF 2.0, 통계 오버레이를 켠 상태). 오버레이는 메시의 삼각형을 그 메시를 쓰는 객체마다 세고 strip과 fan도 삼각형으로 세지만, `triangles`는 메시마다 한 번, mode 4 primitive만 세므로 `triangles`는 이런 모델에서만 비교합니다. Draco나 meshopt로 압축한 모델(`extensionsRequired`에 `KHR_draco_mesh_compression`이나 `EXT_meshopt_compression`)이 있으면 그것도 통과합니다.
 
 통과: 갖춘 도구로 1부터 4까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.
+
+## 13. 실기기에서 AR 배치
+
+테스트는 `mis 3d ar`를 테스트가 만든 페이지와 파일로 실행하며, 가짜 `usdchecker`와 한 번은 실제 `usdchecker --arkit`를 씁니다. 이 점검은 실제 iPhone에서 AR Quick Look으로, 실제 Android 휴대폰에서 Scene Viewer로 모델을 놓아 보고, 두 휴대폰과 데스크톱에서 `<model-viewer>`를 엽니다. 점검할 앱의 AR 페이지를 쓰거나, `ar`가 있는 `<model-viewer>`, Quick Look 링크, Scene Viewer 인텐트가 있고 크기를 아는 모델의 GLB와 USDZ를 가리키는 페이지를 씁니다(점검 12에서 내려받은 파일이면 됩니다. 페이지와 모델을 앱의 저장소 밖 임시 폴더에 함께 두고 그곳에서 `git init`을 실행합니다). 그 저장소나 앱의 저장소에서 `mis 3d ar`가 먼저 진입점을 하나하나 나열하고 그 파일을 검사합니다. https 절대 URL이 아닌 `file=`는 오류로 보고하지만, 단계 2와 4는 그런 링크도 휴대폰에서 시험합니다.
+
+이 Mac에서 페이지 폴더를 제공합니다. Safari는 USDZ가 `model/vnd.usdz+zip`으로 올 때만 AR Quick Look으로 여는데, Python의 `http.server`는 기본으로 이 타입을 보내지 않습니다. 아래 명령은 보냅니다:
+
+```sh
+python3 -c "import http.server as s; s.SimpleHTTPRequestHandler.extensions_map['.usdz'] = 'model/vnd.usdz+zip'; s.test(s.SimpleHTTPRequestHandler, port=8000, bind='0.0.0.0')"
+```
+
+1. iPhone: 이 Mac과 같은 네트워크에서 Safari로 `http://<mac-ip>:8000/`을 열고(Mac의 주소는 `ipconfig getifaddr en0`가 출력), Mac에서 `curl -sI http://localhost:8000/<file>.usdz`가 `Content-type: model/vnd.usdz+zip`을 보여 줍니다. Quick Look 링크를 누르면 AR Quick Look이 열려 모델을 바닥에 실제 크기로, 뜨거나 묻히지 않게 놓고, 주위를 걸어 다녀도 모델은 제자리에 있습니다.
+2. Android: `adb reverse tcp:8000 tcp:8000` 뒤에 휴대폰의 Chrome으로 `http://localhost:8000/`을 열고 Scene Viewer 링크를 누르면, Scene Viewer가 열려 모델을 같은 방식으로 놓습니다. Scene Viewer는 파일을 HTTPS로 받으므로 `http://localhost:8000`의 `file=`는 거부될 수 있습니다. 그러면 이미 쓰는 https 서버에 모델을 올리고 그 URL을 `file=`로 줍니다. 둘 중 어느 쪽으로 모델이 놓였는지 표의 행에 적습니다.
+3. model-viewer: iPhone에서는 `<model-viewer>`의 AR 버튼이 AR Quick Look을 열고(`ios-src`가 있으면 그 파일, 없으면 model-viewer가 직접 만든 USDZ), Android 휴대폰에서는 `ar-modes` 순서대로 Scene Viewer나 WebXR을 열며, 데스크톱 브라우저에서는 AR 버튼이 숨겨져 있습니다.
+4. 관찰: 문서가 답하지 않는 동작 세 가지를 각각 표의 행에 적습니다. Scene Viewer가 상대 경로 `file=`를 불러오는지(`mis 3d ar`는 이를 오류로 보고함), 단계 1에서 AR Quick Look이 일반 HTTP로 받은 USDZ를 열었는지, Quick Look 링크의 `.reality` 파일에 서버가 어떤 `Content-Type`을 보냈고(`curl -sI`) AR Quick Look이 그 파일을 열었는지.
+
+통과: 갖춘 도구로 1부터 3까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.
+
+## 14. 실기기에서 AR 프레임 속도
+
+AR에서 프레임 속도를 재는 테스트는 없으며, `mis android gfx`와 Instruments에는 실제 휴대폰이 필요합니다. 이 점검은 점검 13의 모델을 놓은 상태에서 휴대폰을 모델 주위로 5초 동안 움직이며 프레임 속도를 재고, 계획의 `budget.fps`(또는 `DESIGN.md`의 예산)와 비교합니다.
+
+1. Android: Scene Viewer에 모델을 놓은 상태에서 `adb shell dumpsys window | grep mCurrentFocus`가 포커스된 창의 패키지, 곧 Scene Viewer를 그리는 패키지를 알려 줍니다(인텐트의 `package`에 따라 Google 앱 `com.google.android.googlequicksearchbox` 또는 `com.google.ar.core`). 그다음 `mis android gfx <package> --reset`, AR 5초, `mis android gfx <package>`: 카메라와 모델을 보여 주는 Surface가 예산 이상으로 프레임을 표시합니다.
+2. iPhone: 점검 13의 AR Quick Look 세션을 담은 Instruments 기록(`Game Performance`)이 예산 이상의 프레임 속도를 보여 줍니다.
+
+통과: 갖춘 도구로 1과 2가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다.

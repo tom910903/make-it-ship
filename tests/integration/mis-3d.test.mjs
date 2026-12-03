@@ -4,9 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { mis, fakeHome, git, makeRepo, write } from '../helpers.mjs';
 
 const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length); h.writeUInt32LE(type, 4); return Buffer.concat([h, data]); };
@@ -106,6 +106,38 @@ console.log('Success!');
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)), files.map((f) => [join(dir, f)]));
 });
 
+// G4 (run 20261202-1705-e7f4): a fake usdchecker first on PATH records each argv (JSON lines) and fails a file whose name starts with bad.
+function fakeUsd(h) {
+  const log = join(h.home, 'usdchecker.log');
+  writeFileSync(join(h.bin, 'usdchecker'), `#!${process.execPath}
+require('fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (require('path').basename(process.argv.at(-1)).startsWith('bad')) { console.log('Error: (usdUtilsValidators:FileExtensionValidator.UnsupportedFileExtensionInPackage) notes.txt'); console.log('Failed!'); process.exit(1); }
+console.log('Success!');
+`, { mode: 0o755 });
+  return () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+}
+
+test('mis 3d inspect --arkit, before or after the file, runs usdchecker --arkit <absolute file> (without it the argv is the file alone); a glTF file with --arkit is refused (exit 1); the usage names ar and --arkit', () => {
+  const h = fakeHome(), dir = tmp(), calls = fakeUsd(h), run = (...a) => mis(dir, ['3d', 'inspect', ...a], { env: h.env }), at = (f) => join(dir, f);
+  for (const f of ['scene.usdz', 'bad.usdz', 'cube.usda']) writeFileSync(at(f), 'read by usdchecker only');
+  writeFileSync(at('Lamp.glb'), glb(tri(), POS));
+  const before = run('--arkit', 'scene.usdz'), after = run('scene.usdz', '--arkit');
+  assert.deepEqual([before.code, before.json], [0, { file: at('scene.usdz'), tool: 'usdchecker', ok: true, exitCode: 0, output: 'Success!' }], before.err);
+  assert.deepEqual([after.code, after.json], [before.code, before.json], after.err);
+  const bad = run('--arkit', 'bad.usdz');
+  assert.deepEqual([bad.code, bad.json?.ok, bad.json?.exitCode], [1, false, 1], bad.err);
+  assert.equal(run('cube.usda', '--arkit').code, 0);
+  assert.equal(run('scene.usdz').code, 0);
+  assert.deepEqual(calls(), [['--arkit', at('scene.usdz')], ['--arkit', at('scene.usdz')], ['--arkit', at('bad.usdz')], ['--arkit', at('cube.usda')], [at('scene.usdz')]]);
+  for (const a of [['--arkit', 'Lamp.glb'], ['Lamp.glb', '--arkit']]) {
+    const r = run(...a);
+    assert.equal(r.code, 1, a.join(' '));
+    assert.match(r.err, /^mis 3d: --arkit is for USD files \(usdchecker --arkit\); Lamp\.glb is a glTF file/, a.join(' '));
+  }
+  assert.equal(calls().length, 5, 'usdchecker never ran for the glTF file');
+  assert.ok(mis(dir, ['3d', 'nosuch'], { env: h.env }).err.includes('usage: mis 3d inspect <file> [--arkit] | ar [<path>…] | assets | blender '));
+});
+
 test('mis 3d inspect: without usdchecker on PATH (a temp dir holding only a link to git) a USD file is BLOCKED', () => {
   const h = fakeHome(), dir = tmp(), bin = mkdtempSync(join(tmpdir(), 'mis-bin-'));
   symlinkSync(spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim(), join(bin, 'git'));
@@ -140,9 +172,10 @@ test('mis 3d toString, constructor and __proto__ fail with the usage like mis 3d
 });
 
 const REAL = existsSync('/usr/bin/usdchecker') && existsSync('/usr/bin/usdzip');
+const CUBE = '#usda 1.0\n(\n    defaultPrim = "Root"\n    metersPerUnit = 1\n    upAxis = "Y"\n)\n\ndef Xform "Root" (\n    kind = "component"\n)\n{\n    def Cube "Box"\n    {\n        double size = 0.2\n    }\n}\n';
 test('mis 3d inspect with the real /usr/bin/usdchecker: a USDZ built here with usdzip passes, a junk one fails', { skip: !REAL && 'no /usr/bin/usdchecker and usdzip (macOS has them)' }, () => {
   const h = fakeHome(), dir = tmp(), env = { ...h.env, PATH: '/usr/bin:/bin' };
-  writeFileSync(join(dir, 'cube.usda'), '#usda 1.0\n(\n    defaultPrim = "Root"\n    metersPerUnit = 1\n    upAxis = "Y"\n)\n\ndef Xform "Root" (\n    kind = "component"\n)\n{\n    def Cube "Box"\n    {\n        double size = 0.2\n    }\n}\n');
+  writeFileSync(join(dir, 'cube.usda'), CUBE);
   const z = spawnSync('/usr/bin/usdzip', ['cube.usdz', 'cube.usda'], { cwd: dir, encoding: 'utf8' });
   assert.equal(z.status, 0, z.stderr);
   const r = mis(dir, ['3d', 'inspect', 'cube.usdz'], { env });
@@ -154,6 +187,27 @@ test('mis 3d inspect with the real /usr/bin/usdchecker: a USDZ built here with u
   assert.equal(j.code, 1, j.err);
   assert.deepEqual([j.json.ok, j.json.exitCode], [false, 1]);
   assert.match(j.json.output, /Failed to open stage/);
+});
+
+// G4 (run 20261202-1705-e7f4): the gap the goal closes. PATH holds only git and /usr/bin and /bin.
+test('mis 3d inspect --arkit and mis 3d ar with the real /usr/bin/usdchecker: a USDZ holding notes.txt passes without --arkit and fails with it; one holding only its usda passes both', { skip: !REAL && 'no /usr/bin/usdchecker and usdzip (macOS has them)' }, () => {
+  const h = fakeHome(), env = { ...h.env, PATH: `${gitOnly()}:/usr/bin:/bin` };
+  const repo = makeRepo({ 'cube.usda': CUBE, 'notes.txt': 'not a USD file\n', 'index.html': '<a rel="ar" href="models/cube.usdz"><img src="c.jpg"></a>\n<a rel="ar" href="models/withtxt.usdz"><img src="w.jpg"></a>\n' });
+  mkdirSync(join(repo, 'models'));
+  for (const [out, ...files] of [['models/cube.usdz', 'cube.usda'], ['models/withtxt.usdz', 'cube.usda', 'notes.txt']]) {
+    const z = spawnSync('/usr/bin/usdzip', [out, ...files], { cwd: repo, encoding: 'utf8' });
+    assert.equal(z.status, 0, z.stderr);
+  }
+  const inspect = (...a) => mis(repo, ['3d', 'inspect', ...a], { env });
+  const plain = inspect('models/withtxt.usdz'), arkit = inspect('--arkit', 'models/withtxt.usdz'), cube = inspect('models/cube.usdz', '--arkit');
+  assert.deepEqual([plain.code, plain.json?.ok], [0, true], plain.err + plain.out);
+  assert.deepEqual([arkit.code, arkit.json?.ok, arkit.json?.exitCode], [1, false, 1], arkit.err);
+  assert.match(arkit.json.output, /FileExtensionValidator\.UnsupportedFileExtensionInPackage[\s\S]*Failed!/);
+  assert.deepEqual([cube.code, cube.json?.ok], [0, true], cube.err + cube.out);
+  const r = mis(repo, ['3d', 'ar'], { env });
+  assert.equal(r.code, 1, r.err);
+  assert.deepEqual(r.json.entries.map((e) => e.links.map((l) => [l.match, l.result.split(':')[0]])), [[['models/cube.usdz', 'passed']], [['models/withtxt.usdz', 'failed']]]);
+  assert.match(r.json.entries[1].links[0].result, /^failed: [\s\S]*UnsupportedFileExtensionInPackage/);
 });
 
 // G3 (run 20261130-1619-aa53): mis 3d assets. Every 3D and sound file among git ls-files -co --exclude-standard (gitignored and deleted
@@ -457,4 +511,228 @@ test('mis 3d blender: an exit-0 run that leaves a .gltf whose buffers is an obje
   const r = blender(repo, h, 'tools/shape.py', '--out', 'out'), gltf = join(repo, 'out', 'scene.gltf');
   assert.equal(r.code, 1, r.err);
   assert.deepEqual([r.json?.reason, r.json?.stdout, r.json?.outputs, r.json?.inspected.map((i) => [i.file, i.ok])], ['an output failed mis 3d inspect', LOG, [gltf], [[gltf, false]]]);
+});
+
+// G4 (run 20261202-1705-e7f4): mis 3d ar. Each repository is a temp one; its models come from this file's GLB builder (CUT is cut short)
+// and its USDZ files are a few bytes the fake usdchecker above reads. Nothing is fetched: every https link is listed as not read.
+const ar3d = (cwd, h, ...a) => mis(cwd, ['3d', 'ar', ...a], { env: h.env });
+const GOOD = glb(tri(), POS), CUT = Buffer.from(GOOD.subarray(0, GOOD.length - 8));
+CUT.writeUInt32LE(CUT.length, 8);
+/** write() for Buffers too (write() JSON-encodes what is not a string). */
+const put = (dir, files) => { for (const [p, c] of Object.entries(files)) { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), c); } };
+const unchecked = (attr, value, reason) => `${attr} "${value}" is not read (${reason}), so it is not checked`;
+const SERVED = ", outside public/ and static/: served only if the site serves that directory or the build copies it, as Angular's assets are";
+const NO_SKIPS = { counts: { 'test file': 0, minified: 0, 'over 1 MB': 0, binary: 0 }, named: [] };
+
+test('mis 3d ar: a plain HTML page with relative links (one with a query string) finds them from its own directory, checks the GLB structurally and the USDZ with usdchecker --arkit <absolute file>, and passes (exit 0)', () => {
+  const h = fakeHome(), calls = fakeUsd(h);
+  const repo = makeRepo({ 'docs/ar/index.html': '<model-viewer src="models/chair.glb?v=3" ios-src="models/chair.usdz" ar></model-viewer>\n<a rel="ar" href="models/chair.usdz#allowsContentScaling=0"><img src="t.jpg"></a>\n' });
+  put(repo, { 'docs/ar/models/chair.glb': GOOD, 'docs/ar/models/chair.usdz': 'usd' });
+  const r = ar3d(repo, h), link = (attr, value, path) => ({ attr, value, path, match: `docs/ar/${path}`, result: 'passed' });
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(r.json, { ok: true, entries: [
+    { file: 'docs/ar/index.html', line: 1, kind: 'model-viewer', links: [link('src', 'models/chair.glb?v=3', 'models/chair.glb'), link('ios-src', 'models/chair.usdz', 'models/chair.usdz')] },
+    { file: 'docs/ar/index.html', line: 2, kind: 'quick-look', links: [link('href', 'models/chair.usdz#allowsContentScaling=0', 'models/chair.usdz')] }],
+  notRead: [], skipped: NO_SKIPS, warnings: [], errors: [] });
+  const usdz = join(repo, 'docs', 'ar', 'models', 'chair.usdz');
+  assert.deepEqual(calls(), [['--arkit', usdz]], 'one usdchecker run for the USDZ both links name');
+});
+
+// Q13 (9): before, each link ran its own check, so 300 pages linking one USDZ ran usdchecker 300 times
+test('mis 3d ar checks each linked file once per run: two pages linking one USDZ and one GLB run usdchecker once, and every link has the result', () => {
+  const h = fakeHome(), calls = fakeUsd(h), page = '<model-viewer src="/models/a.glb" ios-src="/models/a.usdz" ar></model-viewer>\n<a rel="ar" href="/models/a.usdz"><img src="t.jpg"></a>\n';
+  const repo = makeRepo({ 'a.html': page, 'b.html': page });
+  put(repo, { 'public/models/a.glb': GOOD, 'public/models/a.usdz': 'usd' });
+  const r = ar3d(repo, h);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(r.json.entries.map((e) => [e.file, e.links.map((l) => [l.match, l.result])]), [['a.html', [['public/models/a.glb', 'passed'], ['public/models/a.usdz', 'passed']]],
+    ['a.html', [['public/models/a.usdz', 'passed']]], ['b.html', [['public/models/a.glb', 'passed'], ['public/models/a.usdz', 'passed']]], ['b.html', [['public/models/a.usdz', 'passed']]]]);
+  assert.deepEqual(calls(), [['--arkit', join(repo, 'public', 'models', 'a.usdz')]]);
+});
+
+test("mis 3d ar: Vue, React and Svelte components in a monorepo app find root-absolute and relative links under the nearest package.json directory's public/ without a warning; bound links are not read, each named in a warning, never an error (exit 0)", () => {
+  const h = fakeHome(); fakeUsd(h);
+  const repo = makeRepo({ 'package.json': '{}', 'apps/web/package.json': '{}',
+    'apps/web/src/Viewer.vue': '<template>\n  <model-viewer src="/models/a.glb" ios-src="/models/a.usdz" ar></model-viewer>\n  <model-viewer :src="url" ar></model-viewer>\n</template>\n',
+    'apps/web/src/components/Viewer.jsx': 'export const V = ({ url }) => (<>\n  <model-viewer src="../models/a.glb" ar />\n  <model-viewer src={url} ar />\n</>);\n',
+    'apps/web/src/routes/+page.svelte': '<model-viewer src="models/a.glb" ar />\n' });
+  put(repo, { 'apps/web/public/models/a.glb': GOOD, 'apps/web/public/models/a.usdz': 'usd' });
+  const r = ar3d(repo, h), at = 'apps/web/public/models/a.glb';
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(r.json.entries.map((e) => [e.file, e.line, e.links.map((l) => [l.attr, l.path, l.match, l.result])]), [
+    ['apps/web/src/Viewer.vue', 2, [['src', '/models/a.glb', at, 'passed'], ['ios-src', '/models/a.usdz', 'apps/web/public/models/a.usdz', 'passed']]],
+    ['apps/web/src/Viewer.vue', 3, []],
+    ['apps/web/src/components/Viewer.jsx', 2, [['src', '../models/a.glb', at, 'passed']]],
+    ['apps/web/src/components/Viewer.jsx', 3, []],
+    ['apps/web/src/routes/+page.svelte', 1, [['src', 'models/a.glb', at, 'passed']]]]);
+  const unread = [['apps/web/src/Viewer.vue', 3, ':src', 'url', 'not a literal (a bound attribute): known only at run time'],
+    ['apps/web/src/components/Viewer.jsx', 3, 'src', '{url}', 'not a literal (an expression): known only at run time']];
+  assert.deepEqual(r.json.notRead, unread.map(([file, line, attr, value, reason]) => ({ file, line, attr, value, reason })));
+  assert.deepEqual(r.json.warnings, unread.map(([file, line, attr, value, reason]) => ({ file, line, message: unchecked(attr, value, reason) })));
+  assert.deepEqual([r.json.ok, r.json.errors], [true, []]);
+});
+
+test("mis 3d ar: an Angular template's assets/models/a.glb is found at src/assets/models/a.glb, and a /models/c.glb only under web/src/: each passes with a warning naming the match; static/ and the root's public/ match quietly, the package directory itself with a warning (exit 0)", () => {
+  const h = fakeHome();
+  const repo = makeRepo({ 'package.json': '{}', 'src/app/x/x.component.html': '<model-viewer src="assets/models/a.glb" ar></model-viewer>\n',
+    'web/package.json': '{}', 'web/src/pages/Page.tsx': 'export default () => <model-viewer src="/models/c.glb" ar />;\n',
+    'web/src/pages/More.jsx': ['/models/s.glb', '/root.glb', '/shared.glb'].map((s) => `export const M = () => <model-viewer src="${s}" ar />;`).join('\n') });
+  put(repo, { 'src/assets/models/a.glb': GOOD, 'web/src/models/c.glb': GOOD, 'web/static/models/s.glb': GOOD, 'web/root.glb': GOOD, 'public/shared.glb': GOOD });
+  const r = ar3d(repo, h);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(r.json.entries.map((e) => [e.file, e.links.map((l) => [l.match, l.result])]), [['src/app/x/x.component.html', [['src/assets/models/a.glb', 'passed']]],
+    ['web/src/pages/More.jsx', [['web/static/models/s.glb', 'passed']]], ['web/src/pages/More.jsx', [['web/root.glb', 'passed']]], ['web/src/pages/More.jsx', [['public/shared.glb', 'passed']]],
+    ['web/src/pages/Page.tsx', [['web/src/models/c.glb', 'passed']]]]);
+  assert.deepEqual(r.json.warnings, [{ file: 'src/app/x/x.component.html', line: 1, message: `src "assets/models/a.glb" matched src/assets/models/a.glb${SERVED}` },
+    { file: 'web/src/pages/More.jsx', line: 2, message: `src "/root.glb" matched web/root.glb${SERVED}` },
+    { file: 'web/src/pages/Page.tsx', line: 1, message: `src "/models/c.glb" matched web/src/models/c.glb${SERVED}` }]);
+  assert.deepEqual([r.json.ok, r.json.notRead, r.json.errors], [true, [], []]);
+});
+
+test('mis 3d ar: a link differing from its file only by case is an error (on a case-insensitive volume; else the tried-paths error), a missing file names the tried paths, a GLB failing the structural check fails, https links are never fetched (a case-only match of an https file= is no match), .reality and wrong-kind links are not checked, and a bad % is an error, never an exception (exit 1)', () => {
+  const h = fakeHome(), calls = fakeUsd(h);
+  const intent = (file) => `<a href="intent://arvr.google.com/scene-viewer/1.0?file=${file}#Intent;scheme=https;package=com.google.ar.core;action=android.intent.action.VIEW;S.browser_fallback_url=https://example.com/;end;">AR</a>`;
+  const repo = makeRepo({ 'index.html': ['<model-viewer src="models/Chair.glb" ar></model-viewer>', '<model-viewer src="models/broken.glb" ar></model-viewer>',
+    '<model-viewer src="/models/none.glb" ar></model-viewer>', '<model-viewer src="https://cdn.example.com/models/chair.glb" ar></model-viewer>',
+    intent('https://example.com/models/sv.glb'), intent('https://example.com/models/SV.glb'), intent('https://example.com/models/remote.glb'),
+    '<a rel="ar" href="models/chair.reality"><img src="t.jpg"></a>', '<model-viewer src="models/chair.usdz" ar></model-viewer>', '<model-viewer src="models/50%gray.glb" ar></model-viewer>'].join('\n') });
+  put(repo, { 'models/chair.glb': GOOD, 'models/broken.glb': CUT, 'public/models/sv.glb': GOOD, 'models/chair.reality': 'x', 'models/chair.usdz': 'usd' });
+  const r = ar3d(repo, h), caseless = existsSync(join(repo, 'models', 'CHAIR.GLB'));
+  assert.deepEqual([r.code, r.json?.ok], [1, false], r.err);
+  const chair = caseless ? 'differs only by case from models/chair.glb on disk (a case-sensitive server answers 404)'
+    : 'no such file in the repository (tried models/Chair.glb, public/models/Chair.glb, static/models/Chair.glb, src/models/Chair.glb)';
+  const none = 'no such file in the repository (tried public/models/none.glb, static/models/none.glb, src/models/none.glb, models/none.glb)', pct = 'a % in it is not followed by two hex digits';
+  assert.deepEqual(r.json.errors, [{ file: 'index.html', line: 1, message: `src "models/Chair.glb": ${chair}` }, { file: 'index.html', line: 3, message: `src "/models/none.glb": ${none}` },
+    { file: 'index.html', line: 9, message: 'model-viewer src "models/chair.usdz" is not a .glb or .gltf file' }, { file: 'index.html', line: 10, message: `model-viewer src "models/50%gray.glb": ${pct}` }]);
+  const results = r.json.entries.map((e) => e.links.map((l) => [l.match, l.result]));
+  assert.match(results[1][0][1], /^failed: chunk 1: 36 bytes from byte \d+ run past the end of the GLB/);
+  results[1][0][1] = 'failed';
+  assert.deepEqual(results, [[[null, `not checked: ${chair}`]], [['models/broken.glb', 'failed']], [[null, `not checked: ${none}`]], [], [['public/models/sv.glb', 'passed']], [], [],
+    [['models/chair.reality', 'not checked: usdchecker cannot read a .reality file']], [[null, 'not checked: its file kind is wrong (see errors)']], []]);
+  const fetched = (p) => `not in the repository (tried public${p}, static${p}, src${p}, ${p.slice(1)}): an https URL is never fetched`;
+  assert.deepEqual(r.json.notRead, [{ file: 'index.html', line: 4, attr: 'src', value: 'https://cdn.example.com/models/chair.glb', reason: 'a URL: never fetched' },
+    { file: 'index.html', line: 6, attr: 'file', value: 'https://example.com/models/SV.glb', reason: fetched('/models/SV.glb') },
+    { file: 'index.html', line: 7, attr: 'file', value: 'https://example.com/models/remote.glb', reason: fetched('/models/remote.glb') },
+    { file: 'index.html', line: 10, attr: 'src', value: 'models/50%gray.glb', reason: pct }]);
+  assert.deepEqual(r.json.warnings.map((w) => w.line), [4, 6, 7, 8, 10]);
+  assert.deepEqual(calls(), [], 'the .usdz linked as a src is never checked');
+});
+
+// review F3: before, the case rule compared the link with git's spelling of the page's directory, so a page whose directory was renamed
+// only in case without git mv (Docs/ to docs/; git still lists Docs/index.html on a case-insensitive volume) had a false case error;
+// quality review r2 N3: and a path argument, spelled as on disk, matched none of git's paths, so it found no entry
+test('mis 3d ar: a page whose directory differs only in case from git\'s spelling (Docs/ renamed to docs/ without git mv) links the file next to it with no case error (exit 0), also under a path argument naming that directory or the page (on a case-insensitive volume in either spelling)', () => {
+  const h = fakeHome(), repo = makeRepo({ 'Docs/index.html': '<model-viewer src="models/a.glb" ar></model-viewer>\n' });
+  put(repo, { 'Docs/models/a.glb': GOOD });
+  git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'model');
+  renameSync(join(repo, 'Docs'), join(repo, 'docs.tmp')); renameSync(join(repo, 'docs.tmp'), join(repo, 'docs'));
+  const r = ar3d(repo, h), caseless = existsSync(join(repo, 'Docs')); // on a case-sensitive volume git lists docs/index.html as untracked
+  const found = [[caseless ? 'Docs/index.html' : 'docs/index.html', [['docs/models/a.glb', 'passed']]]];
+  assert.deepEqual([r.code, r.json?.errors], [0, []], r.err + r.out);
+  assert.deepEqual(r.json.entries.map((e) => [e.file, e.links.map((l) => [l.match, l.result])]), found);
+  for (const p of ['docs', 'Docs', 'docs/index.html']) {
+    const x = ar3d(repo, h, p);
+    if (!caseless && p === 'Docs') { assert.equal(x.code, 1, p); assert.match(x.err, /^mis 3d: no such file or directory: Docs/, p); continue; } // no Docs/ on disk there
+    assert.deepEqual([x.code, x.json?.errors, x.json?.entries.map((e) => [e.file, e.links.map((l) => [l.match, l.result])])], [0, [], found], `${p}: ${x.err}${x.out}`);
+  }
+});
+
+// only a spelling that differs in case is taken from the disk: a directory replaced by a link keeps git's path under a path argument
+test('mis 3d ar <path>: a page under a tracked directory since replaced by a link outside the repository is listed as not read, as without a path', () => {
+  const h = fakeHome(), out = tmp(), repo = makeRepo({ 'site/sub/page.html': 'a page' });
+  put(out, { 'page.html': 'outside' });
+  rmSync(join(repo, 'site', 'sub'), { recursive: true }); symlinkSync(out, join(repo, 'site', 'sub'));
+  for (const args of [[], ['site']]) {
+    const r = ar3d(repo, h, ...args);
+    assert.deepEqual([r.code, r.json?.entries, r.json?.notRead], [1, [], [{ file: 'site/sub/page.html', reason: 'its real path is outside the repository' }]], `${args}: ${r.err}`);
+  }
+});
+
+// quality review r3 O3: macOS tools may store a Korean name decomposed (NFD) while git lists it composed (core.precomposeunicode), so
+// before, a path argument, resolved as on disk, matched none of git's paths and found no entry; now both sides compare in NFC
+test('mis 3d ar <path>: a directory whose name is stored decomposed on disk (a Korean name) is found under a path argument (on a volume that ignores the normalization form, in either form)', () => {
+  const nfc = '모델', nfd = nfc.normalize('NFD'), h = fakeHome(), repo = makeRepo();
+  put(repo, { [`${nfd}/index.html`]: '<model-viewer src="a.glb" ar></model-viewer>\n', [`${nfd}/a.glb`]: GOOD });
+  git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'nfd');
+  const either = existsSync(join(repo, nfc)), shown = (x) => x.json?.entries.map((e) => [e.file.normalize('NFC'), e.links.map((l) => l.result)]);
+  for (const p of [nfc, nfd]) {
+    const x = ar3d(repo, h, p);
+    if (!either && p === nfc) { assert.equal(x.code, 1, p); assert.match(x.err, /^mis 3d: no such file or directory: /, p); continue; } // the composed name is another name there
+    assert.deepEqual([x.code, x.json?.errors, shown(x)], [0, [], [[`${nfc}/index.html`, ['passed']]]], `${p === nfc ? 'NFC' : 'NFD'}: ${x.err}${x.out}`);
+  }
+});
+
+// review F4: each outside target and the FIFO are mode 000, so reading one would fail (EACCES) and change the result: before, a read
+// followed by "not read" passed too. Root reads a mode-000 file, so the test is skipped as root.
+test('mis 3d ar never reads outside the repository: links leaving it through ../ or a symlink, a glTF buffer outside it, a tracked symlinked page, a tracked link to /dev/zero, a page under a directory replaced by a link and a link to a FIFO are listed as not read, the outside files unreadable', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, (t) => {
+  const h = fakeHome(), out = tmp();
+  put(out, { 'outside.glb': GOOD, 'tri.bin': POS, 'secret.html': '<model-viewer src="outside.glb" ar></model-viewer>\n', 'sub/page.html': '<model-viewer src="outside.glb" ar></model-viewer>\n' });
+  const repo = makeRepo({ 'sub/page.html': 'a page' }), up = relative(repo, join(out, 'outside.glb')), bin = relative(join(repo, 'models'), join(out, 'tri.bin'));
+  put(repo, { 'index.html': [up, 'models/link.glb', 'models/scene.gltf', 'models/fifo.glb'].map((s) => `<model-viewer src="${s}" ar></model-viewer>\n`).join(''),
+    'models/scene.gltf': JSON.stringify(edit((j) => { j.buffers[0].uri = bin; })) });
+  symlinkSync(join(out, 'outside.glb'), join(repo, 'models', 'link.glb'));
+  symlinkSync(join(out, 'secret.html'), join(repo, 'page.html'));
+  symlinkSync('/dev/zero', join(repo, 'zero.js'));
+  git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'links');
+  rmSync(join(repo, 'sub'), { recursive: true }); symlinkSync(join(out, 'sub'), join(repo, 'sub'));
+  const fifo = join(repo, 'models', 'fifo.glb'), locked = [...['outside.glb', 'tri.bin', 'secret.html', 'sub/page.html'].map((f) => join(out, f)), fifo];
+  assert.equal(spawnSync('mkfifo', [fifo]).status, 0); // after git add: git does not take a FIFO
+  for (const f of locked) chmodSync(f, 0o000);
+  t.after(() => { for (const f of locked) chmodSync(f, 0o644); }); // so the temp folders can be removed
+  const r = ar3d(repo, h);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(r.json.entries.map((e) => [e.file, e.line, e.links.map((l) => [l.match, l.result])]),
+    [['index.html', 1, []], ['index.html', 2, []], ['index.html', 3, [['models/scene.gltf', `not fully checked: ${bin} not read`]]], ['index.html', 4, []]]);
+  const outside = 'its real path is outside the repository';
+  assert.deepEqual(r.json.notRead, [{ file: 'index.html', line: 1, attr: 'src', value: up, reason: 'it leads outside the repository' },
+    { file: 'index.html', line: 2, attr: 'src', value: 'models/link.glb', reason: outside }, { file: 'index.html', line: 4, attr: 'src', value: 'models/fifo.glb', reason: 'not a regular file' },
+    { file: 'page.html', reason: 'a symbolic link: never followed' },
+    { file: 'sub/page.html', reason: outside }, { file: 'zero.js', reason: 'a symbolic link: never followed' }]);
+  assert.deepEqual(r.json.warnings.map((w) => [w.line, w.message]), [[1, unchecked('src', up, 'it leads outside the repository')], [2, unchecked('src', 'models/link.glb', outside)],
+    [3, `src "models/scene.gltf": models/scene.gltf is not fully checked: ${bin} not read`], [4, unchecked('src', 'models/fifo.glb', 'not a regular file')]]);
+  assert.deepEqual([r.json.ok, r.json.errors], [true, []]);
+});
+
+test('mis 3d ar skips test files, *.min.* files, files over 1 MB and binary files (counts per reason, naming only the skipped test and *.min.* files holding a marker), reads only its extensions, matches the skipped names within the repository-relative path only (this repository lies under a folder named tests), and takes paths inside the repository; the file over 1 MB is unreadable', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, (t) => {
+  const h = fakeHome(), repo = join(tmp(), 'tests', 'app'), entry = '<model-viewer src="models/a.glb" ar></model-viewer>\n';
+  mkdirSync(repo, { recursive: true }); git(repo, 'init', '-q');
+  put(repo, { 'site/index.html': entry, 'site/models/a.glb': GOOD, 'docs/plain.html': '<p>no AR here</p>\n', 'notes.md': entry, 'tool.py': entry,
+    'tests/ar.html': entry, 'src/__tests__/util.js': 'export const x = 1;\n', 'src/Viewer.test.tsx': entry, 'e2e/fixtures/page.htm': entry, 'spec/helper.js': 'export const y = 2;\n',
+    'vendor/model-viewer.min.js': 'customElements.define("model-viewer",M);const i="intent://arvr.google.com/scene-viewer/1.2?"+p;\n', 'vendor/other.min.mjs': 'export const a=1;\n',
+    'big.js': `// ${'x'.repeat(1024 * 1024)}\n${entry}`, 'blob.js': Buffer.concat([Buffer.from(entry), Buffer.from([0])]),
+    // Q13 (7): an Android instrumented test and a Cypress test, each a fixture that would be an error if read
+    'android/app/src/androidTest/java/x/ArTest.kt': 'val bad = Uri.parse("https://arvr.google.com/scene-viewer/1.0?file=chair.glb")\n', 'cypress/e2e/ar.cy.ts': "cy.mount('<model-viewer ar></model-viewer>');\n" });
+  // review F4: lstat and the size check work on a mode-000 file, and reading it would be EACCES (could not be read: …)
+  chmodSync(join(repo, 'big.js'), 0o000);
+  t.after(() => chmodSync(join(repo, 'big.js'), 0o644)); // so the temp folder can be removed
+  const r = ar3d(repo, h);
+  assert.equal(r.code, 0, r.err + r.out);
+  assert.deepEqual(r.json.entries.map((e) => [e.file, e.links.map((l) => [l.match, l.result])]), [['site/index.html', [['site/models/a.glb', 'passed']]]]);
+  assert.deepEqual(r.json.skipped, { counts: { 'test file': 7, minified: 2, 'over 1 MB': 1, binary: 1 }, named: [{ file: 'android/app/src/androidTest/java/x/ArTest.kt', reason: 'test file' },
+    { file: 'cypress/e2e/ar.cy.ts', reason: 'test file' }, { file: 'e2e/fixtures/page.htm', reason: 'test file' },
+    { file: 'src/Viewer.test.tsx', reason: 'test file' }, { file: 'tests/ar.html', reason: 'test file' }, { file: 'vendor/model-viewer.min.js', reason: 'minified' }] });
+  assert.deepEqual([r.json.notRead, r.json.warnings, r.json.errors], [[], [], []]);
+  const site = ar3d(repo, h, 'site');
+  assert.deepEqual([site.code, site.json?.entries.map((e) => e.file), site.json?.skipped], [0, ['site/index.html'], NO_SKIPS], site.err);
+  const none = ar3d(join(repo, 'docs'), h, '.', '../notes.md');
+  assert.deepEqual([none.code, none.json?.ok, none.json?.entries, none.json?.errors], [1, false, [], [{ file: null, line: null,
+    message: 'no AR entry point: no <model-viewer> with ar, no AR Quick Look link (an <a> whose rel holds ar) and no Scene Viewer intent or URL in the files scanned' }]], none.err);
+  for (const [p, error] of [['..', /^mis 3d: \.\. is outside the repository/], ['nowhere', /^mis 3d: no such file or directory: nowhere/]]) {
+    const x = ar3d(repo, h, p);
+    assert.equal(x.code, 1, p);
+    assert.match(x.err, error, p);
+  }
+});
+
+test('mis 3d ar without usdchecker on PATH (a temp dir holding only a link to git): each USDZ link is blocked inside the JSON while the GLB is still checked (ok false, exit 1); a usdchecker that cannot run fails its links and keeps the JSON', () => {
+  const h = fakeHome(), repo = makeRepo({ 'index.html': '<model-viewer src="m/a.glb" ios-src="m/a.usdz" ar></model-viewer>\n<a rel="ar" href="m/a.usdz"><img src="t.jpg"></a>\n' });
+  put(repo, { 'm/a.glb': GOOD, 'm/a.usdz': 'usd' });
+  const blocked = "blocked: usdchecker is not on PATH (macOS has it in /usr/bin; elsewhere it comes with Pixar's OpenUSD)", results = (r) => r.json?.entries.map((e) => e.links.map((l) => l.result));
+  const none = mis(repo, ['3d', 'ar'], { env: { ...h.env, PATH: gitOnly() } });
+  assert.deepEqual([none.code, none.json?.ok, none.json?.errors, results(none)], [1, false, [], [['passed', blocked], [blocked]]], none.err);
+  const noexec = mkdtempSync(join(tmpdir(), 'mis-usd-'));
+  writeFileSync(join(noexec, 'usdchecker'), `#!${process.execPath}\nconsole.log('Success!');\n`, { mode: 0o644 }); // found on PATH; spawnSync fails with EACCES
+  const cannot = mis(repo, ['3d', 'ar'], { env: { ...h.env, PATH: `${noexec}:${gitOnly()}` } });
+  assert.deepEqual([cannot.code, cannot.json?.ok, results(cannot)?.map((l) => l.map((x) => x.split(':')[0]))], [1, false, [['passed', 'failed'], ['failed']]], cannot.err);
+  assert.match(cannot.json.entries[1].links[0].result, /^failed: usdchecker failed: .*EACCES/);
 });

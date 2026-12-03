@@ -307,8 +307,10 @@ test('docs/reference (en, ko): mis 3d inspect, assets and blender with what each
   };
   for (const [b, f] of [[en, 'en'], [ko, 'ko']]) for (const [cmd, ss] of Object.entries(lists)) for (const s of ss) assert.ok(sub(b, cmd).includes(s), `${f} ${cmd}: ${s}`);
   const [enI, koI, enA, koA, enB, koB] = [[en, 'mis 3d inspect'], [ko, 'mis 3d inspect'], [en, 'mis 3d assets'], [ko, 'mis 3d assets'], [en, 'mis 3d blender'], [ko, 'mis 3d blender']].map(([b, c]) => sub(b, c));
-  assert.match(en.split('\n')[0], /Each prints JSON and exits 1 when its `ok` is false; a usage error, a file or script it refuses, and BLOCKED print a `mis 3d:` message instead, also with exit 1\.$/);
-  assert.match(ko.split('\n')[0], /결과는 JSON으로 출력하고 `ok`가 false이면 1로 종료합니다\. 사용법 오류, 거부한 파일이나 스크립트, BLOCKED는 JSON 대신 `mis 3d:` 메시지를 내며 이때도 1로 종료합니다\.$/);
+  // G4 (run 20261202-1705-e7f4): Before, every refusal and BLOCKED was a mis 3d: message; now mis 3d ar refuses a path outside the
+  // repository with one too, but reports a missing usdchecker inside its JSON (each USDZ link blocked)
+  assert.match(en.split('\n')[0], /Each prints JSON and exits 1 when its `ok` is false; a usage error, a file, path or script it refuses, and BLOCKED print a `mis 3d:` message instead, also with exit 1, but `mis 3d ar` reports a missing `usdchecker` inside its JSON instead\.$/);
+  assert.match(ko.split('\n')[0], /결과는 JSON으로 출력하고 `ok`가 false이면 1로 종료합니다\. 사용법 오류, 거부한 파일·경로·스크립트, BLOCKED는 JSON 대신 `mis 3d:` 메시지를 내며 이때도 1로 종료합니다\. 다만 `mis 3d ar`는 `usdchecker`가 없으면 메시지 대신 JSON 안에 적습니다\.$/);
   assert.match(enI, /and a `note` that this is a structural check written in Make It Ship, not the Khronos glTF-Validator, so a file that passes can still be invalid; `ok` is false when the check finds an error\./);
   assert.match(koI, /`note`에는 이것이 Make It Ship이 직접 구현한 구조 검사이며 Khronos glTF-Validator가 아니므로 통과한 파일도 잘못되었을 수 있다고 적습니다\. 검사에서 오류가 나오면 `ok`는 false입니다\./);
   assert.match(enI, /any other uri \(another scheme, an absolute path\) is listed in `notRead` and never fetched\./); assert.match(koI, /그 밖의 uri\(다른 스킴, 절대 경로\)는 `notRead`에 적을 뿐 가져오지 않습니다\./);
@@ -327,6 +329,77 @@ test('docs/reference (en, ko): mis 3d inspect, assets and blender with what each
   assert.match(koB, /0이 아닌 종료\(`--python-exit-code 1` 덕분에 Python 오류도 1로 끝남\), 시간 초과, 출력 없음, inspect 실패이면 `ok`가 false이고 `reason`에 그 이유가 들어갑니다\./);
   assert.match(enB, /Without Blender it is BLOCKED with an install suggestion \(`brew install --cask blender`, or the download from blender\.org\): the user decides through Claude Code's permissions, and if they decline the agent builds with code and CC0 assets and says so in the report\. Check 12 of the \[manual checks\]\(manual-checks\.md\) runs a real Blender\.$/);
   assert.match(koB, /Blender가 없으면 설치 제안\(`brew install --cask blender`, 또는 blender\.org에서 내려받기\)과 함께 BLOCKED입니다\. 설치할지는 사용자가 Claude Code의 권한 확인에서 정하고, 거절하면 에이전트가 코드와 CC0 에셋으로 만들고 보고서에 그 사실을 적습니다\. 실제 Blender 실행은 \[수동 확인\]\(manual-checks\.ko\.md\)의 점검 12입니다\.$/);
+});
+
+// G4 (run 20261202-1705-e7f4): Before, the 3D bullet named inspect, assets and blender; now it describes mis 3d ar as T1 and T2 built it (the
+// three entry kinds and their rules, the links not read and why, where a link is looked for, the skipped files, the JSON, ok and exit 1,
+// blocked without usdchecker, the known limits, and the four official pages with model-viewer 4.4.0) and inspect's --arkit, in both
+// languages. No literal entry point here (an AR tag or a Scene Viewer URL): the whole bullet's code spans are compared by the test above.
+test('docs/reference (en, ko): mis 3d ar with the three entry kinds and their rules, the links not read and why, where links are looked for, the skipped files, the JSON, ok and exit 1, blocked without usdchecker, the known limits and the official pages; mis 3d inspect --arkit', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const block = (t, start) => { const i = t.indexOf(`\n${start}`); return i < 0 ? '' : t.slice(i + 1, t.indexOf('\n- ', i + 1)); }; // the bullet and its sub-bullets
+  const [en, ko] = [block(ref, '- **3D models and assets:** '), block(refKo, '- **3D 모델과 에셋:** ')];
+  const sub = (b, cmd) => b.split('\n').find((l) => l.startsWith(`  - \`${cmd}\``)) ?? '', spans = (t) => [...t.matchAll(/`[^`\n]+`/g)].map((m) => m[0]);
+  const [enAr, koAr, enI, koI] = [[en, 'mis 3d ar [<path>…]'], [ko, 'mis 3d ar [<path>…]'], [en, 'mis 3d inspect <file>'], [ko, 'mis 3d inspect <file>']].map(([b, c]) => sub(b, c));
+  assert.ok(enAr && koAr, 'the mis 3d ar sub-bullet in both languages');
+  const keys = (ks) => ks.split(' ').map((k) => `\`${k}\``);
+  const AR = [...keys('html htm js jsx mjs ts tsx vue svelte astro kt java test tests __tests__ fixtures __fixtures__ spec androidTest *.test.* *.spec.* *.cy.* *.min.* skipped counts minified binary named model-viewer quick-look scene-viewer'),
+    ...keys('line kind <a> <area> ar ar-modes src ios-src href rel .glb .gltf .usdz .reality img picture webxr 1.2 &amp; .build() file= ;end; mode=ar_only package=com.google.android.googlequicksearchbox S.browser_fallback_url'),
+    ...keys(':src v-bind:src [src] bind:src {…} {{ {% <% <? ${ %s $name https: data: blob: //… http(s): .concat( notRead ?query #fragment .html .htm ../ package.json public/ static/ src/ match passed failed blocked ok qa-3d-model site/ www/ // https:// //host'),
+    '`git ls-files -co --exclude-standard`', '`mis 3d:`', '`test file`', '`over 1 MB`', '`a symbolic link: never followed`', '`its real path is outside the repository`', '`appendQueryParameter("file", "…")`',
+    '`not a literal (…): known only at run time`', '`a URL: never fetched`', '`built at run time`', '`<!-- … -->`', '`/* … */`', '`{/* … */}`',
+    "`served only if the site serves that directory or the build copies it, as Angular's assets are`", '`mis 3d inspect`', '`not fully checked: <uri> not read`', '`usdchecker --arkit <file>`', '`usdchecker`',
+    '`blocked: usdchecker is not on PATH …`', '`{ ok, entries, notRead, skipped, warnings, errors }`', '`{ file, line, kind, links }`', '`{ attr, value, path, match, result }`', '`failed: …`', '`blocked: …`',
+    '`not fully checked: …`', '`not checked: …`', '`{ file, line, attr, value, reason }`', '`{ file, reason }`', '`{ file, line, message }`', '`no AR entry point: …`'];
+  const PAGES = ['https://modelviewer.dev/docs/index.html', 'model-viewer 4.4.0', 'https://webkit.org/blog/8421/viewing-augmented-reality-assets-in-safari-for-ios/',
+    'https://developer.apple.com/documentation/arkit/previewing-a-model-with-ar-quick-look', 'https://developers.google.com/ar/develop/scene-viewer', '2026-12-02'];
+  for (const [t, f] of [[enAr, 'en'], [koAr, 'ko']]) {
+    for (const s of AR) assert.ok(spans(t).includes(s), `${f} mis 3d ar: ${s}`);
+    for (const s of PAGES) assert.ok(t.includes(s), `${f} mis 3d ar cites ${s}`);
+  }
+  assert.deepEqual(spans(koAr).sort(), spans(enAr).sort(), 'mis 3d ar: the same code spans in both languages');
+  for (const [e, k] of [
+    // spec review F1: the symlink rule apart for the files scanned and the paths linked
+    ['It never follows a symbolic link among the files it scans, and never reads a file whose real path lies outside the repository, scanned or linked (a linked path, its symbolic links included, is resolved to its real path, which must lie inside)',
+      '스캔할 파일 중 심볼릭 링크는 따라가지 않고, 실제 경로가 저장소 밖인 파일은 스캔할 파일이든 연결된 파일이든 읽지 않으며(연결된 경로는 그 안의 심볼릭 링크까지 풀어 실제 경로로 보고, 그 경로가 저장소 안이어야 함)'],
+    ['but none for a missing `ios-src` while `quick-look` is on, since model-viewer builds the USDZ itself', '다만 `quick-look`이 켜져 있으면 `ios-src`가 없어도 경고하지 않습니다. model-viewer가 USDZ를 직접 만들기 때문입니다.'],
+    ['or when its content is plain markup that is not a single `img` or `picture` child element (text, whitespace, comments and the elements inside a `picture` do not count)',
+      '내용이 일반 마크업인데 `img`나 `picture` 자식 요소 하나가 아니면 오류입니다(텍스트, 공백, 주석, `picture` 안의 요소는 세지 않음)'],
+    // spec review F2 and quality F1: no file= in the href of an <a> or an <area> is an error; a code string with an empty file= is built at run time
+    ['An error when it has no `file=` (in the `href` of an `<a>` or an `<area>`, or a complete intent ending in `;end;`)', '`file=`가 없거나(`<a>`나 `<area>`의 `href`, 또는 `;end;`로 끝나는 완전한 인텐트)'],
+    ['or ending before `file=` or with an empty `file=`: `built at run time`', '`file=` 전에 끝나거나 `file=`가 비어 있음: `built at run time`'],
+    ['when its `file=` is not an absolute https URL (Scene Viewer loads files over HTTPS, and an intent has no base URL)', '`file=`가 https 절대 URL이 아니거나(Scene Viewer는 파일을 HTTPS로 받고, 인텐트에는 기준 URL이 없음)'],
+    // spec review N1: the file-kind rule of a URL is http(s) and // only, and not being read is no error by itself
+    ['an `http(s):` or `//` URL whose path has an extension still gets the file-kind rule', '경로에 확장자가 있는 `http(s):`나 `//` URL은 파일 종류 규칙을 그대로 받음'],
+    ['`notRead` lists it and a warning names it, never counted as passed, and being not read is never by itself an error', '`notRead`에 적고 경고 하나로 알리며, 통과로 치지 않고, 읽지 않았다는 것만으로는 오류가 되지 않습니다'],
+    ['under the nearest directory with a `package.json` above the file and then the repository root, each as `public/`, `static/`, `src/` and the directory itself, in that order',
+      '파일 위로 가장 가까운 `package.json`이 있는 디렉터리, 그다음 저장소 루트에서 차례로 `public/`, `static/`, `src/`, 그 디렉터리 자체 아래를 찾습니다'],
+    ['without `usdchecker` on PATH each USDZ link is `blocked: usdchecker is not on PATH …` inside the JSON while the other links are still checked', 'PATH에 `usdchecker`가 없으면 USDZ 링크마다 JSON 안에서 `blocked: usdchecker is not on PATH …`가 되고, 다른 링크는 그대로 검사합니다'],
+    ['`ok` is true when an entry exists and there is no error and no `failed` or `blocked` link, so an app whose links are all bound passes with warnings; otherwise it is false and the command exits 1, also with no entry point (`no AR entry point: …`).',
+      '진입점이 있고 오류도 `failed`나 `blocked`인 링크도 없으면 `ok`는 true이므로, 링크가 모두 바인딩된 앱은 경고만 받고 통과합니다. 그 밖에는 false이고 1로 종료하며, 진입점이 없을 때도 마찬가지입니다(`no AR entry point: …`).'],
+    // quality review r2 N4: a glob in text opens no block comment
+    ['Tags inside `<!-- … -->`, `/* … */` and `{/* … */}` are skipped; a `/*` right after a word character, `.` or `*` (as in `models/*.glb`) opens no comment.',
+      '`<!-- … -->`, `/* … */`, `{/* … */}` 안의 태그는 건너뜁니다. 단어 문자, `.`, `*` 바로 뒤의 `/*`(`models/*.glb`처럼)는 주석을 열지 않습니다.'],
+    // the known limits (T1 and T2 reports)
+    ['Known limits: a static site in a subfolder without a `package.json` (`site/`, `www/`) has its root-absolute paths tried only at the repository root', '알려진 한계: `package.json`이 없는 하위 폴더의 정적 사이트(`site/`, `www/`)는 루트 절대 경로를 저장소 루트에서만 찾습니다.'],
+    // spec review N2 and Q13 (6): // line comments are skipped in code files; spec review r2 N6: the backtick and backslash too
+    ['a Scene Viewer URL in plain text is read as an entry, as is a tag or URL in a `//` comment of an `.html` or `.htm` file: `//` line comments are skipped only in code files, and only where the `//` follows no colon, quote, backtick, backslash, `=` or word character, so that `https://` and `//host` values stay',
+      '일반 텍스트 안의 Scene Viewer URL은 진입점으로 읽고, `.html`이나 `.htm` 파일의 `//` 주석 안에 있는 태그나 URL도 그렇습니다. `//` 줄 주석은 코드 파일에서만, 그것도 `//` 앞에 콜론, 따옴표, 백틱, 백슬래시, `=`, 단어 문자가 없을 때만 건너뛰므로 `https://`와 `//host` 값은 남습니다.'],
+    // spec review r2 N5: a // in markup text of a component file
+    ['a `//` in the markup text of a component file (`.vue`, `.svelte`, `.astro`, `.jsx`, `.tsx`) is read as a line comment too, so a tag after it on that line is not read',
+      '컴포넌트 파일(`.vue`, `.svelte`, `.astro`, `.jsx`, `.tsx`)의 마크업 텍스트에 있는 `//`도 줄 주석으로 읽으므로, 그 줄에서 그 뒤에 오는 태그는 읽지 않습니다.'],
+    ['comment blanking is a pattern, not a parser', '주석 지우기는 파서가 아니라 패턴이라서'],
+    // spec review r2 N7 and F3: an unclosed tag, or a {…} attribute whose quotes or braces do not pair up, costs only that tag
+    ['a `<model-viewer>`, `<a>` or `<area>` tag is not read when another tag starts before it is closed, or when the quotes or braces in one of its `{…}` attributes do not pair up before the next tag of its kind (an apostrophe in JSX text or a regex literal holding a lone quote or brace can cause this, as can the start of such a tag inside a string in those braces), while the tags after it are still read',
+      '`<model-viewer>`, `<a>`, `<area>` 태그는 닫히기 전에 다른 태그가 시작되거나, `{…}` 속성 안의 따옴표나 중괄호가 같은 종류의 다음 태그 전에 짝을 이루지 않으면 읽지 않으며(JSX 텍스트의 아포스트로피나, 짝 없는 따옴표나 중괄호가 든 정규식 리터럴 때문에 생길 수 있고, 그 중괄호 안 문자열에 같은 종류의 태그 시작이 있어도 그렇습니다), 그 뒤의 태그는 그대로 읽습니다.'],
+    ['the case-only error shows only on a case-insensitive volume (macOS by default), while on a case-sensitive one such a link is a missing file.', '대소문자만 다른 경우의 오류는 대소문자를 무시하는 볼륨(macOS 기본값)에서만 나오고, 대소문자를 구분하는 볼륨에서는 그런 링크가 없는 파일이 됩니다.'],
+  ]) { assert.ok(enAr.includes(e), `en mis 3d ar: ${e}`); assert.ok(koAr.includes(k), `ko mis 3d ar: ${k}`); }
+  // inspect --arkit: either position, USD files only, the default argv unchanged
+  for (const [t, f] of [[enI, 'en'], [koI, 'ko']]) for (const s of ['`--arkit`', '`usdchecker --arkit <file>`', '`.txt`', '`--arkit is for USD files (usdchecker --arkit); <name> is a glTF file`']) assert.ok(spans(t).includes(s), `${f} inspect: ${s}`);
+  assert.ok(enI.includes('without `usdchecker` it is BLOCKED. With `--arkit` (before or after the file) a USD file goes to `usdchecker --arkit <file>` instead'), 'en inspect --arkit');
+  assert.ok(koI.includes('`usdchecker`가 없으면 BLOCKED입니다. `--arkit`을 주면(파일 앞이든 뒤든) USD 파일은 `usdchecker --arkit <file>`로 넘어가며'), 'ko inspect --arkit');
+  assert.ok(enI.includes('`--arkit` on a `.glb` or `.gltf` file is refused (`--arkit is for USD files (usdchecker --arkit); <name> is a glTF file`), and without it `usdchecker` gets only the file\'s absolute path, as before.'), 'en inspect: glTF refused, default argv');
+  assert.ok(koI.includes('`.glb`나 `.gltf` 파일에 `--arkit`을 주면 거부하고(`--arkit is for USD files (usdchecker --arkit); <name> is a glTF file`), 주지 않으면 `usdchecker`는 전처럼 파일의 절대 경로 하나만 받습니다.'), 'ko inspect: glTF refused, default argv');
 });
 
 // G3 (run 20261130-1619-aa53): the tests run mis 3d blender with a fake blender and mis 3d inspect on files they build; check 12 runs a real
@@ -359,6 +432,53 @@ test('docs/manual-checks (en, ko): check 12 runs mis 3d blender with a real Blen
   assert.match(step(ko, 2), /`--python-exit-code 1` 없이 직접 실행한 `<blender> --background --factory-startup --python tools\/export_cube\.py -- --fail`은 같은 traceback을 낸 뒤 0으로 끝납니다\. 그래서 `mis`가 이 플래그를 넘깁니다\.$/);
   assert.match(sec(en), /^Pass: 1 to 4 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
   assert.match(sec(ko), /^통과: 갖춘 도구로 1부터 4까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
+});
+
+// G4 (run 20261202-1705-e7f4): the tests run mis 3d ar on pages and files they build, never on a phone. Check 13 places the models on a real
+// iPhone (AR Quick Look through the Mac's LAN address, the .usdz served as model/vnd.usdz+zip) and a real Android phone (Scene Viewer from
+// Chrome through adb reverse, or an https server, the outcome in the row), opens a model-viewer on both and on a desktop (its AR button
+// hidden), and records the three behaviors the docs leave open; check 14 measures the AR frame rate (Android: the package that draws Scene
+// Viewer, given to mis android gfx; iPhone: Instruments). The steps hold the same commands in both languages (the shape check above).
+test('docs/manual-checks (en, ko): check 13 places AR models on a real iPhone and Android phone and opens a model-viewer on both and on a desktop, with the behaviors the docs leave open as observations; check 14 measures the AR frame rate on both', () => {
+  const [en, ko] = ['docs/manual-checks.md', 'docs/manual-checks.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const T = { 13: ['AR placement on real devices', '실기기에서 AR 배치'], 14: ['AR frame rate on real devices', '실기기에서 AR 프레임 속도'] };
+  assert.ok(en.includes(`\n| 13 | ${T[13][0]} | Not checked: the tests run \`mis 3d ar\` on pages and files they build, the USDZ through a fake \`usdchecker\` and once through the real \`usdchecker --arkit\` where \`/usr/bin\` has it (2026-12-02); no iPhone or Android phone was used |`), 'en row 13');
+  assert.ok(ko.includes(`\n| 13 | ${T[13][1]} | 점검하지 않음: 테스트는 \`mis 3d ar\`를 테스트가 만든 페이지와 파일로 실행하며, USDZ는 가짜 \`usdchecker\`로, \`/usr/bin\`에 있으면 한 번은 실제 \`usdchecker --arkit\`로 검사함(2026-12-02). iPhone과 Android 휴대폰은 쓰지 않음 |`), 'ko row 13');
+  assert.ok(en.includes(`\n| 14 | ${T[14][0]} | Not checked: no test measures a frame rate in AR, and no iPhone or Android phone was used (2026-12-02) |`), 'en row 14');
+  assert.ok(ko.includes(`\n| 14 | ${T[14][1]} | 점검하지 않음: AR에서 프레임 속도를 재는 테스트는 없고, iPhone과 Android 휴대폰은 쓰지 않음(2026-12-02) |`), 'ko row 14');
+  for (const n of [13, 14]) { assert.ok(en.includes(`\n## ${n}. ${T[n][0]}\n`), `en section ${n}`); assert.ok(ko.includes(`\n## ${n}. ${T[n][1]}\n`), `ko section ${n}`); }
+  const sec = (t, n) => { const i = t.indexOf(`\n## ${n}. `), j = t.indexOf('\n## ', i + 1); return i < 0 ? '' : t.slice(i, j < 0 ? t.length : j); };
+  const step = (t, n, k) => sec(t, n).split('\n').find((l) => l.startsWith(`${k}. `)) ?? '';
+  // the first paragraphs: what the tests run and what the check does
+  assert.ok(sec(en, 13).includes('\n\nThe tests run `mis 3d ar` on pages and files they build, with a fake `usdchecker` and once with the real `usdchecker --arkit`. This check places models with AR Quick Look on a real iPhone and with Scene Viewer on a real Android phone, and opens a `<model-viewer>` on both and on a desktop.'), 'en 13');
+  assert.ok(sec(ko, 13).includes('\n\n테스트는 `mis 3d ar`를 테스트가 만든 페이지와 파일로 실행하며, 가짜 `usdchecker`와 한 번은 실제 `usdchecker --arkit`를 씁니다. 이 점검은 실제 iPhone에서 AR Quick Look으로, 실제 Android 휴대폰에서 Scene Viewer로 모델을 놓아 보고, 두 휴대폰과 데스크톱에서 `<model-viewer>`를 엽니다.'), 'ko 13');
+  assert.ok(sec(en, 14).includes('\n\nNo test measures a frame rate in AR, and `mis android gfx` and Instruments need the real phone. This check measures it with the model of check 13 placed'), 'en 14');
+  assert.ok(sec(ko, 14).includes('\n\nAR에서 프레임 속도를 재는 테스트는 없으며, `mis android gfx`와 Instruments에는 실제 휴대폰이 필요합니다. 이 점검은 점검 13의 모델을 놓은 상태에서'), 'ko 14');
+  // Python's http.server sends .usdz as application/octet-stream, so check 13 maps it to the type Safari looks for
+  const SERVE = "\n```sh\npython3 -c \"import http.server as s; s.SimpleHTTPRequestHandler.extensions_map['.usdz'] = 'model/vnd.usdz+zip'; s.test(s.SimpleHTTPRequestHandler, port=8000, bind='0.0.0.0')\"\n```\n";
+  for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const s of [SERVE, '`model/vnd.usdz+zip`', '`mis 3d ar`', '`git init`']) assert.ok(sec(t, 13).includes(s), `${f} 13: ${s}`);
+  const spans = {
+    '13.1': ['`http://<mac-ip>:8000/`', '`ipconfig getifaddr en0`', '`curl -sI http://localhost:8000/<file>.usdz`', '`Content-type: model/vnd.usdz+zip`'],
+    '13.2': ['`adb reverse tcp:8000 tcp:8000`', '`http://localhost:8000/`', '`http://localhost:8000`', '`file=`'],
+    '13.3': ['`<model-viewer>`', '`ios-src`', '`ar-modes`'],
+    '13.4': ['`file=`', '`mis 3d ar`', '`.reality`', '`Content-Type`', '`curl -sI`'],
+    '14.1': ['`adb shell dumpsys window | grep mCurrentFocus`', '`com.google.android.googlequicksearchbox`', '`com.google.ar.core`', '`package`', '`mis android gfx <package> --reset`', '`mis android gfx <package>`'],
+    '14.2': ['`Game Performance`'],
+  };
+  for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const [at, ss] of Object.entries(spans)) for (const s of ss) assert.ok(step(t, ...at.split('.')).includes(s), `${f} ${at}: ${s}`);
+  for (const [at, e, k] of [['13.1', 'iPhone: ', 'iPhone: '], ['13.2', 'Android: ', 'Android: '], ['13.3', 'model-viewer: ', 'model-viewer: '], ['13.4', 'Observations: ', '관찰: '], ['14.1', 'Android: ', 'Android: '], ['14.2', 'iPhone: ', 'iPhone: ']]) {
+    const [n, s] = at.split('.');
+    assert.ok(step(en, n, s).startsWith(`${s}. ${e}`), `en ${at}`); assert.ok(step(ko, n, s).startsWith(`${s}. ${k}`), `ko ${at}`);
+  }
+  // the outcome of Scene Viewer over plain HTTP goes in the row; the AR button stays hidden on a desktop; the open behaviors are observations
+  assert.ok(step(en, 13, 2).includes('Scene Viewer loads files over HTTPS, so a `file=` on `http://localhost:8000` may be refused; then put the model on an https server you already use and give its URL as `file=`. The row says which of the two placed the model.'), 'en 13.2');
+  assert.ok(step(ko, 13, 2).includes('Scene Viewer는 파일을 HTTPS로 받으므로 `http://localhost:8000`의 `file=`는 거부될 수 있습니다. 그러면 이미 쓰는 https 서버에 모델을 올리고 그 URL을 `file=`로 줍니다. 둘 중 어느 쪽으로 모델이 놓였는지 표의 행에 적습니다.'), 'ko 13.2');
+  assert.ok(step(en, 13, 3).endsWith('and in a desktop browser the AR button stays hidden.'), 'en 13.3'); assert.ok(step(ko, 13, 3).endsWith('데스크톱 브라우저에서는 AR 버튼이 숨겨져 있습니다.'), 'ko 13.3');
+  assert.ok(step(en, 13, 4).startsWith('4. Observations: the docs leave three behaviors open; write each in the row.'), 'en 13.4'); assert.ok(step(ko, 13, 4).startsWith('4. 관찰: 문서가 답하지 않는 동작 세 가지를 각각 표의 행에 적습니다.'), 'ko 13.4');
+  assert.match(sec(en, 13), /^Pass: 1 to 3 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
+  assert.match(sec(ko, 13), /^통과: 갖춘 도구로 1부터 3까지가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
+  assert.match(sec(en, 14), /^Pass: 1 and 2 behave as described with the tools at hand; the row names each step that could not be checked\.$/m);
+  assert.match(sec(ko, 14), /^통과: 갖춘 도구로 1과 2가 설명대로 동작하고, 점검하지 못한 단계는 표의 행에 적습니다\.$/m);
 });
 
 // G3 (run 20261201-1556-f925): Before, the reference had no 3D plan contract; now it has, read the same way in both languages, a 3D
@@ -451,6 +571,19 @@ test('docs/reference (en, ko): the 3D checks (the eight names, run, blocked and 
       '이 검사의 git diff가 실패하면 그 대신 `the undeclared-3D check could not run (<message>): fix the repository, then mis verdict again`이 사유가 되며, 통과로 치지 않습니다.'],
     ['undeclared', 'Not seen: gitignored 3D files, three.js loaded from a CDN or an importmap (JS and TS source is not read), a change only to a lockfile, dependencies in a `Podfile` or `Package.swift`, an Objective-C `@import`, and the added lines of a manifest whose path git quotes',
       '찾지 못하는 것: gitignore된 3D 파일, CDN이나 importmap으로 불러온 three.js(JS와 TS 소스는 읽지 않음), 잠금 파일만 바뀐 경우, `Podfile`이나 `Package.swift`의 의존성, Objective-C의 `@import`, git이 경로를 따옴표로 감싸는 매니페스트'],
+  ]);
+});
+
+// G4 (run 20261202-1705-e7f4): Before, the 3D checks named only mis 3d inspect and mis 3d assets for the model; now they quote the AR
+// sentence of qa-3d-model's how as T3 built it (mis 3d inspect --arkit and mis 3d ar in a tier 5 plan), and AR placement and AR frame rate
+// on real devices are manual checks 13 and 14, which report section 6 of a tier 5 plan lists in T3's words.
+test('docs/reference (en, ko): the 3D checks name mis 3d inspect --arkit and mis 3d ar for a tier 5 (AR) plan, and AR placement and frame rate as manual checks 13 and 14 with the report line', () => {
+  const REPORT = '"실기기의 AR 배치와 AR 프레임 속도: BLOCKED (tier 5 계획) — mis로는 검사할 수 없어 수동 점검 13과 14(`docs/manual-checks.md`)로 확인; 판정에는 반영되지 않음"';
+  assertContract(reference3d(), ['checks'], { checks: ['`qa-3d-model`', '`how`', '`mis 3d inspect --arkit <file>`', '`mis 3d ar`', '`docs/manual-checks.md`'] }, [
+    ['checks', 'For `qa-3d-model` the `how` adds "in a tier 5 (AR) plan, every .usdz the app ships also passes `mis 3d inspect --arkit <file>`, and `mis 3d ar` passes when the app has a model-viewer, a Quick Look link or a Scene Viewer intent";',
+      '`qa-3d-model`의 `how`는 "tier 5(AR) 계획이면 앱이 내보내는 모든 .usdz가 `mis 3d inspect --arkit <file>`도 통과하고, 앱에 model-viewer, Quick Look 링크, Scene Viewer 인텐트가 있으면 `mis 3d ar`도 통과한다"는 문장을 덧붙입니다.'],
+    ['checks', `AR placement and AR frame rate on real devices are checks 13 and 14 of the [manual checks](manual-checks.md), which report section 6 of a tier 5 plan lists as not counted (${REPORT}).`,
+      `실기기의 AR 배치와 AR 프레임 속도는 [수동 확인](manual-checks.ko.md)의 점검 13과 14이며, tier 5 계획의 보고서 6절은 이를 판정에 넣지 않는 항목으로 적습니다(${REPORT}).`],
   ]);
 });
 

@@ -105,6 +105,9 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
     const v = checks3d[n];
     unverified.push(`3D 검사 \`${n}\`: ${v.startsWith('blocked: ') ? 'BLOCKED' : '해당 없음'} (계획) — ${v.slice(v.indexOf(': ') + 2)}; 판정에는 반영되지 않음`);
   }
+  // G4 (run 20261202-1705-e7f4), 3d.md:217: Before, no line named AR placement or AR frame rate; now a tier 5 (AR) plan lists both as BLOCKED,
+  // left to manual checks 13 and 14 and not counted toward the verdict
+  if (s.plan?.['3d'] === true && s.plan['3dProposal']?.tier?.level === 5) unverified.push('실기기의 AR 배치와 AR 프레임 속도: BLOCKED (tier 5 계획) — mis로는 검사할 수 없어 수동 점검 13과 14(`docs/manual-checks.md`)로 확인; 판정에는 반영되지 않음');
   for (const r of v.reasons) if (!r.startsWith('required check ')) unverified.push(r);
   unverified.push(...warnings);
   for (const p of ctx.surfaces ?? []) {

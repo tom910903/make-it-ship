@@ -18,6 +18,8 @@ English | [한국어](manual-checks.ko.md)
 | 10 | 3D and motion on real devices and desktops | Checked by Claude on 2026-11-16 with a WebGL scene: Chrome on macOS with the GPU on and off (reduced motion through the browser's emulation, `--reduced-motion`), and the Android emulator (Chrome) and the iOS simulator (Safari) with the system's reduced motion off, on and off again. No real phone, no desktop app, no Windows or Linux, no frame rate on iOS | | | |
 | 11 | Android accessibility lint, iOS simulator commands, and Electron and Tauri apps with the real tools | Not checked: the tests run these against stubs of adb and xcrun (2026-11-30); no emulator, phone or simulator was booted, and Electron, Tauri and Rust are not installed | | | |
 | 12 | 3D commands with a real Blender, a real USDZ and a third-party GLB | Not checked: the tests run `mis 3d blender` with a fake blender and `mis 3d inspect` on GLB, glTF and USDZ files they build, the USDZ through the real `usdchecker` where `/usr/bin` has it (2026-12-01); Blender is not installed, and no USDZ or GLB made elsewhere was checked | | | |
+| 13 | AR placement on real devices | Not checked: the tests run `mis 3d ar` on pages and files they build, the USDZ through a fake `usdchecker` and once through the real `usdchecker --arkit` where `/usr/bin` has it (2026-12-02); no iPhone or Android phone was used | | | |
+| 14 | AR frame rate on real devices | Not checked: no test measures a frame rate in AR, and no iPhone or Android phone was used (2026-12-02) | | | |
 
 ## Setup
 
@@ -195,3 +197,29 @@ bpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')
 4. GLB: download a GLB made with another tool whose meshes are each used by one node and whose primitives are all triangles, such as a model from the Khronos glTF-Sample-Assets repository. `mis 3d inspect <file>.glb` exits 0 with `"ok": true`, `"errors": []` and `"otherModes": []`, and its `meshes`, `triangles`, `materials`, `images` (each `mimeType`, `width` and `height`) and `animations` agree with the model as Blender imports it into an empty scene (File > Import > glTF 2.0, with the statistics overlay on). The overlay counts a mesh's triangles once for each object that uses it and counts strips and fans as triangles, while `triangles` counts each mesh once and only mode 4 primitives, so compare `triangles` only for such a model. A model compressed with Draco or meshopt (`KHR_draco_mesh_compression` or `EXT_meshopt_compression` in `extensionsRequired`), if one is at hand, passes too.
 
 Pass: 1 to 4 behave as described with the tools at hand; the row names each step that could not be checked.
+
+## 13. AR placement on real devices
+
+The tests run `mis 3d ar` on pages and files they build, with a fake `usdchecker` and once with the real `usdchecker --arkit`. This check places models with AR Quick Look on a real iPhone and with Scene Viewer on a real Android phone, and opens a `<model-viewer>` on both and on a desktop. Use the AR page of the app under test, or a page with a `<model-viewer>` that has `ar`, a Quick Look link and a Scene Viewer intent, linking a GLB and a USDZ of models whose size you know (the downloads of check 12 will do: put the page and the models together in a temporary folder, out of the app's repository, and run `git init` there). In that repository, or the app's, `mis 3d ar` lists each entry point and checks its files first; it reports a `file=` that is not an absolute https URL as an error, which steps 2 and 4 still try on the phone.
+
+Serve the page's folder from this Mac. Safari opens a USDZ in AR Quick Look only when it comes as `model/vnd.usdz+zip`, which Python's `http.server` does not send by default; this command does:
+
+```sh
+python3 -c "import http.server as s; s.SimpleHTTPRequestHandler.extensions_map['.usdz'] = 'model/vnd.usdz+zip'; s.test(s.SimpleHTTPRequestHandler, port=8000, bind='0.0.0.0')"
+```
+
+1. iPhone: on the same network as this Mac, Safari opens `http://<mac-ip>:8000/` (`ipconfig getifaddr en0` prints the Mac's address), and on the Mac `curl -sI http://localhost:8000/<file>.usdz` shows `Content-type: model/vnd.usdz+zip`. Tapping the Quick Look link opens AR Quick Look, which places the model on the floor at its real size, neither floating nor sunk, and it stays in place while you walk around it.
+2. Android: after `adb reverse tcp:8000 tcp:8000`, Chrome on the phone opens `http://localhost:8000/`, and tapping the Scene Viewer link opens Scene Viewer, which places the model the same way. Scene Viewer loads files over HTTPS, so a `file=` on `http://localhost:8000` may be refused; then put the model on an https server you already use and give its URL as `file=`. The row says which of the two placed the model.
+3. model-viewer: on the iPhone the AR button of the `<model-viewer>` opens AR Quick Look (with its `ios-src`, or a USDZ model-viewer builds itself), on the Android phone it opens Scene Viewer or WebXR in the order of its `ar-modes`, and in a desktop browser the AR button stays hidden.
+4. Observations: the docs leave three behaviors open; write each in the row. Does Scene Viewer load a relative `file=` (`mis 3d ar` reports it as an error)? Did AR Quick Look open the USDZ over plain HTTP in step 1? Which `Content-Type` did the server send for a `.reality` file in a Quick Look link (`curl -sI`), and did AR Quick Look open it?
+
+Pass: 1 to 3 behave as described with the tools at hand; the row names each step that could not be checked.
+
+## 14. AR frame rate on real devices
+
+No test measures a frame rate in AR, and `mis android gfx` and Instruments need the real phone. This check measures it with the model of check 13 placed, while you move the phone around the model for five seconds, against the plan's `budget.fps` (or the budget in `DESIGN.md`).
+
+1. Android: with the model placed in Scene Viewer, `adb shell dumpsys window | grep mCurrentFocus` names the package of the focused window, the one that draws Scene Viewer (the Google app, `com.google.android.googlequicksearchbox`, or `com.google.ar.core`, as the intent's `package` says). Then `mis android gfx <package> --reset`, five seconds of AR, and `mis android gfx <package>`: the surface that shows the camera and the model presents frames at or above the budget.
+2. iPhone: an Instruments trace (`Game Performance`) of the AR Quick Look session of check 13 shows the frame rate at or above the budget.
+
+Pass: 1 and 2 behave as described with the tools at hand; the row names each step that could not be checked.

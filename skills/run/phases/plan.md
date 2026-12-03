@@ -30,7 +30,7 @@ MIS
 
    `riskFlags` ⊆ `auth, payment, pii, migration, security`. `ui: true` when the work builds or changes web, desktop, iOS or Android screens (decided at the run skill's step 2b from the request): before `mis approve plan`, Standard then requires design-explore's light design step and Full the whole design-explore. Tasks may add `"dependsOn": ["T1"]`; `files` is the task's ownership for parallel work. `mis` rejects unknown keys and prints every schema error; fix and resend.
    **3D decision** (required with `ui: true`; the rules are design-explore's **3D decision** section): `"3d": false` with `"3dReason"` (why no 3D), or `"3d": true` with `"3dProposal"`, an object with exactly these seven items:
-   - `tier`: `{"level": 2 to 6, "belowFails": "<why the level below is not enough>"}`; level 1, a still image, is `"3d": false`.
+   - `tier`: `{"level": 2 to 6, "belowFails": "<why the level below is not enough>"}`; level 1, a still image, is `"3d": false`. Level 5 is AR: its `qa-3d-model` also runs `mis 3d inspect --arkit` on every .usdz and `mis 3d ar` (qa phase), and AR placement and frame rate on real devices are manual checks 13 and 14, which the report lists as BLOCKED, not counted in the verdict.
    - `tech`: `[{"platform", "name", "docs", "version"}]`, one per target platform: the library, the https URL of the official docs read for it and the version they describe.
    - `assets`: `[{"what", "source", "path"}]`, `source` one of `code`, `user`, `cc0` or `blender`, `path` optional.
    - `installs`: the packages, Blender or engine to install, `[]` for none. The plan's approval is for the decision: each install still follows the implement phase's install rule.

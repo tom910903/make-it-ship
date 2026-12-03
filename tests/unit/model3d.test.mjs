@@ -2,10 +2,10 @@
 // Every file is built here in a temporary directory: no 3D file enters the repository.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { inspectGltf } from '../../scripts/lib/model3d.mjs';
+import { arEntries, inspectGltf } from '../../scripts/lib/model3d.mjs';
 import { encodePng } from '../../scripts/lib/png.mjs';
 
 const JSON_T = 0x4e4f534a, BIN_T = 0x004e4942;
@@ -104,6 +104,28 @@ test('critic-r2 N3: a uri with another scheme or an absolute path is listed as n
   assert.deepEqual(r.images, [{ mimeType: null, bytes: null, width: null, height: null }]);
 });
 
+// G4 (run 20261202-1705-e7f4): mis 3d ar gives inspectGltf the repository root, so a linked glTF's uris cannot read outside it. Review F4:
+// the outside file is mode 000 during that call, so a read would fail (EACCES) and change the result; skipped as root, which reads it.
+test('G4: with a root, a relative buffer or image uri whose native real path lies outside it (../, a symlink) is not read; without one it reads as before', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, () => {
+  const root = join(dir, 'g4-root'), scene = join(root, 'scene');
+  mkdirSync(scene, { recursive: true });
+  writeFileSync(join(dir, 'g4-outside.bin'), POS);
+  writeFileSync(join(scene, 'in.bin'), POS);
+  symlinkSync(join(dir, 'g4-outside.bin'), join(scene, 'link.bin')); // inside the root, pointing outside it
+  const j = edit((x) => {
+    x.buffers = [{ uri: '../../g4-outside.bin', byteLength: 36 }, { uri: 'link.bin', byteLength: 36 }, { uri: 'in.bin', byteLength: 40 }];
+    x.images = [{ uri: '../../g4-outside.bin' }];
+  });
+  writeFileSync(join(scene, 'a.gltf'), JSON.stringify(j));
+  chmodSync(join(dir, 'g4-outside.bin'), 0o000);
+  let r;
+  try { r = inspectGltf(join(scene, 'a.gltf'), root); } finally { chmodSync(join(dir, 'g4-outside.bin'), 0o644); } // in.bin is read: its 36 bytes make the declared 40 an error
+  assert.deepEqual([r.errors, r.notRead], [['buffer 2: byteLength 40 is longer than its data (36 bytes)'], ['../../g4-outside.bin', 'link.bin', '../../g4-outside.bin']]);
+  assert.deepEqual(r.images, [{ mimeType: null, bytes: null, width: null, height: null }]);
+  const plain = inspectGltf(join(scene, 'a.gltf')); // mis 3d inspect: no root, every relative uri read as today
+  assert.deepEqual([plain.errors, plain.notRead, plain.images[0].bytes], [['buffer 2: byteLength 40 is longer than its data (36 bytes)'], [], 36]);
+});
+
 test('critic-r1 M1: a GLB with an EXT_meshopt_compression fallback buffer (no uri, no data) and an accessor without a bufferView has no errors', () => {
   const j = edit((x) => {
     x.extensionsUsed = ['EXT_meshopt_compression']; x.extensionsRequired = ['EXT_meshopt_compression'];
@@ -189,4 +211,364 @@ test('review F3: a shape the checks miss (a uri that is an object with its own t
   const r = inspect('f3-odd.gltf', edit((j) => { j.buffers[0].uri = { toString: 1 }; }));
   assert.deepEqual([Object.keys(r), r.ok, r.errors.length], [['ok', 'errors', 'bytes'], false, 1]);
   assert.match(r.errors[0], /^the glTF JSON does not have the expected shape: \S/);
+});
+
+// G4 (run 20261202-1705-e7f4): arEntries, the AR entry points mis 3d ar finds in a file's text (a model-viewer with ar, a Quick Look
+// link, a Scene Viewer URL) and the rules decidable from that text alone. Pure: every case is a string here.
+const ar = (text, file = 'page.html') => arEntries(text, file);
+const messages = (list) => list.map((x) => `${x.line}: ${x.message}`);
+const runTime = (what) => `not a literal (${what}): known only at run time`;
+const FETCH = 'a URL: never fetched';
+
+test('G4 arEntries: each entry with its 1-based line (a tag across lines too), kind and links; a literal path drops ?query and #fragment and is percent-decoded', () => {
+  const page = ['<html><body>', '  <model-viewer', '    src="models/my%20chair.glb?v=3#top"', '    ios-src="/models/chair.usdz#allowsContentScaling=0"',
+    '    ar ar-modes="webxr scene-viewer quick-look"', '    camera-controls></model-viewer>',
+    '  <a rel="ar" href="models/chair.usdz?v=2#applePayButtonType=plain"><img src="chair.jpg" alt=""></a>',
+    '  <a href="intent://arvr.google.com/scene-viewer/1.0?file=https://example.com/models/chair.glb#Intent;scheme=https;package=com.google.android.googlequicksearchbox;action=android.intent.action.VIEW;S.browser_fallback_url=https://example.com/;end;">Chair</a>',
+    '</body></html>'].join('\n');
+  assert.deepEqual(ar(page), { entries: [
+    { line: 2, kind: 'model-viewer', links: [{ attr: 'src', value: 'models/my%20chair.glb?v=3#top', path: 'models/my chair.glb' },
+      { attr: 'ios-src', value: '/models/chair.usdz#allowsContentScaling=0', path: '/models/chair.usdz' }] },
+    { line: 7, kind: 'quick-look', links: [{ attr: 'href', value: 'models/chair.usdz?v=2#applePayButtonType=plain', path: 'models/chair.usdz' }] },
+    { line: 8, kind: 'scene-viewer', links: [{ attr: 'file', value: 'https://example.com/models/chair.glb', path: '/models/chair.glb' }] }], errors: [], warnings: [] });
+});
+
+test('G4 arEntries: ar-modes is not ar; ios-src or ar-modes without ar is a warning (AR is off since model-viewer 0.10.0), and that model-viewer is no entry', () => {
+  const r = ar(['<model-viewer src="a.glb" ar-modes="webxr quick-look"></model-viewer>', '<model-viewer src="a.glb" ios-src="a.usdz"></model-viewer>',
+    '<model-viewer src="a.glb" camera-controls></model-viewer>'].join('\n'));
+  assert.deepEqual(r, { entries: [], errors: [], warnings: [
+    { line: 1, message: 'model-viewer has ar-modes but no ar attribute: AR is off (model-viewer 0.10.0 and later need ar)' },
+    { line: 2, message: 'model-viewer has ios-src but no ar attribute: AR is off (model-viewer 0.10.0 and later need ar)' }] });
+});
+
+test('G4 arEntries: model-viewer errors: ar without src, a src that is not .glb or .gltf (an https one too), an ios-src that is not .usdz; any letter case passes', () => {
+  const r = ar(['<model-viewer ar></model-viewer>', '<model-viewer src="chair.usdz" ar></model-viewer>',
+    '<model-viewer src="https://cdn.example.com/chair.usdz?v=1" ar></model-viewer>', '<model-viewer src="chair.glb" ios-src="chair.glb" ar></model-viewer>',
+    '<model-viewer src="chair.GLTF" ios-src="chair.USDZ" AR></model-viewer>'].join('\n'));
+  assert.deepEqual(messages(r.errors), ['1: model-viewer has ar but no src', '2: model-viewer src "chair.usdz" is not a .glb or .gltf file',
+    '3: model-viewer src "https://cdn.example.com/chair.usdz?v=1" is not a .glb or .gltf file', '4: model-viewer ios-src "chair.glb" is not a .usdz file']);
+  assert.deepEqual(r.entries.map((e) => e.links.map((l) => l.path ?? l.notRead)), [[], ['chair.usdz'], [FETCH], ['chair.glb', 'chair.glb'], ['chair.GLTF', 'chair.USDZ']]);
+  assert.deepEqual(r.warnings, []);
+});
+
+test('G4 arEntries: model-viewer warnings: an ar-modes token other than webxr, scene-viewer and quick-look, ar-modes without quick-look and no ios-src; none for a missing ios-src while quick-look is on', () => {
+  const r = ar(['<model-viewer src="a.glb" ar ar-modes="webxr magic-window"></model-viewer>', '<model-viewer src="a.glb" ar ar-modes="scene-viewer quick-look"></model-viewer>',
+    '<model-viewer src="a.glb" ar></model-viewer>', '<model-viewer src="a.glb" ios-src="a.usdz" ar ar-modes="webxr"></model-viewer>'].join('\n'));
+  assert.deepEqual([r.entries.length, r.errors], [4, []]);
+  assert.deepEqual(messages(r.warnings), ['1: model-viewer ar-modes token "magic-window" is not webxr, scene-viewer or quick-look, the values modelviewer.dev documents',
+    '1: model-viewer ar-modes "webxr magic-window" has no quick-look and there is no ios-src: iOS gets no Quick Look']);
+});
+
+test("G4 arEntries: a model-viewer with ar and no src in a file whose script sets .src or setAttribute('src' gets a warning instead of the error", () => {
+  for (const set of ['viewer.src = url;', "viewer.setAttribute('src', url);"]) {
+    const r = ar(`<model-viewer id="v" ar></model-viewer>\n<script>\nconst viewer = document.getElementById('v');\n${set}\n</script>`);
+    assert.deepEqual([r.entries[0].links, r.errors, messages(r.warnings)], [[{ attr: 'src', notRead: 'no src attribute: a script sets it' }], [],
+      ['1: model-viewer has ar but no src; a script in this file sets src, so it is not checked']], set);
+  }
+});
+
+test('G4 arEntries: a value that is not a literal is a link not read, never an error: Vue, Angular, Svelte, Jinja, ERB, Alpine, JSX, a template literal, string concatenation', () => {
+  const cases = [
+    ['Viewer.vue', '<model-viewer :src="modelUrl" ar></model-viewer>', { attr: ':src', value: 'modelUrl', notRead: runTime('a bound attribute') }],
+    ['Viewer.vue', '<model-viewer v-bind:src="modelUrl" :ar="true"></model-viewer>', { attr: 'v-bind:src', value: 'modelUrl', notRead: runTime('a bound attribute') }],
+    ['viewer.component.html', '<model-viewer [src]="modelUrl" ar></model-viewer>', { attr: '[src]', value: 'modelUrl', notRead: runTime('a bound attribute') }],
+    ['viewer.component.html', '<model-viewer src="{{ modelUrl }}" ar></model-viewer>', { attr: 'src', value: '{{ modelUrl }}', notRead: runTime('a template') }],
+    ['Viewer.svelte', '<model-viewer bind:src={modelUrl} ar />', { attr: 'bind:src', value: '{modelUrl}', notRead: runTime('an expression') }],
+    // review lean (mutants M28, M34): the bound prefixes bind: (Svelte's shorthand bind:src), Lit's . (a property) and ? (a boolean attribute)
+    ['Viewer.svelte', '<model-viewer bind:src ar />', { attr: 'bind:src', value: '', notRead: runTime('a bound attribute') }],
+    ['viewer.ts', 'render() { return html`<model-viewer .src=${this.src} ar></model-viewer>`; }', { attr: '.src', value: '${this.src}', notRead: runTime('a bound attribute') }],
+    ['viewer.ts', 'render() { return html`<model-viewer ?src="${this.src}" ar></model-viewer>`; }', { attr: '?src', value: '${this.src}', notRead: runTime('a bound attribute') }],
+    ['Viewer.svelte', '<model-viewer src="/models/{name}.glb" ar />', { attr: 'src', value: '/models/{name}.glb', notRead: runTime('a template') }],
+    ['templates/viewer.html', `<model-viewer src="{% static 'models/a.glb' %}" ar></model-viewer>`, { attr: 'src', value: "{% static 'models/a.glb' %}", notRead: runTime('a template') }],
+    ['viewer.html', '<model-viewer src="<%= model_path %>" ar></model-viewer>', { attr: 'src', value: '<%= model_path %>', notRead: runTime('a template') }],
+    ['index.html', '<model-viewer x-bind:src="url" ar></model-viewer>', { attr: 'x-bind:src', value: 'url', notRead: runTime('a bound attribute') }],
+    ['Viewer.jsx', '<model-viewer src={model.url} ar />', { attr: 'src', value: '{model.url}', notRead: runTime('an expression') }],
+    ['viewer.js', 'el.innerHTML = `<model-viewer src="${url}" ar></model-viewer>`;', { attr: 'src', value: '${url}', notRead: runTime('a template') }],
+    ['viewer.js', `el.innerHTML = '<model-viewer src="' + url + '" ar></model-viewer>';`, { attr: 'src', value: "' + url + '", notRead: runTime('string concatenation') }],
+  ];
+  for (const [file, text, link] of cases) {
+    const r = ar(text, file);
+    assert.deepEqual([r.entries.map((e) => e.links), r.errors, r.warnings], [[[link]], [], []], text);
+  }
+});
+
+test('G4 arEntries: a tag with a spread or a binding and no literal src gets no missing-src error; => inside a JSX or Vue attribute does not end the tag', () => {
+  for (const [file, text] of [['Viewer.tsx', '<model-viewer {...props} ar />'], ['Viewer.vue', '<model-viewer v-bind="attrs" ar></model-viewer>'],
+    ['Viewer.vue', '<model-viewer :camera-orbit="orbit" ar></model-viewer>']]) {
+    const r = ar(text, file);
+    assert.deepEqual([r.entries.map((e) => e.links), r.errors, r.warnings], [[[{ attr: 'src', notRead: 'no literal src: the tag has a binding or spread' }]], [], []], text);
+  }
+  for (const [file, text] of [['Viewer.jsx', '<model-viewer onLoad={() => setReady((x) => !x)} src="/models/a.glb" ar />'],
+    ['Viewer.vue', '<model-viewer @load="() => ready = count > 1" src="/models/a.glb" ar></model-viewer>']]) {
+    assert.deepEqual(ar(text, file), { entries: [{ line: 1, kind: 'model-viewer', links: [{ attr: 'src', value: '/models/a.glb', path: '/models/a.glb' }] }], errors: [], warnings: [] }, text);
+  }
+});
+
+test('G4 arEntries: a Quick Look link is an <a> whose rel holds the token ar; its href must be .usdz or .reality (an https one too), and a .reality file warns', () => {
+  const r = ar(['<a rel="ar" href="models/chair.usdz#allowsContentScaling=0"><img src="t.jpg"></a>', '<a href="models/chair.reality" rel="nofollow AR"><img src="t.jpg"></a>',
+    '<a rel="ar" href="models/chair.glb"><img src="t.jpg"></a>', '<a rel="ar" href="https://cdn.example.com/chair.glb"><img src="t.jpg"></a>',
+    '<a rel="archive" href="x.usdz"><img src="t.jpg"></a>', '<a href="x.usdz"><img src="t.jpg"></a>'].join('\n'));
+  assert.deepEqual(r.entries.map((e) => [e.line, e.kind]), [[1, 'quick-look'], [2, 'quick-look'], [3, 'quick-look'], [4, 'quick-look']]);
+  assert.deepEqual(messages(r.errors), ['3: Quick Look href "models/chair.glb" is not a .usdz or .reality file',
+    '4: Quick Look href "https://cdn.example.com/chair.glb" is not a .usdz or .reality file']);
+  assert.deepEqual(messages(r.warnings), ['2: Quick Look href "models/chair.reality" is a .reality file: usdchecker cannot read it, so it is not checked']);
+});
+
+test('G4 arEntries: data: and blob: hrefs, an https src without an extension and a //host value are listed as not read, none an error', () => {
+  const r = ar(['<a rel="ar" href="data:model/vnd.usdz+zip;base64,UEsDBA=="><img src="t.jpg"></a>', '<a rel="ar" href="blob:https://example.com/550e8400"><img src="t.jpg"></a>',
+    '<model-viewer src="https://api.example.com/models/123" ios-src="//cdn.example.com/chair.usdz" ar></model-viewer>'].join('\n'));
+  assert.deepEqual([r.errors, r.warnings], [[], []]);
+  assert.deepEqual(r.entries.flatMap((e) => e.links), [{ attr: 'href', value: 'data:model/vnd.usdz+zip;base64,UEsDBA==', notRead: FETCH },
+    { attr: 'href', value: 'blob:https://example.com/550e8400', notRead: FETCH }, { attr: 'src', value: 'https://api.example.com/models/123', notRead: FETCH },
+    { attr: 'ios-src', value: '//cdn.example.com/chair.usdz', notRead: FETCH }]);
+});
+
+test('G4 arEntries: a Quick Look link needs a single img or picture child (WebKit): whitespace, text, comments and the elements inside a picture do not count; a component or an expression only warns', () => {
+  const link = (content, file) => ar(`<a rel="ar" href="m.usdz">${content}</a>`, file);
+  for (const [content, file] of [['<img src="t.jpg">'], ['\n  <!-- poster -->\n  <picture>\n    <source srcset="t.webp" type="image/webp">\n    <img src="t.jpg" alt="">\n  </picture>\n'],
+    ['View in AR <IMG SRC="t.jpg">'], ['<img src={poster} alt="" />', 'Ar.jsx'], ['<picture><source srcset="t.webp"></source><img src="t.jpg"></picture>'], ['<img src="t.jpg"></img>']]) {
+    const r = link(content, file);
+    assert.deepEqual([r.errors, r.warnings], [[], []], content);
+  }
+  const single = '1: Quick Look link needs a single img or picture child element (WebKit); it has';
+  assert.deepEqual([link(''), link('<img src="a.jpg"><span>AR</span>'), link('<span><img src="a.jpg"></span>')].map((r) => messages(r.errors)),
+    [[`${single} none`], [`${single} img, span`], [`${single} span`]]);
+  for (const [content, file] of [['<Image src={poster} />', 'Ar.jsx'], ['{poster}', 'Ar.jsx'], ['<nuxt-img src="t.jpg" />', 'Ar.vue'], ['{{ thumb|safe }}', 'ar.html']]) {
+    const r = link(content, file);
+    assert.deepEqual([r.errors, messages(r.warnings)], [[], ['1: Quick Look link content has a component or an expression; it must render a single img or picture child element (WebKit)']], content);
+  }
+});
+
+// review F2: a directive that picks among the children or repeats one (Vue v-if, v-else-if, v-else, v-for; Angular *ngIf, *ngFor) is an expression
+test('G4 arEntries: a Quick Look child with a v-if, v-else-if, v-else, v-for or *ng… directive makes the content an expression (a warning); two images with v-show, v-focus, v-format or v-iframe-resize stay an error', () => {
+  const warning = '1: Quick Look link content has a component or an expression; it must render a single img or picture child element (WebKit)';
+  for (const [file, content] of [['Ar.vue', '\n  <img v-if="dark" src="/d.jpg">\n  <img v-else src="/l.jpg">\n'], ['Ar.vue', '<img v-if="a" src="a.jpg"><img v-else-if="b" src="b.jpg"><img v-else src="c.jpg">'],
+    ['Ar.vue', '<img v-for="s in shots" :src="s">'], ['ar.component.html', '<img *ngIf="dark" src="d.jpg"><img *ngIf="!dark" src="l.jpg">'], ['ar.component.html', '<img *ngFor="let s of shots" [src]="s">']]) {
+    const r = ar(`<a rel="ar" href="m.usdz">${content}</a>`, file);
+    assert.deepEqual([r.errors, messages(r.warnings)], [[], [warning]], content);
+  }
+  // quality review r2 N7: a name that only starts like one of those directives (v-format, v-iframe-resize) is another directive
+  for (const d of ['v-show', 'v-focus', 'v-format', 'v-iframe-resize']) {
+    const shown = ar(`<a rel="ar" href="m.usdz"><img ${d}="a" src="/a.jpg"><img ${d}="!a" src="/b.jpg"></a>`, 'Ar.vue');
+    assert.deepEqual([messages(shown.errors), shown.warnings], [['1: Quick Look link needs a single img or picture child element (WebKit); it has img, img'], []], d);
+  }
+});
+
+// quality review r2 N2: before, a link's content ran to its </a>, so links before one </a> at the end each read the rest of the file;
+// an HTML parser closes an open <a> where another <a> starts, not where an <area> does
+test("G4 arEntries: a Quick Look link's content ends at its </a> or at the next <a> after the tag, whichever comes first: in .html that <a> is no child, elsewhere it is (JSX and Vue nest it); an <area> or an <a> inside the tag's own attribute ends nothing", () => {
+  const single = '1: Quick Look link needs a single img or picture child element (WebKit); it has', nested = '<a rel="ar" href="m.usdz"><img src="t.jpg"><a href="y">x</a>';
+  assert.deepEqual([ar(nested), ar(nested, 'Ar.jsx')].map((r) => [r.entries.length, messages(r.errors), r.warnings]), [[1, [], []], [1, [`${single} img, a`], []]]);
+  assert.deepEqual(ar('<a rel="ar" href="m.usdz" title="see <a> tags"><img src="t.jpg"></a>'),
+    { entries: [{ line: 1, kind: 'quick-look', links: [{ attr: 'href', value: 'm.usdz', path: 'm.usdz' }] }], errors: [], warnings: [] });
+  assert.deepEqual(messages(ar('<a rel="ar" href="m.usdz"><img src="t.jpg"><area shape="rect" href="x.html"></a>').errors), [`${single} img, area`]);
+});
+
+test('G4 arEntries: a Quick Look link whose href is bound, spread or missing is listed as not read, not an error', () => {
+  const cases = [['Ar.vue', '<a rel="ar" :href="usdzUrl"><img :src="thumb"></a>', { attr: ':href', value: 'usdzUrl', notRead: runTime('a bound attribute') }],
+    ['Ar.jsx', '<a rel="ar" {...linkProps}><img src={thumb} /></a>', { attr: 'href', notRead: 'no literal href: the tag has a binding or spread' }],
+    ['page.html', '<a rel="ar"><img src="t.jpg"></a>', { attr: 'href', notRead: 'the link has no href' }]];
+  for (const [file, text, link] of cases) assert.deepEqual(ar(text, file), { entries: [{ line: 1, kind: 'quick-look', links: [link] }], errors: [], warnings: [] }, text);
+});
+
+test('G4 arEntries: tags inside <!-- … -->, /* … */ and JSX {/* … */} are skipped, and in code (not .html) // line comments; a glob string or a /* after a word character, . or * (models/*.glb in text) is no comment, and a // after a colon, quote, backtick, backslash, = or word character stays (https://, "//cdn", src=//cdn, /https?:\\/\\//)', () => {
+  const none = { entries: [], errors: [], warnings: [] };
+  assert.deepEqual(ar('<!-- <model-viewer src="old.usdz" ar></model-viewer> -->\n<!--\n<a rel="ar" href="old.glb"></a>\n-->'), none);
+  const jsx = ar(["const models = import.meta.glob('./models/*.glb');", 'export const Viewer = () => (<>', '  <model-viewer src="/models/a.glb" ar />',
+    '  {/* <a rel="ar" href="old.glb"></a> */}', '</>);', '/* <model-viewer src="old.usdz" ar /> */'].join('\n'), 'Viewer.jsx');
+  assert.deepEqual([jsx.entries.map((e) => e.line), jsx.errors, jsx.warnings], [[3], [], []]);
+  // review Q13 (6): a commented-out tag or Scene Viewer URL in JS, JSX or Kotlin is no entry
+  for (const [file, text] of [['ar.js', "// const old = 'https://arvr.google.com/scene-viewer/1.0?file=models/old.glb';\n  // el.innerHTML = '<model-viewer src=\"old.usdz\" ar></model-viewer>';"],
+    ['A.jsx', '// <model-viewer src="old.usdz" ar />\nexport const A = 1;'],
+    ['Ar.kt', `// val uri = Uri.parse("https://arvr.google.com/scene-viewer/1.0?file=models/old.glb")\nval x = 1 // webView.loadData("<a rel='ar' href='old.glb'><img src='t.jpg'></a>", "text/html", null)`]]) {
+    assert.deepEqual(ar(text, file), none, text);
+  }
+  const js = ar("const u = 'https://arvr.google.com/scene-viewer/1.0?file=https://example.com/a.glb'; // see https://developers.google.com/ar", 'ar.js');
+  assert.deepEqual([js.entries, js.errors], [[{ line: 1, kind: 'scene-viewer', links: [{ attr: 'file', value: 'https://example.com/a.glb', path: '/a.glb' }] }], []]);
+  const vue = ar(['<template>', '  <model-viewer src="//cdn.example.com/a.glb" ar></model-viewer>', '  <model-viewer src=//cdn.example.com/b.glb ar></model-viewer>',
+    '  <model-viewer src=https://cdn.example.com/c.glb ar></model-viewer>', '</template>'].join('\n'), 'Ar.vue');
+  assert.deepEqual([vue.entries.flatMap((e) => e.links.map((l) => l.value)), vue.errors], [['//cdn.example.com/a.glb', '//cdn.example.com/b.glb', 'https://cdn.example.com/c.glb'], []]);
+  const page = ar("<script>\n  // el.innerHTML = '<model-viewer src=\"old.glb\" ar></model-viewer>';\n</script>"); // an .html file keeps its // comments
+  assert.deepEqual(page.entries.map((e) => [e.line, e.kind]), [[2, 'model-viewer']]);
+  // quality review r2 N4: before, the /* of a glob in text opened a comment that a later */ closed, hiding the tags between them
+  for (const glob of ['models/*.glb', './*.glb', '**/*.glb']) {
+    const r = ar(`<p>All files: ${glob}</p>\n<model-viewer src="models/a.usdz" ar></model-viewer>\n<style>/* layout */</style>`);
+    assert.deepEqual([r.entries.map((e) => e.line), messages(r.errors)], [[2], ['2: model-viewer src "models/a.usdz" is not a .glb or .gltf file']], glob);
+  }
+  const old = '<model-viewer src="old.usdz" ar></model-viewer>'; // a /* after a space, ; or ( still opens a comment ({ and a line start above)
+  for (const text of [`x = 1; /* ${old} */`, `x = 1;/* ${old} */`, `f(/* ${old} */);`]) assert.deepEqual(ar(text, 'a.js'), none, text);
+  // quality review r2 N5: the quote and the backslash before a // keep it: an apostrophe in text pairs with the quote that opens
+  // '//cdn…', and a regex literal ends in \//
+  assert.deepEqual(ar("<template><p>it's here</p><model-viewer ar src='//cdn.example.com/a.glb'></model-viewer></template>", 'V.vue'),
+    { entries: [{ line: 1, kind: 'model-viewer', links: [{ attr: 'src', value: '//cdn.example.com/a.glb', notRead: FETCH }] }], errors: [], warnings: [] });
+  const regex = ar(`const re = /https?:\\/\\//; el.innerHTML = '<model-viewer src="models/a.glb" ar></model-viewer>';`, 'a.js');
+  assert.deepEqual([regex.entries.map((e) => [e.line, e.links.map((l) => l.path)]), regex.errors], [[[1, ['models/a.glb']]], []]);
+});
+
+test('G4 arEntries: Scene Viewer intent:// and https links in markup (any path version or none; model-viewer 3.5 and later write 1.2) give their file= as a link; an escaped file= is decoded', () => {
+  const avocado = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Avocado/glTF/Avocado.gltf';
+  const r = ar([`<a href="intent://arvr.google.com/scene-viewer/1.0?file=${avocado}#Intent;scheme=https;package=com.google.android.googlequicksearchbox;action=android.intent.action.VIEW;S.browser_fallback_url=https://developers.google.com/ar;end;">Avocado</a>`,
+    '<a href="https://arvr.google.com/scene-viewer?file=https%3A%2F%2Fexample.com%2Fmodels%2Fmy%2520tiger.glb&link=https://example.com&title=Tiger">Tiger</a>',
+    '<a href="intent://arvr.google.com/scene-viewer/1.2?mode=ar_preferred&file=https://example.com/a.glb#Intent;scheme=https;package=com.google.android.googlequicksearchbox;action=android.intent.action.VIEW;S.browser_fallback_url=https%3A%2F%2Fexample.com;end;">AR</a>'].join('\n'));
+  assert.deepEqual(r, { entries: [
+    { line: 1, kind: 'scene-viewer', links: [{ attr: 'file', value: avocado, path: '/KhronosGroup/glTF-Sample-Models/master/2.0/Avocado/glTF/Avocado.gltf' }] },
+    { line: 2, kind: 'scene-viewer', links: [{ attr: 'file', value: 'https%3A%2F%2Fexample.com%2Fmodels%2Fmy%2520tiger.glb', path: '/models/my tiger.glb' }] },
+    { line: 3, kind: 'scene-viewer', links: [{ attr: 'file', value: 'https://example.com/a.glb', path: '/a.glb' }] }], errors: [], warnings: [] });
+});
+
+test('G4 arEntries: Scene Viewer errors: no file= in markup, a file= that is not an absolute https URL or not .gltf or .glb, mode=ar_only with the Google app (after &amp; is decoded), an intent without S.browser_fallback_url', () => {
+  const intent = (query, pkg = 'com.google.ar.core') => `<a href="intent://arvr.google.com/scene-viewer/1.0?${query}#Intent;scheme=https;package=${pkg};action=android.intent.action.VIEW;S.browser_fallback_url=https://example.com/;end;">AR</a>`;
+  const r = ar([intent('mode=ar_only'), intent('file=models/a.glb'), intent('file=http://example.com/a.glb'), intent('file=https://example.com/a.usdz'),
+    intent('file=https://example.com/a.glb&amp;mode=ar_only', 'com.google.android.googlequicksearchbox'), intent('file=https://example.com/a.glb&amp;mode=ar_only'),
+    '<a href="intent://arvr.google.com/scene-viewer/1.0?file=https://example.com/a.glb#Intent;scheme=https;package=com.google.ar.core;end;">AR</a>',
+    '<a href="https://arvr.google.com/scene-viewer/1.0">3D</a>'].join('\n'));
+  const https = '(Scene Viewer loads files over HTTPS, and an intent has no base URL)';
+  assert.deepEqual(messages(r.errors), ['1: Scene Viewer URL has no file=', `2: Scene Viewer file= "models/a.glb" is not an absolute https URL ${https}`,
+    `3: Scene Viewer file= "http://example.com/a.glb" is not an absolute https URL ${https}`, '4: Scene Viewer file= "https://example.com/a.usdz" is not a .gltf or .glb file',
+    '5: Scene Viewer mode=ar_only with package=com.google.android.googlequicksearchbox: the Scene Viewer page says not to use ar_only through the Google app',
+    '7: Scene Viewer intent:// link has no S.browser_fallback_url (required for HTML-based intents)', '8: Scene Viewer URL has no file=']);
+  const glb = { attr: 'file', value: 'https://example.com/a.glb', path: '/a.glb' };
+  assert.deepEqual(r.entries.map((e) => e.links), [[], [{ attr: 'file', value: 'models/a.glb', notRead: 'not an absolute https URL' }],
+    [{ attr: 'file', value: 'http://example.com/a.glb', notRead: 'not an absolute https URL' }], [{ attr: 'file', value: 'https://example.com/a.usdz', path: '/a.usdz' }],
+    [glb], [glb], [glb], []]);
+  assert.deepEqual(r.warnings, []);
+});
+
+// spec review F2: the markup rule covered the href of an <a> only
+test('G4 arEntries: the literal href of an <a> or an <area> holding a Scene Viewer URL is markup, where no file= is an error; another attribute (data-url) is built at run time', () => {
+  const sv = 'https://arvr.google.com/scene-viewer/1.0';
+  const r = ar([`<map name="m"><area shape="rect" coords="0,0,9,9" href="${sv}" alt="3D"></map>`, `<map name="n"><area shape="rect" coords="0,0,9,9" href="${sv}?file=https://example.com/a.glb" alt="3D"></map>`,
+    `<button data-url="${sv}">3D</button>`].join('\n'));
+  assert.deepEqual([r.entries.map((e) => [e.line, e.links]), messages(r.errors), r.warnings], [[[1, []], [2, [{ attr: 'file', value: 'https://example.com/a.glb', path: '/a.glb' }]],
+    [3, [{ attr: 'file', notRead: 'built at run time' }]]], ['1: Scene Viewer URL has no file='], []]);
+});
+
+test('G4 arEntries: a Scene Viewer URL built at run time (joined with +, ${ or .concat(, or ending before file= or with an empty file= while code goes on) is not read; a complete intent in code without file= or with an empty one, and an empty file= in markup, is an error', () => {
+  const built = [['ar.js', "location.href = 'intent://arvr.google.com/scene-viewer/1.2?' + params + '#Intent;end;';"],
+    // review F1: a constant prefix ending in an empty file= (JS, Kotlin) and the template literal file=${…} (mutant M25)
+    ['ar.js', "const SCENE_VIEWER = 'https://arvr.google.com/scene-viewer/1.0?file=';\nexport const open = (src) => { location.href = SCENE_VIEWER + encodeURIComponent(src); };"],
+    ['Ar.kt', 'private const val SCENE_VIEWER = "https://arvr.google.com/scene-viewer/1.0?file="\nfun open(url: String) = Uri.parse(SCENE_VIEWER + url)'],
+    ['ar.js', 'window.location.href = `https://arvr.google.com/scene-viewer/1.0?file=${encodeURIComponent(url)}&mode=ar_preferred`;'],
+    // each cut on its own (mutants M24, M25): the file= before it is not empty, so only the cut makes the URL one built at run time
+    ['ar.js', 'window.location.href = `https://arvr.google.com/scene-viewer/1.0?file=https://example.com/models/${name}.glb`;'],
+    ['ar.ts', 'const u = "https://arvr.google.com/scene-viewer/1.0?file=https://example.com/models/".concat(name, ".glb");'],
+    ['ar.js', "const u = 'https://arvr.google.com/scene-viewer/1.0?file=https://example.com/models/' + name + '.glb';"],
+    ['model-viewer.js', "const intent = `intent://arvr.google.com/scene-viewer/1.2?${params.toString() + '&file=' + encodeURIComponent(modelUrl.toString())}#Intent;scheme=https;package=com.google.android.googlequicksearchbox;action=android.intent.action.VIEW;S.browser_fallback_url=${encodeURIComponent(locationUrl.toString())};end;`;"],
+    ['ar.ts', 'const u = "https://arvr.google.com/scene-viewer/1.0?file=".concat(encodeURIComponent(src));'],
+    ['ar.ts', "const base = 'https://arvr.google.com/scene-viewer/1.0';\nwindow.open(`${base}?file=${encodeURIComponent(src)}`);"],
+    ['Ar.vue', `<a :href="'intent://arvr.google.com/scene-viewer/1.0?file=' + url + '#Intent;scheme=https;end;'">AR</a>`],
+    ['Ar.kt', 'val uri = Uri.parse("https://arvr.google.com/scene-viewer/1.0?file=" + modelUrl)']];
+  for (const [file, code] of built) {
+    const r = ar(code, file);
+    assert.deepEqual([r.entries.map((e) => e.links), r.errors, r.warnings], [[[{ attr: 'file', notRead: 'built at run time' }]], [], []], code);
+  }
+  const whole = ar("location.href = 'intent://arvr.google.com/scene-viewer/1.0?mode=ar_only#Intent;scheme=https;package=com.google.ar.core;S.browser_fallback_url=https://example.com/;end;';", 'ar.js');
+  assert.deepEqual(messages(whole.errors), ['1: Scene Viewer URL has no file=']);
+  const empty = '1: Scene Viewer file= "" is not an absolute https URL (Scene Viewer loads files over HTTPS, and an intent has no base URL)';
+  for (const [file, text] of [['ar.js', "location.href = 'intent://arvr.google.com/scene-viewer/1.0?file=#Intent;scheme=https;package=com.google.ar.core;S.browser_fallback_url=https://example.com/;end;';"],
+    ['page.html', '<a href="https://arvr.google.com/scene-viewer/1.0?file=">3D</a>']]) assert.deepEqual(messages(ar(text, file).errors), [empty], text);
+});
+
+test("G4 arEntries: Kotlin and Java: Uri.parse with file= in the URL, or a literal appendQueryParameter(\"file\", …) before .build() (Google's example), is an entry; a Kotlin $name, a Java %s or a variable is not read; no fallback rule outside web files", () => {
+  const avocado = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Avocado/glTF/Avocado.gltf';
+  const java = ar(['Intent sceneViewerIntent = new Intent(Intent.ACTION_VIEW);', `sceneViewerIntent.setData(Uri.parse("https://arvr.google.com/scene-viewer/1.0?file=${avocado}"));`,
+    'Uri intentUri =', '    Uri.parse("https://arvr.google.com/scene-viewer/1.0").buildUpon()', `    .appendQueryParameter("file", "${avocado}")`,
+    '    .appendQueryParameter("mode", "ar_only")', '    .build();', 'Uri other = Uri.parse(String.format("https://arvr.google.com/scene-viewer/1.0?file=%s", url));'].join('\n'), 'ArActivity.java');
+  const link = { attr: 'file', value: avocado, path: '/KhronosGroup/glTF-Sample-Models/master/2.0/Avocado/glTF/Avocado.gltf' };
+  assert.deepEqual([java.entries.map((e) => [e.line, e.links]), java.errors, java.warnings],
+    [[[2, [link]], [4, [link]], [8, [{ attr: 'file', value: '%s', notRead: runTime('a format placeholder') }]]], [], []]);
+  const kotlin = ar(['val uri = Uri.parse("https://arvr.google.com/scene-viewer/1.0").buildUpon()', '    .appendQueryParameter("file", "https://example.com/models/a.glb")',
+    '    .build()', 'val other = Uri.parse("https://arvr.google.com/scene-viewer/1.0").buildUpon()', '    .appendQueryParameter("file", modelUrl)', '    .build()',
+    'val third = Uri.parse("https://arvr.google.com/scene-viewer/1.0?file=$modelUrl&mode=ar_only")',
+    'val intent = Intent.parseUri("intent://arvr.google.com/scene-viewer/1.0?file=https://example.com/a.glb#Intent;scheme=https;package=com.google.ar.core;end;", 0)'].join('\n'), 'ArActivity.kt');
+  assert.deepEqual([kotlin.entries.map((e) => [e.line, e.links]), kotlin.errors, kotlin.warnings], [[
+    [1, [{ attr: 'file', value: 'https://example.com/models/a.glb', path: '/models/a.glb' }]], [4, [{ attr: 'file', value: 'modelUrl', notRead: runTime('an expression') }]],
+    [7, [{ attr: 'file', value: '$modelUrl', notRead: runTime('a Kotlin string template') }]], [8, [{ attr: 'file', value: 'https://example.com/a.glb', path: '/a.glb' }]]], [], []]);
+});
+
+// review nice-to-have (performance): before, each of these took minutes (the review's p2-perf on 1 MB: unclosed <model-viewer tags
+// 242 s, <a tags with an unclosed quote 342 s or an unclosed { 55 s; 105 KB of "<a " 75 s), as each tag searched to the end of the
+// text. The bound is generous so that it holds under load; only such a search per tag breaks it.
+test('G4 arEntries: 1 MB of unclosed tags, quotes or braces and 200 KB of "<a " parse in a few seconds, with no entry', () => {
+  const fill = (unit, bytes = 1024 * 1024) => unit.repeat(Math.floor(bytes / unit.length)), ms = [];
+  for (const [file, text] of [['page.html', fill('<a ', 200 * 1024)], ['page.html', fill('<model-viewer src="a.glb" ar\n')],
+    ['page.html', fill('<a rel="ar" href="m.usdz\n')], ['Ar.jsx', fill('<a rel="ar" href={x\n')]]) {
+    const t0 = performance.now(), r = arEntries(text, file);
+    ms.push(Math.round(performance.now() - t0));
+    assert.deepEqual(r, { entries: [], errors: [], warnings: [] }, file);
+  }
+  assert.ok(ms.reduce((a, b) => a + b) < 5000, `ms per input: ${ms.join(', ')}`);
+});
+
+// quality review r2 N6: the test above guards none of the other linear-time fixes. Without its fix each input here took seconds to
+// minutes (the review's p23 on 2 MB: a /* searching for its */ 32.5 s, the Scene Viewer split without a limit 55.7 s, the script check
+// per tag 19.5 s, each link searching for its </a> 17.3 s; its p17 on 256 KB: quotes after a backslash opening strings 17-23 s each,
+// the content of each link running to one </a> at the end 8-9 s each); quality review r3 O2: an unquoted value running into the next
+// tag (<a/x=<a/x=…) read each tag to the end of the text (the review's p29: 624 ms on 64 KB, 13 times its 16 KB time)
+test('G4 arEntries: 2 MB of unclosed /* comments, Java Scene Viewer URLs, model-viewers without src or links without </a>, and escaped quotes, links before one </a> at the end or unquoted values running into the next tag, parse in a few seconds', () => {
+  const fill = (unit, bytes = 2 * 1024 * 1024) => unit.repeat(Math.floor(bytes / unit.length)), ms = [];
+  for (const [file, text] of [['a.js', fill('x = 1; /* note\n')], ['A.java', fill('Uri u = Uri.parse("https://arvr.google.com/scene-viewer/1.0");\n')],
+    ['page.html', fill('<model-viewer ar></model-viewer>\n')], ['page.html', fill('<a rel="ar" href="m.usdz">\n')],
+    ['a.js', fill('\\"', 256 * 1024)], ['page.html', fill('\\"', 256 * 1024)], ['a.js', fill('\\`', 256 * 1024)],
+    ['page.html', `${fill('<a rel="ar" href="m.usdz"><img src="t.jpg">\n', 512 * 1024)}</a>`], ['Ar.jsx', `${fill('<a rel="ar" href="/m.usdz"><img src="/t.jpg" />\n', 512 * 1024)}</a>`],
+    ['page.html', fill('<a/x=', 512 * 1024)], ['page.html', fill('<a/rel=ar/href=x.usdz', 512 * 1024)]]) {
+    const t0 = performance.now();
+    arEntries(text, file);
+    ms.push(Math.round(performance.now() - t0));
+  }
+  assert.ok(ms.reduce((a, b) => a + b) < 5000, `ms per input: ${ms.join(', ')}`);
+});
+
+// That fix ends a tag's search only where another tag starts (a < before a letter or /); any other <, as in a template's <%= … %>
+// between attributes, is read on as before it.
+test('G4 arEntries: a <%= … %> piece between attributes leaves the tag read, and a tag another tag starts inside is not read', () => {
+  const r = ar(['<model-viewer ar src="models/a.glb" <%= extra %>></model-viewer>', '<model-viewer ar src="models/b.glb"',
+    '<model-viewer ar src="models/c.glb"></model-viewer>'].join('\n'));
+  assert.deepEqual([r.entries.map((e) => [e.line, e.links]), r.errors, r.warnings], [[[1, [{ attr: 'src', value: 'models/a.glb', path: 'models/a.glb' }]],
+    [3, [{ attr: 'src', value: 'models/c.glb', path: 'models/c.glb' }]]], [], []]);
+});
+
+// spec review F3 and quality N1 (round 2): before, braces() kept the first { of the file left open, so one tag whose {…} attribute held a
+// lone quote hid every later tag with a {…} attribute in that file; now each search stops at the next tag of its loop
+test('G4 arEntries: a tag whose {…} attribute holds a lone quote (a regex literal, an apostrophe in JSX text) is not read, and the later tags of the file are', () => {
+  const regex = "onClick={() => setQ(q.replace(/'/g, ''))}", later = (m) => `<a rel="ar" href="/models/${m}.glb" onClick={() => track()}><img src="t.jpg" /></a>`;
+  const kind = (m) => `2: Quick Look href "/models/${m}.glb" is not a .usdz or .reality file`;
+  for (const [first, m] of [[`<a href="#" ${regex}>clear</a>`, 'bad'], [`<a rel="ar" href="/models/first.glb" ${regex}><img src="t.jpg" /></a>`, 'second']]) {
+    const r = ar(`${first}\n${later(m)}`, 'A.jsx');
+    assert.deepEqual([r.entries.map((e) => [e.line, e.links.map((l) => l.path)]), messages(r.errors), r.warnings], [[[2, [`/models/${m}.glb`]]], [kind(m)], []], first);
+  }
+  assert.deepEqual(ar(`<a href="#" ${regex}>clear</a>\n<a rel="ar" href={usdz}><img src={thumb} /></a>`, 'A.jsx'),
+    { entries: [{ line: 2, kind: 'quick-look', links: [{ attr: 'href', value: '{usdz}', notRead: runTime('an expression') }] }], errors: [], warnings: [] });
+  const mv = ar(['export const P = () => (<>', "  <model-viewer src=\"/models/a.glb\" ar onLoad={() => setName(n.replace(/'/g, ''))} />",
+    '  <model-viewer src="/models/b.usdz" ar style={{ width: "100%" }} />', '  <a rel="ar" href="/models/a.glb" onClick={() => track("ar")}><img src="/t.jpg" /></a>', '</>);'].join('\n'), 'P.jsx');
+  assert.deepEqual([mv.entries.map((e) => [e.line, e.kind]), messages(mv.errors)], [[[3, 'model-viewer'], [4, 'quick-look']],
+    ['3: model-viewer src "/models/b.usdz" is not a .glb or .gltf file', '4: Quick Look href "/models/a.glb" is not a .usdz or .reality file']]);
+  const text = ar(['export const P = () => (<>', "  <model-viewer src=\"/models/a.glb\" ar slot={<p>Can't load</p>} />", '  <model-viewer src="/models/b.usdz" ar style={{ width: "100%" }} />', '</>);'].join('\n'), 'P.jsx');
+  assert.deepEqual([text.entries.map((e) => e.line), messages(text.errors)], [[3], ['3: model-viewer src "/models/b.usdz" is not a .glb or .gltf file']]);
+});
+
+// spec review N8 and quality review O1 (round 3): a brace search stopped at the next tag start after the tag's own start, so the start of
+// a tag of its kind in an earlier quoted attribute (title="the <a> tag") hid the tag; now it stops at the first one after the brace
+test('G4 arEntries: the start of a tag of its kind in a quoted attribute before a {…} attribute leaves the tag read; one in a string inside the braces does not', () => {
+  const r = ar(['<a rel="ar" href="/m.glb" title="the <a> tag" onClick={track}><img src="t.jpg" /></a>', '<model-viewer src="/m.usdz" alt="a <model-viewer> demo" ar onLoad={go} />',
+    `<a rel="ar" href="/n.glb" onClick={() => setHtml('<a href="x">y</a>')}><img src="t.jpg" /></a>`].join('\n'), 'A.jsx');
+  assert.deepEqual([r.entries.map((e) => [e.line, e.kind]), messages(r.errors), r.warnings], [[[1, 'quick-look'], [2, 'model-viewer']],
+    ['1: Quick Look href "/m.glb" is not a .usdz or .reality file', '2: model-viewer src "/m.usdz" is not a .glb or .gltf file'], []]);
+});
+
+// quality review r3 O5: a PHP piece in a value (an .html page PHP serves) was read as a literal path and gave a false file-kind error
+test('G4 arEntries: a value holding <?= … ?> or <?php … ?>, quoted or not, is a template known only at run time, with no error', () => {
+  const r = ar(['<model-viewer src="<?= $model ?>" ar></model-viewer>', '<a rel="ar" href="<?php echo $usdz; ?>"><img src="t.jpg"></a>', '<model-viewer ar src=<?= $url ?>></model-viewer>'].join('\n'));
+  assert.deepEqual([r.entries.flatMap((e) => e.links.map((l) => l.notRead)), r.errors, r.warnings], [[runTime('a template'), runTime('a template'), runTime('a template')], [], []]);
+});
+
+test('G4 arEntries: a bad % or a NUL in a path or a file= is an error and that link is not read, never an exception', () => {
+  const r = ar(['<model-viewer src="models/50%gray.glb" ar></model-viewer>', '<a rel="ar" href="m%00.usdz"><img src="t.jpg"></a>',
+    '<a href="intent://arvr.google.com/scene-viewer/1.0?file=https://example.com/a%zz.glb#Intent;S.browser_fallback_url=https://example.com/;end;">AR</a>',
+    '<a href="https://arvr.google.com/scene-viewer/1.0?file=https%3A%2F%2Fexample.com%2F50%25gray.glb">AR</a>'].join('\n'));
+  const pct = 'a % in it is not followed by two hex digits';
+  assert.deepEqual(messages(r.errors), [`1: model-viewer src "models/50%gray.glb": ${pct}`, '2: Quick Look href "m%00.usdz": it holds a NUL byte',
+    `3: Scene Viewer file= "https://example.com/a%zz.glb": ${pct}`, `4: Scene Viewer file= "https%3A%2F%2Fexample.com%2F50%25gray.glb": ${pct}`]);
+  assert.deepEqual(r.entries.flatMap((e) => e.links), [{ attr: 'src', value: 'models/50%gray.glb', notRead: pct }, { attr: 'href', value: 'm%00.usdz', notRead: 'it holds a NUL byte' },
+    { attr: 'file', value: 'https://example.com/a%zz.glb', notRead: pct }, { attr: 'file', value: 'https%3A%2F%2Fexample.com%2F50%25gray.glb', notRead: pct }]);
 });

@@ -120,6 +120,29 @@ test('report §6: each 3D check the plan marks blocked or n/a is listed with its
   assert.doesNotMatch(report(plan), /3D 검사/);
 });
 
+// G4 (run 20261202-1705-e7f4), 3d.md:217: Before, no report line named AR placement or AR frame rate; now a "3d": true plan of tier level 5
+// (AR) gets one §6 line right after its 3D check lines: both, on real devices, BLOCKED for mis (manual checks 13 and 14) and not counted
+// toward the verdict. Levels 2, 3, 4 and 6, a proposal without a tier (as in the test above) and "3d": false get none; the other lines stay.
+test('report §6 (G4): a tier 5 (AR) plan gets one line after the 3D check lines naming AR placement and AR frame rate on real devices as BLOCKED (manual checks 13 and 14), not counted toward the verdict; other levels and no tier get none', () => {
+  const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+  const checks = { 'qa-3d-drawn': 'run', 'qa-3d-motion': 'run', 'qa-3d-fallback': 'run', 'qa-3d-budget': 'run', 'qa-3d-model': 'run', 'qa-3d-input': 'run',
+    'qa-3d-game': 'n/a: not a game', 'qa-3d-fps': 'blocked: no device' };
+  const plan = (tier, on = true) => ({ goal: 'Place the chair', tasks: [{ id: 'T1', title: 'chair', status: 'DONE', attempts: 1, acceptance: ['a'] }],
+    '3d': on, '3dProposal': { ...(tier && { tier }), checks } });
+  const tier = (level) => ({ level, belowFails: 'a still image cannot stand in the room' });
+  const report = (p) => renderReport(TEMPLATE, { state: { ...state, plan: p }, ctx, verdict: verdict({ ...state, plan: p }, ctx), changes: [], guardOn: true, planApprovalOn: true, generatedAt: 'now' });
+  const six = (p) => report(p).split('## 6. 검증하지 못한 영역과 이유\n')[1].split('\n## ')[0].split('\n');
+  const AR = '- 실기기의 AR 배치와 AR 프레임 속도: BLOCKED (tier 5 계획) — mis로는 검사할 수 없어 수동 점검 13과 14(`docs/manual-checks.md`)로 확인; 판정에는 반영되지 않음';
+  const four = six(plan(tier(4))), at = four.indexOf('- 3D 검사 `qa-3d-fps`: BLOCKED (계획) — no device; 판정에는 반영되지 않음') + 1;
+  assert.deepEqual(four.filter((l) => l.includes('3D 검사')), ['- 3D 검사 `qa-3d-game`: 해당 없음 (계획) — not a game; 판정에는 반영되지 않음',
+    '- 3D 검사 `qa-3d-fps`: BLOCKED (계획) — no device; 판정에는 반영되지 않음']);
+  assert.deepEqual(six(plan(tier(5))), [...four.slice(0, at), AR, ...four.slice(at)], 'level 5: this one line more, right after the 3D check lines');
+  for (const level of [2, 3, 6]) assert.deepEqual(six(plan(tier(level))), four, `level ${level}`);
+  assert.deepEqual(six(plan(undefined)), four, 'a proposal without a tier');
+  assert.doesNotMatch(report(plan(tier(5), false)), /AR 배치|3D 검사/, '"3d": false');
+  assert.deepEqual(verdict({ ...state, plan: plan(tier(5)) }, ctx), verdict({ ...state, plan: plan(tier(4)) }, ctx), 'the verdict is as for level 4');
+});
+
 // G13, G21: the guard and plan-approval settings as mis status read them; with either on mis approve plan asks, so only with both off
 // are approvals recorded with no guard question; with the guard off and plan approval on, the continue and config approvals still are
 // (run 20261120-1436-15e6). The approvals recorded with the guard off are counted, whatever the state now. G41 (run 20261202-0757-da3c):

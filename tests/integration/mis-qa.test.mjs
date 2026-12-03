@@ -304,6 +304,19 @@ test('qa detect (G3): with no web, Android or iOS surface the how says to use th
   assert.deepEqual([ios.at(-1).check, ios.at(-1).blocked], [null, 'no device'], 'a simulator\'s frame rate is no evidence for a mobile target');
 });
 
+// G4 (run 20261202-1705-e7f4): Before, qa-3d-model's how named mis 3d inspect and mis 3d assets only; now it adds after mis 3d assets that
+// in a tier 5 (AR) plan every .usdz the app ships also passes mis 3d inspect --arkit and mis 3d ar passes when the app has an AR entry
+// point. The how is one string for every surface (threeDChecks does not read the tier); the tests above keep their pins on it.
+test('qa detect (G4): qa-3d-model\'s how, the same on every surface, adds after mis 3d assets that in a tier 5 (AR) plan every .usdz passes mis 3d inspect --arkit and mis 3d ar passes when the app has a model-viewer, a Quick Look link or a Scene Viewer intent', () => {
+  const model = [[WEB_APP, ['web']], [ANDROID_APP, ['android']], [{ 'App.xcodeproj/project.pbxproj': '// fake' }, ['ios']], [undefined, []]].map(([files, surfaces]) => {
+    const r = detectQa(makeRepo(files), { surfacesOnly: true }, true); // surfacesOnly: no Chrome, adb or xcodebuild lookup
+    assert.deepEqual(r.profiles.map((p) => p.profile), surfaces);
+    return hows(r.threeDChecks).model;
+  });
+  assert.equal(new Set(model).size, 1, 'one how on every surface and with none');
+  assert.match(model[0], /^Write qa\/3d-model\.mjs: every model file the app ships passes `mis 3d inspect <file>` [^;]*`mis 3d assets` passes \([^)]*\); in a tier 5 \(AR\) plan, every \.usdz the app ships also passes `mis 3d inspect --arkit <file>`, and `mis 3d ar` passes when the app has a model-viewer, a Quick Look link or a Scene Viewer intent\. Run each mis command /);
+});
+
 test('qa detect (G3): no threeDChecks without a run, in a run without a plan, with "3d": false, or once the 3D run is finished: the output is as before', () => {
   const dir = makeRepo(WEB_APP), env = { MIS_BROWSER: process.execPath };
   const before = ok(mis(dir, ['qa', 'detect'], { env }));

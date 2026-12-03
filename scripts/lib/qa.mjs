@@ -133,7 +133,9 @@ const WAYS_3D = {
     android: `Android: ${BUNDLED}`,
     ios: `iOS simulator: ${BUNDLED}`,
   },
-  'qa-3d-model': 'every model file the app ships passes `mis 3d inspect <file>` (exit 1 on an error, USD files through usdchecker) and `mis 3d assets` passes (every 3D and sound file has its source and license row in design/assets.md)',
+  // G4 (run 20261202-1705-e7f4), 3d.md 3.5 row 5: Before, it named mis 3d inspect and mis 3d assets only; now also the AR checks of a tier 5
+  // plan (one string for every surface, and threeDChecks does not read the tier, so the sentence names it)
+  'qa-3d-model': 'every model file the app ships passes `mis 3d inspect <file>` (exit 1 on an error, USD files through usdchecker) and `mis 3d assets` passes (every 3D and sound file has its source and license row in design/assets.md); in a tier 5 (AR) plan, every .usdz the app ships also passes `mis 3d inspect --arkit <file>`, and `mis 3d ar` passes when the app has a model-viewer, a Quick Look link or a Scene Viewer intent',
   'qa-3d-input': {
     web: 'web: `mis browse screenshot` of the 3D screen before and after `mis browse press <key>` (or `click`), then `mis frames <before.png> <after.png> --clip <x,y,w,h>`: fail unless it is `animating` (the input changed the scene)',
     android: 'Android: `mis android shot` before and after adb input (`mis android tap`, `swipe` or `key`) on the 3D screen, then `mis frames <before.png> <after.png> --clip <x,y,w,h>`: fail unless it is `animating`',
