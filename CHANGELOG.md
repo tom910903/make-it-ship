@@ -69,6 +69,7 @@ Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the rel
   - `mis skill` subcommands, `mis research` finding and evidence ids, `mis browse data` and `mis browse is`, a stored wiki confidence, `mis layout write` purposes and the run's state transitions;
   - `mis android reduced-motion --serial`, where with such a serial `off` wrote `undefined` into the three animation scales;
   - `mis retro --git`, which now counts authors and files named `constructor` or `__proto__` and no longer adds properties to `Object.prototype`.
+- Fixed: a chained status line command (`statusLine.chain`) that exits without reading its input no longer loses its output at random (on Linux it did).
 - The real `claude -p` trials comparing runs before and after this release's workflow changes did not run for 1.4.0; they come in 1.5.0.
 - Left for later:
   - The `.git` and `commondir` deny also stops a copy or move into a directory named `commondir`, or of one (`cp x.c src/commondir/`, `cp -r node_modules/commondir vendor/`), and copying or moving a `.git` directory (`cp -r .git /tmp/backup/`, `mv .git backup/`), in both guard states.

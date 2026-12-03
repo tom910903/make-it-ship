@@ -248,6 +248,10 @@ test('run puts the MIS run segment where it stands: every row a line, empty rows
   const sl = (input) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd: dir, ...input }), encoding: 'utf8', env }).stdout;
   assert.equal(sl({ model: { display_name: 'M' } }), 'M | OTHER\nMIS ▸ idle\n');
   assert.equal(sl({}), 'MIS ▸ idle | OTHER\n', 'row 1 empty: the segment\'s row is the first line and the chain ends it');
+  // The 1.4.0 release CI (Linux): a chain that exits without reading its input made the write of the input fail with EPIPE, and its
+  // output was dropped although it exited 0 (sh is dash there and can win that race). An input larger than the chain's stdin buffer
+  // (a socket: about 64 KB on macOS, about 210 KB on Linux) lost it always, so the input here is 1 MB
+  assert.equal(sl({ model: { display_name: 'M' }, pad: 'x'.repeat(1_000_000) }), 'M | OTHER\nMIS ▸ idle\n', 'a chain that never reads its input keeps its output');
 });
 
 test('full: every part in five themed rows (user layout 2026-11-17)', () => {

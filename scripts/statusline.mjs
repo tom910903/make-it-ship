@@ -190,7 +190,13 @@ export async function statusLine(input, { items, config = null, color = false, c
   const cmd = chain ? config?.statusLine?.chain : null;
   let tail = '';
   if (cmd && !process.env.MIS_STATUSLINE_CHAINED) {
-    const r = await part(() => execFileSync('sh', ['-c', cmd], { input: JSON.stringify(input), encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, MIS_STATUSLINE_CHAINED: '1' } }));
+    // A chain that exits without reading its input makes the write of the input fail with EPIPE (always past its stdin buffer, and on
+    // Linux's dash also as a race): when it exited 0 its output is complete and still counts; any other failure adds no tail
+    const chained = () => {
+      try { return execFileSync('sh', ['-c', cmd], { input: JSON.stringify(input), encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, MIS_STATUSLINE_CHAINED: '1' } }); }
+      catch (e) { if (e.code === 'EPIPE' && e.status === 0) return e.stdout; throw e; }
+    };
+    const r = await part(chained);
     if (r?.trim()) tail = ` | ${r.trim().split('\n')[0]}`;
   }
   const [first, ...more] = extras.split('\n');
