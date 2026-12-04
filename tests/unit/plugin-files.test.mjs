@@ -168,6 +168,18 @@ test('the repository is its own marketplace: the root plugin is listed under the
   assert.deepEqual(m.plugins.map((p) => [p.name, p.source]), [[JSON.parse(read('.claude-plugin/plugin.json')).name, '.']]);
 });
 
+// The repository license (run 20261204-2012-f391): MIT at the root, where GitHub reads it, named in both manifests and READMEs
+test('the repository is MIT-licensed: LICENSE, package.json, plugin.json and both READMEs say so', () => {
+  assert.ok(existsSync(join(ROOT, 'LICENSE')), 'LICENSE at the repository root');
+  const license = read('LICENSE');
+  assert.match(license, /^MIT License\n\nCopyright \(c\) 2026 Make It Ship contributors\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\n/);
+  assert.match(license, /THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n/);
+  assert.equal(JSON.parse(read('package.json')).license, 'MIT');
+  assert.equal(JSON.parse(read('.claude-plugin/plugin.json')).license, 'MIT');
+  assert.match(read('README.md'), /\n- \*\*License:\*\* MIT, in `LICENSE`\. Bundled third-party work keeps its own license and is listed in `THIRD_PARTY_NOTICES\.md`\.\n/);
+  assert.match(read('README.ko.md'), /\n- \*\*라이선스:\*\* MIT이며 `LICENSE`에 있습니다\. 함께 들어 있는 외부 작업은 각자의 라이선스를 따르며 `THIRD_PARTY_NOTICES\.md`에 있습니다\.\n/);
+});
+
 test('the always-on layer is wired: hooks for every event, skills, notices, README', () => {
   const hooks = JSON.parse(read('hooks/hooks.json')).hooks;
   for (const ev of ['SessionStart', 'SubagentStart', 'UserPromptSubmit', 'Stop', 'PostToolUse', 'PostToolUseFailure', 'PreCompact', 'SessionEnd']) {

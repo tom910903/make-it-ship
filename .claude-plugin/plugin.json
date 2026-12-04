@@ -2,5 +2,6 @@
   "name": "make-it-ship",
   "version": "1.4.0",
   "description": "Idea or requirements to verified code: plan, approve, build, check with real evidence, review, and report VERIFIED/PARTIAL/BLOCKED/FAILED.",
-  "author": { "name": "Make It Ship" }
+  "author": { "name": "Make It Ship" },
+  "license": "MIT"
 }
