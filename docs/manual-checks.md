@@ -21,6 +21,7 @@ English | [한국어](manual-checks.ko.md)
 | 13 | AR placement on real devices | Not checked: the tests run `mis 3d ar` on pages and files they build, the USDZ through a fake `usdchecker` and once through the real `usdchecker --arkit` where `/usr/bin` has it (2026-12-02); no iPhone or Android phone was used | | | |
 | 14 | AR frame rate on real devices | Not checked: no test measures a frame rate in AR, and no iPhone or Android phone was used (2026-12-02) | | | |
 | 15 | Godot tests and movie frames with a real Godot | Not checked: the tests run `mis 3d godot` with a fake godot (2026-12-03); Godot and GUT are not installed | | | |
+| 16 | A reviewer and the critic record their own reviews with no permission dialog | Not checked: the tests give the record command with a Markdown review to the plugin's PermissionRequest hook, which allows it in the default permission mode (2026-12-07); no reviewer or critic has run it in a real session | | | |
 
 ## Setup
 
@@ -265,3 +266,14 @@ T="$(mktemp -d)"
 7. A clone that was never imported: `cp "$T/win/frame00000000.png" game/red.png` (any PNG will do), then `echo game/.godot/ >> .gitignore && git add -A && git commit -m game` and `git clone /tmp/mc15 /tmp/mc15c && cd /tmp/mc15c`, so the clone has no `game/.godot/`. `mis 3d godot test game --script game/tests/load.gd` loads the image: the docs do not say what Godot does with a project that was never imported, so write in the row what this run did. Then run `<godot> --headless --path game --import` (Godot 4.3 or later): the docs say `--import` waits for the resources to be imported and quits, keeping them in `.godot/imported/`, but not how it runs with `--headless`, so write in the row whether it quit by itself, what `game/.godot/` holds afterwards and what the same test does now.
 
 Pass: 1 to 7 behave as described with the tools at hand, and the row holds what each step says to write; the row names each step that could not be checked.
+
+## 16. A reviewer and the critic record their own reviews with no permission dialog
+
+Since 1.4.1, in a run's plan-critique and review steps the critic and each reviewer record their own review with the `mis review add` command their brief gives, the plugin's absolute path written out (`node "<absolute path>/scripts/mis.mjs" review add <kind> - <<'MIS'`), a form the plugin's PermissionRequest hook approves. The tests give that command to the hook; this check confirms that real agents in a new session get no permission dialog for it in Claude Code's default permission mode.
+
+1. In a new shell with the default settings (`export MIS_STATE_HOME="$(mktemp -d)"`, as in check 1): `demo a /tmp/mc16 && cd /tmp/mc16`, start a new Claude Code session in the default permission mode with `claude --plugin-dir "$MIS"` and enter `/make-it-ship:run Implement docs/feature-request.md. Use standard mode.`
+2. Before the plan is approved, the critic runs the record command its brief gives as one Bash call. Claude Code shows no permission dialog for it, neither its own prompt nor one with `make-it-ship:`, and the critic's answer has the line `Recorded: plan-critic`.
+3. In the review phase, `make-it-ship:spec-reviewer` and `make-it-ship:quality-reviewer` each run the record command for their kind the same way, with no permission dialog, and answer with `Recorded: spec` or `Recorded: quality`.
+4. `mis status --json` lists one `reviews` entry for each agent dispatched, with the counts that agent returned, and the session recorded none of these reviews itself.
+
+Pass: 2 to 4 behave as described.

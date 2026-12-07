@@ -22,7 +22,7 @@ test('SessionStart: skill discipline, always-on rules, style at the session leve
   const r = hook('SessionStart', { hook_event_name: 'SessionStart', source: 'startup', cwd: dir }, { MIS_STATE_HOME: h });
   assert.equal(r.code, 0);
   assert.equal(r.json.hookSpecificOutput.hookEventName, 'SessionStart');
-  assert.match(r.ctx, /make-it-ship:run/);
+  assert.match(r.ctx, /invoke it BEFORE answering/);
   assert.match(r.ctx, /Skill tool/);
   assert.match(r.ctx, /failing test/i);
   assert.match(r.ctx, /root cause/i);
@@ -32,7 +32,21 @@ test('SessionStart: skill discipline, always-on rules, style at the session leve
   mis(dir, ['style', 'off'], { env: { MIS_STATE_HOME: h, CLAUDE_CODE_SESSION_ID: 'S' } });
   const off = hook('SessionStart', { source: 'startup', cwd: dir, session_id: 'S' }, { MIS_STATE_HOME: h });
   assert.doesNotMatch(off.ctx, /MAKE IT SHIP STYLE/);
-  assert.match(off.ctx, /make-it-ship:run/, 'discipline stays even when style is off');
+  assert.match(off.ctx, /invoke it BEFORE answering/, 'discipline stays even when style is off');
+});
+
+// G47 (run 20261207-0930-f6d0), M4 and C7: Before, session start listed every skill with the first sentence of its description (a
+// discipline block of 10,275 characters by default), which Claude Code already shows; now the list is gone, the rules stay, and the
+// code-change rule leaves the whole suite to mis check inside a run. The bound is on the <MAKE_IT_SHIP> block only, not on the style
+// rules and the code map after it; the default settings give the longest block (questions on shortens two rules)
+test('G47: SessionStart lists no skills, keeps the skill and always-on rules, runs the whole suite only through mis check in a run, and its discipline block is under 2,000 characters', () => {
+  const ctx = hook('SessionStart', { source: 'startup', cwd: makeRepo() }, { MIS_STATE_HOME: home() }).ctx;
+  assert.doesNotMatch(ctx, /^- \/make-it-ship:/m, 'no skill list line');
+  for (const s of ['<MAKE_IT_SHIP>\nMake It Ship is installed. Its skills are invoked with the Skill tool; when one applies to the request, invoke it BEFORE answering, even for a question that looks simple.\n\nAlways, in every task (not only inside a run):\n',
+    '\n- Code change: write a failing test first, watch it fail, then the minimal code, then the whole suite (inside a run, only through mis check).\n']) assert.ok(ctx.includes(s), s);
+  const block = ctx.match(/<MAKE_IT_SHIP>[\s\S]*?<\/MAKE_IT_SHIP>/)?.[0];
+  assert.ok(block, 'the <MAKE_IT_SHIP> block is in the output');
+  assert.ok(block.length < 2000, `the <MAKE_IT_SHIP> block has ${block.length} characters`);
 });
 
 // G41 (run 20261202-0757-da3c): SessionStart reads the questions setting. Before, an unclear request was always asked about; now with

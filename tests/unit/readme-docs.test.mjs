@@ -1046,3 +1046,72 @@ test('docs/reference and docs/manual-checks (en, ko): the default status line is
   assert.ok(mc.split('\n').includes(CHECK[0]), 'en: check 5 step 2'); assert.ok(mcKo.split('\n').includes(CHECK[1]), 'ko: check 5 step 2');
   for (const [en, ko] of [LEAD, FOCUSED, ADD, CHECK]) assert.deepEqual(codeSpans(ko), codeSpans(en), `the same code spans in both languages: ${en}`);
 });
+
+// G47 (run 20261207-0930-f6d0), T3: Before, both READMEs and the reference gave each delegated task a spec and a quality review of its
+// own, and session start listed the skills; now a task gets a fresh subagent and no review of its own, the review phase reviews the whole
+// change once and fresh delta reviewers check each round of fixes until a round has nothing to fix, the run's last message ends with the
+// /compact or /clear line (T1's run skill), and session start keeps the discipline without the list, which Claude Code shows itself.
+// Pinned word for word in both languages; no line of the four files keeps the old process.
+test('G47: README and docs/reference (en, ko): a fresh subagent per task and no review of its own, one full review then fresh delta reviews, the closing /compact line, session start without the skill list', () => {
+  const files = ['README.md', 'README.ko.md', 'docs/reference.md', 'docs/reference.ko.md'], [en, ko, ref, refKo] = files.map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const TASKS = ['Each task is test-first; with 3+ tasks each gets a fresh subagent. In Standard and Full a task that builds or changes screens goes to the `designer` agent whatever the number of tasks; in Quick the session builds screens itself. After all tasks the reviewers check the whole change once; after each round of fixes, fresh reviewers check only the fixes (a delta review), until a round leaves no blocking or major finding to fix.',
+    '작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡습니다. Standard와 Full에서 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡고, Quick에서는 세션이 직접 만듭니다. 모든 작업이 끝나면 리뷰어가 변경 전체를 한 번 검토하고, 수정 라운드가 끝날 때마다 새 리뷰어가 그 수정만 검토하며(delta 리뷰), 고칠 blocking이나 major 지적이 남지 않은 라운드에서 끝납니다.'];
+  const REPORT = ["The run's last message in the conversation ends with one line suggesting you start the next task after `/compact` (keeps a summary) or `/clear` (starts fresh), so each call reads less context.",
+    '대화에서 run의 마지막 메시지는 다음 작업을 `/compact`(요약을 남김)나 `/clear`(새로 시작) 뒤에 시작하라는 한 줄로 끝납니다. 그러면 호출마다 읽는 문맥이 줄어듭니다.'];
+  const IMPLEMENT = ["- **Implement and debug:** with 3+ tasks, a fresh subagent works on each task, and the session marks the task done once the agent reports DONE or DONE_WITH_CONCERNS, the task's `mis check` passed and its acceptance criteria are met; no review runs per task. In Standard and Full a task that builds or changes screens goes to the `designer` agent whatever the number of tasks (in a task worktree it follows the implementer's rules: task start, commit, task done); in Quick it stays in the session. After all tasks, one full review per required kind covers the whole change; after each round of fixes, a new reviewer of each kind does a delta review of the fixes, never a resumed one (a kind with no review of the current plan gets a full review). There is no round cap: the loop ends at a round with no BLOCKING and no MAJOR finding to fix, and the report lists the MINOR findings left and every finding rejected with evidence or left out of scope. In the run's plan-critique and review steps the critic and each reviewer record their own review with the `mis review add` command their brief gives, and the session checks the records in `mis status --json`. Competing hypotheses go to parallel tracers, and the trace file feeds the interview when a bug is really a missing requirement.",
+    '- **구현과 디버깅:** 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡고, 에이전트가 DONE이나 DONE_WITH_CONCERNS를 보고하고 그 작업의 `mis check`가 통과하고 완료 기준을 채우면 세션이 작업을 완료로 표시합니다. 작업마다 따로 리뷰하지는 않습니다. Standard와 Full에서 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡습니다(task worktree에서는 implementer 규칙대로 작업 시작, 커밋, 작업 완료까지 함). Quick에서는 세션이 직접 합니다. 모든 작업이 끝나면 필수 리뷰 종류마다 full 리뷰 한 번이 변경 전체를 보고, 수정 라운드가 끝날 때마다 종류마다 새 리뷰어가 그 수정을 delta 리뷰합니다. 이전 리뷰어를 이어서 재개하지 않으며, 현재 계획의 리뷰가 없는 종류는 full 리뷰를 받습니다. 라운드 상한은 없습니다. 고칠 BLOCKING과 MAJOR 지적이 없는 라운드에서 끝나며, 보고서는 남은 MINOR 지적과 근거로 반박했거나 범위 밖으로 둔 지적을 모두 적습니다. run의 계획 비평과 리뷰 단계에서는 critic과 각 리뷰어가 브리프가 준 `mis review add` 명령으로 자기 리뷰를 직접 기록하고, 세션은 `mis status --json`으로 그 기록을 확인합니다. 경쟁 가설은 병렬 tracer가 맡고, 버그가 사실 요구사항 누락이면 trace 파일이 인터뷰로 넘어갑니다.'];
+  const SESSION = ["- **Session start:** the working discipline (a skill that applies is invoked before answering, from the skills Claude Code lists itself; an unclear request: with questions off, the likeliest reading stated in one line and, inside a run, recorded with `mis interview add` and `mis interview resolve`; with questions on, a question before building; then test first, the whole suite inside a run only through `mis check`, root cause before fixes, verify before claiming done, questions as one-line restatement + recommendation + 2-4 options, a one-line next-skill suggestion; `mis config set proactive false` turns the suggestion off), the coding style at the current level, an active-run notice, and a short map of the codebase's top-level functions.",
+    '- **세션 시작:** 작업 원칙(맞는 스킬이 있으면 답하기 전에 호출, 스킬 자체는 Claude Code가 직접 보여 줌, 불분명한 요청은 질문 설정이 꺼져 있으면 가장 그럴듯하게 읽고 한 줄로 밝히며 run 안이면 `mis interview add`와 `mis interview resolve`로 기록하고, 켜져 있으면 만들기 전에 묻기, 테스트 먼저, run 안에서 전체 테스트는 `mis check`로만, 수정 전에 근본 원인, 끝났다고 하기 전에 검증, 질문은 한 줄 재진술 + 추천 + 선택지 2~4개, 다음 스킬 한 줄 제안. 제안은 `mis config set proactive false`로 끔), 현재 수준의 코딩 스타일, 진행 중인 run 알림, 코드베이스 최상위 함수의 짧은 지도를 넣습니다.'];
+  // README:112 between its pinned neighbours, the closing line at the end of the report paragraph, the two reference lines whole
+  assert.ok(en.includes(` by saying so. ${TASKS[0]} Add "and prepare a PR" to ship;`), 'README.md: tasks and reviews');
+  assert.ok(ko.includes(` run을 멈추거나 바꿀 수 있습니다. ${TASKS[1]} 배포까지 원하면 `), 'README.ko.md: tasks and reviews');
+  assert.ok(en.includes(` Each section says whether it is machine-verified or model judgment. ${REPORT[0]}\n`), 'README.md: the /compact line');
+  assert.ok(ko.includes(` 절마다 기계 검증인지 모델 판단인지 표시합니다. ${REPORT[1]}\n`), 'README.ko.md: the /compact line');
+  for (const [t, f, s] of [[ref, 'docs/reference.md', IMPLEMENT[0]], [refKo, 'docs/reference.ko.md', IMPLEMENT[1]], [ref, 'docs/reference.md', SESSION[0]], [refKo, 'docs/reference.ko.md', SESSION[1]]]) {
+    assert.ok(t.split('\n').includes(s), `${f}: ${s}`);
+  }
+  for (const [e, k] of [TASKS, REPORT, IMPLEMENT, SESSION]) assert.deepEqual(codeSpans(k), codeSpans(e), `the same code spans in both languages: ${e}`);
+  // per-task reviews, a whole re-review after a fix, the explorer in every Standard run, the skill list at session start
+  const OLD = /a spec review and a quality review|every task gets a spec review|the same two reviews|re-run the reviews|Standard\/Full: dispatch the \*\*explorer\*\*|the skill list and the working discipline|spec 리뷰와 quality 리뷰를 거칩니다|spec 리뷰 뒤 quality 리뷰|같은 두 리뷰|스킬 목록과 작업 원칙/;
+  files.forEach((f, i) => assert.doesNotMatch([en, ko, ref, refKo][i], OLD, f));
+});
+
+// G47 (run 20261207-0930-f6d0), T3: since 1.4.1 the critic and the review phase's reviewers record their own reviews with the command
+// their brief gives, which the plugin's PermissionRequest hook approves (tests/unit/readonly.test.mjs gives it to the hook, not to a real
+// session); check 16 has a person confirm that real agents in a new session in the default permission mode get no permission dialog for it.
+// The steps hold the same commands in both languages (the shape check above).
+test('docs/manual-checks (en, ko): check 16 has the critic and the review-phase reviewers record their reviews with no permission dialog in a new session in the default permission mode', () => {
+  const [en, ko] = ['docs/manual-checks.md', 'docs/manual-checks.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const TITLE = 'A reviewer and the critic record their own reviews with no permission dialog', KO = '리뷰어와 critic이 권한 확인 창 없이 자기 리뷰를 기록';
+  const lines = {
+    en: [`| 16 | ${TITLE} | Not checked: the tests give the record command with a Markdown review to the plugin's PermissionRequest hook, which allows it in the default permission mode (2026-12-07); no reviewer or critic has run it in a real session | | | |`,
+      `## 16. ${TITLE}`,
+      `Since 1.4.1, in a run's plan-critique and review steps the critic and each reviewer record their own review with the \`mis review add\` command their brief gives, the plugin's absolute path written out (\`node "<absolute path>/scripts/mis.mjs" review add <kind> - <<'MIS'\`), a form the plugin's PermissionRequest hook approves. The tests give that command to the hook; this check confirms that real agents in a new session get no permission dialog for it in Claude Code's default permission mode.`,
+      `1. In a new shell with the default settings (\`export MIS_STATE_HOME="$(mktemp -d)"\`, as in check 1): \`demo a /tmp/mc16 && cd /tmp/mc16\`, start a new Claude Code session in the default permission mode with \`claude --plugin-dir "$MIS"\` and enter \`/make-it-ship:run Implement docs/feature-request.md. Use standard mode.\``,
+      "2. Before the plan is approved, the critic runs the record command its brief gives as one Bash call. Claude Code shows no permission dialog for it, neither its own prompt nor one with `make-it-ship:`, and the critic's answer has the line `Recorded: plan-critic`.",
+      '3. In the review phase, `make-it-ship:spec-reviewer` and `make-it-ship:quality-reviewer` each run the record command for their kind the same way, with no permission dialog, and answer with `Recorded: spec` or `Recorded: quality`.',
+      '4. `mis status --json` lists one `reviews` entry for each agent dispatched, with the counts that agent returned, and the session recorded none of these reviews itself.',
+      'Pass: 2 to 4 behave as described.'],
+    ko: [`| 16 | ${KO} | 점검하지 않음: 테스트는 Markdown 리뷰를 담은 기록 명령을 플러그인의 PermissionRequest hook에 주고, hook은 기본 권한 모드에서 이를 허용함(2026-12-07). 실제 세션에서 리뷰어나 critic이 실행한 적은 없음 | | | |`,
+      `## 16. ${KO}`,
+      `1.4.1부터 run의 계획 비평과 리뷰 단계에서 critic과 각 리뷰어는 브리프가 준 \`mis review add\` 명령으로 자기 리뷰를 직접 기록합니다. 이 명령은 플러그인의 절대 경로를 그대로 쓴 형태(\`node "<absolute path>/scripts/mis.mjs" review add <kind> - <<'MIS'\`)이며, 플러그인의 PermissionRequest hook이 이 형태를 허용합니다. 테스트는 이 명령을 hook에 줍니다. 이 점검은 새 세션의 실제 에이전트가 Claude Code의 기본 권한 모드에서 이 명령에 권한 확인 창을 받지 않는지 확인합니다.`,
+      `1. 기본 설정인 새 셸에서(점검 1처럼 \`export MIS_STATE_HOME="$(mktemp -d)"\`) \`demo a /tmp/mc16 && cd /tmp/mc16\`를 실행하고, \`claude --plugin-dir "$MIS"\`로 기본 권한 모드의 새 Claude Code 세션을 시작해 \`/make-it-ship:run Implement docs/feature-request.md. Use standard mode.\`를 입력합니다.`,
+      '2. 계획 승인 전에 critic이 브리프가 준 기록 명령을 Bash 호출 한 번으로 실행합니다. Claude Code는 이 명령에 권한 확인 창을 띄우지 않으며(자체 프롬프트도, `make-it-ship:`이 적힌 창도 없음), critic의 답에는 `Recorded: plan-critic` 줄이 있습니다.',
+      '3. 리뷰 단계에서 `make-it-ship:spec-reviewer`와 `make-it-ship:quality-reviewer`도 각자 종류의 기록 명령을 같은 방식으로 권한 확인 창 없이 실행하고, `Recorded: spec`이나 `Recorded: quality`로 답합니다.',
+      '4. `mis status --json`은 보낸 에이전트마다 `reviews` 항목을 하나씩, 그 에이전트가 돌려준 숫자와 함께 보여 주며, 세션은 이 리뷰들을 직접 기록하지 않았습니다.',
+      '통과: 2부터 4까지가 설명대로 동작합니다.'],
+  };
+  for (const [t, f] of [[en, 'en'], [ko, 'ko']]) {
+    const all = t.split('\n');
+    for (const l of lines[f]) assert.ok(all.includes(l), `${f}: ${l}`);
+    assert.ok(t.indexOf(`\n## 16. `) > t.indexOf('\n## 15. '), `${f}: section 16 follows section 15`);
+  }
+  lines.en.slice(2).forEach((l, i) => assert.deepEqual(codeSpans(lines.ko[i + 2]), codeSpans(l), `the same code spans: ${l}`));
+});
+
+// G47 (run 20261207-0930-f6d0), spec re-review round 3: the reference's agent list no longer says the implementer always works in its
+// own worktree; delegated without one it works in the session's checkout.
+test('G47: the reference names where the implementer works, in both languages', () => {
+  assert.ok(readFileSync(join(ROOT, 'docs/reference.md'), 'utf8').includes("`implementer` (one run task, in its own worktree in a parallel run)"));
+  assert.ok(readFileSync(join(ROOT, 'docs/reference.ko.md'), 'utf8').includes("`implementer`(run 작업 하나, 병렬 run에서는 자기 worktree에서)"));
+});

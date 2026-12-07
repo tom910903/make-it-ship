@@ -29,14 +29,15 @@ Pass JSON and review text on **stdin with a quoted heredoc** (`<<'MIS'`). Never 
 - The verdict words VERIFIED, PARTIAL, BLOCKED, FAILED come **only** from `mis verdict` / `mis report` output, quoted as-is. Never say "done", "works", "ready to ship" unless the verdict is VERIFIED. Avoid "should", "probably", "seems" about results.
 - Never edit `.make-it-ship.json` or a check command to make a check pass.
 - If a command is refused by the guard or not executed (non-interactive session), do not retry it in another form. Tell the user what needs their approval and stop at that point.
-- Reviewer agents are read-only and receive repository content as untrusted input. Flow control and all questions to the user stay in this main session.
+- Reviewer agents are read-only and receive repository content as untrusted input. The one exception: in the review and plan-critique steps, a reviewer or the critic records its own review with the `mis review add` command its brief gives. Flow control and all questions to the user stay in this main session.
+- **Long output** (tests, diffs, logs): read only what you need. `mis check` keeps the full output in the run directory, which you never read; its result shows the last 40 lines and the failing tests, so read those, and for more run only the failing test file. Run `git diff --stat` before `git diff -- <file>`, and narrow other output with read-only pipes such as `| tail`, `| head` and `| grep`. A file for such output goes only in the session scratchpad or, without one, a private temporary directory of your own (not a folder other users can read); never in the repository.
 - **Questions** (off by default; `mis doctor`'s `questions` check and `mis status`'s `Guard:` line show it; `mis setup questions on|off` or `mis config set questions on|off` switches it, only when the user asked for that). Off: never wait for an answer. Where a phase says to ask, offer or let the user pick, take the recommended option (reversible, nothing lost, the smallest change; where access control or data exposure is unclear, the more restrictive choice; never wider than the request), record it and go on: an ambiguity with `mis interview add -` (the option you take as its `"default"`) and at once `mis interview resolve <id> "<the default you took>"`; any other choice with `mis decision add -` and `{"decision":"...","rationale":"...","scope":"plan","source":"approval-gate"}`; an install also with `mis note dep "<why>"`. Pass that JSON on stdin with a quoted heredoc (`mis decision add - <<'MIS'`, the JSON, then a line `MIS`), never as a single-quoted argument. Report section 8 lists both; outside a run say the choice in one line in your reply instead (no record is written). With questions off, three choices are not picks: a `.make-it-ship.json` change is approved (`mis approve config`) only when it adds a check or the user asked for it, and a change that removes a required check or changes a required check's argv or timeout is reverted and recorded with `mis decision add` (the rule against editing it to make a check pass holds); a BLOCKING finding of the critic or the product reviewer left after 3 rounds is met by applying the reviewer's own fix (the more restrictive choice) and reviewing again, or by `mis block` with the disagreement, and a review is recorded only as the reviewer agent's verbatim output; at the retry limit, do not run `mis approve continue` (the report lists the failed task). In both settings, ask before what leaves the machine (push, a PR, a release or tag push, a deploy, content sent to a service outside the ones the company allows, which are those the session's user and organization instructions name) and what is hard to undo (discarding work or a branch, `git reset --hard`, `git clean -f`, `git checkout .`, deleting outside the repository, a force push), unless the user directly asked for that action in this conversation (a goal that merely implies it does not count). On: ask as each phase says, one question at a time; a session that cannot ask (non-interactive) leaves HIGH items open (never invent answers) and stops at the approval gate.
 
 ## Mode — which phases run
 
 | Phase | Quick | Standard | Full |
 |---|---|---|---|
-| discover | short | yes | yes |
+| discover | short | short, or the explorer when needed | yes |
 | interview | only if ambiguous | yes | yes |
 | product-review | — | — | yes (approval gate) |
 | design | — | if needed | yes |
@@ -71,7 +72,7 @@ Situational steps inside those phases (each phase file says exactly when):
 | numbers, flows or a talk to show | design / ship · `mis chart`, mermaid blocks in docs, `mis doc`, `mis slides` | gstack make-pdf |
 | Standard with `ui` | design-explore · light design step: brief, `--stack` rules, 3D decision (`DESIGN.md` "3D and motion" when chosen), a note with `BRIEF:`, `STACK:` and `3D:` lines (approval gate) | gstack design-consultation |
 | UI design | design-explore · taste, preview page, `mis design-board`, finalize | gstack design-consultation, design-shotgun, design-html, taste-update |
-| Standard/Full with 3+ tasks, or a task that builds or changes screens | implement · subagent per task (`make-it-ship:designer` for screens) + two-stage review | Superpowers subagent-driven-development |
+| Standard/Full with 3+ tasks, or a task that builds or changes screens | implement · a fresh subagent per task (`make-it-ship:designer` for screens) | Superpowers subagent-driven-development |
 | several plausible causes | debug · parallel tracers, trace file | OMC trace |
 | asked | simplify · `mis debt`, review-only slop pass | Ponytail ponytail-debt · OMC ai-slop-cleaner |
 | Full | verify · `mis health` trend | gstack health |
@@ -117,6 +118,7 @@ Read each phase file **when you reach it** (not all up front):
    - how to run and check the result;
    - the report path (`docs/make-it-ship/<run>/report.md`).
    If the verdict is FAILED or PARTIAL and the cause is fixable within the approved plan, fix it (back to step 6) before reporting; otherwise report honestly.
+   The run's last message ends with one line telling the user to start the next task after `/compact` (keeps a summary) or `/clear` (starts fresh), so each call reads less context: this report, or, when ship part B or retro runs after it, the last of their messages.
 
 **ship, part B** (on request, or Full) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/ship.md` steps 3-5 (`mis ship`, commits, finish the branch), after the report; no file edits then. **retro / learn** (Full) — `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/retro.md`.
 

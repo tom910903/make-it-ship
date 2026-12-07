@@ -21,6 +21,7 @@
 | 13 | 실기기에서 AR 배치 | 점검하지 않음: 테스트는 `mis 3d ar`를 테스트가 만든 페이지와 파일로 실행하며, USDZ는 가짜 `usdchecker`로, `/usr/bin`에 있으면 한 번은 실제 `usdchecker --arkit`로 검사함(2026-12-02). iPhone과 Android 휴대폰은 쓰지 않음 | | | |
 | 14 | 실기기에서 AR 프레임 속도 | 점검하지 않음: AR에서 프레임 속도를 재는 테스트는 없고, iPhone과 Android 휴대폰은 쓰지 않음(2026-12-02) | | | |
 | 15 | 실제 Godot으로 테스트와 movie 프레임 점검 | 점검하지 않음: 테스트는 `mis 3d godot`을 가짜 godot으로 실행함(2026-12-03). Godot과 GUT는 설치되어 있지 않음 | | | |
+| 16 | 리뷰어와 critic이 권한 확인 창 없이 자기 리뷰를 기록 | 점검하지 않음: 테스트는 Markdown 리뷰를 담은 기록 명령을 플러그인의 PermissionRequest hook에 주고, hook은 기본 권한 모드에서 이를 허용함(2026-12-07). 실제 세션에서 리뷰어나 critic이 실행한 적은 없음 | | | |
 
 ## 준비
 
@@ -265,3 +266,14 @@ T="$(mktemp -d)"
 7. 한 번도 가져오지 않은 클론: `cp "$T/win/frame00000000.png" game/red.png`(PNG면 무엇이든 됨)를 실행하고, 이어서 `echo game/.godot/ >> .gitignore && git add -A && git commit -m game`과 `git clone /tmp/mc15 /tmp/mc15c && cd /tmp/mc15c`를 실행합니다. 그러면 클론에는 `game/.godot/`가 없습니다. `mis 3d godot test game --script game/tests/load.gd`가 그 이미지를 불러옵니다. 한 번도 가져오지 않은 프로젝트를 Godot이 어떻게 다루는지 문서에 없으므로 이 실행이 한 일을 표의 행에 적습니다. 그다음 `<godot> --headless --path game --import`(Godot 4.3 이상)를 실행합니다. 문서는 `--import`가 리소스를 가져올 때까지 기다린 뒤 끝나고 가져온 리소스를 `.godot/imported/`에 둔다고 하지만 `--headless`와 함께일 때는 말하지 않으므로, 스스로 끝났는지, 그 뒤 `game/.godot/`에 무엇이 있는지, 같은 테스트가 이제 어떻게 되는지 표의 행에 적습니다.
 
 통과: 갖춘 도구로 1부터 7까지가 설명대로 동작하고 각 단계가 적으라는 것이 표의 행에 있으며, 점검하지 못한 단계는 표의 행에 적습니다.
+
+## 16. 리뷰어와 critic이 권한 확인 창 없이 자기 리뷰를 기록
+
+1.4.1부터 run의 계획 비평과 리뷰 단계에서 critic과 각 리뷰어는 브리프가 준 `mis review add` 명령으로 자기 리뷰를 직접 기록합니다. 이 명령은 플러그인의 절대 경로를 그대로 쓴 형태(`node "<absolute path>/scripts/mis.mjs" review add <kind> - <<'MIS'`)이며, 플러그인의 PermissionRequest hook이 이 형태를 허용합니다. 테스트는 이 명령을 hook에 줍니다. 이 점검은 새 세션의 실제 에이전트가 Claude Code의 기본 권한 모드에서 이 명령에 권한 확인 창을 받지 않는지 확인합니다.
+
+1. 기본 설정인 새 셸에서(점검 1처럼 `export MIS_STATE_HOME="$(mktemp -d)"`) `demo a /tmp/mc16 && cd /tmp/mc16`를 실행하고, `claude --plugin-dir "$MIS"`로 기본 권한 모드의 새 Claude Code 세션을 시작해 `/make-it-ship:run Implement docs/feature-request.md. Use standard mode.`를 입력합니다.
+2. 계획 승인 전에 critic이 브리프가 준 기록 명령을 Bash 호출 한 번으로 실행합니다. Claude Code는 이 명령에 권한 확인 창을 띄우지 않으며(자체 프롬프트도, `make-it-ship:`이 적힌 창도 없음), critic의 답에는 `Recorded: plan-critic` 줄이 있습니다.
+3. 리뷰 단계에서 `make-it-ship:spec-reviewer`와 `make-it-ship:quality-reviewer`도 각자 종류의 기록 명령을 같은 방식으로 권한 확인 창 없이 실행하고, `Recorded: spec`이나 `Recorded: quality`로 답합니다.
+4. `mis status --json`은 보낸 에이전트마다 `reviews` 항목을 하나씩, 그 에이전트가 돌려준 숫자와 함께 보여 주며, 세션은 이 리뷰들을 직접 기록하지 않았습니다.
+
+통과: 2부터 4까지가 설명대로 동작합니다.

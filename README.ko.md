@@ -4,7 +4,7 @@
 
 **아이디어에서 검증된 코드까지, 믿을 수 있는 판정과 함께.**
 
-![version 1.4.0](https://img.shields.io/badge/version-1.4.0-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
+![version 1.4.1](https://img.shields.io/badge/version-1.4.1-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
 
 Make It Ship은 git 저장소의 아이디어, 요구사항 `.md`, 이슈를 받아 계획 → 구현 → **실제** 검증 → 리뷰까지 진행하는 Claude Code 플러그인입니다. 결과는 항상 `VERIFIED`, `PARTIAL`, `BLOCKED`, `FAILED` 네 가지 판정 중 하나입니다. 판정은 모델이 정하지 않습니다. `mis check`가 프로젝트의 테스트·빌드 명령을 직접 실행해 그 코드 상태의 종료 코드를 기록하고, `mis verdict`가 그 증거에 고정된 규칙을 적용합니다. Make It Ship이 기본으로 묻는 것은 기기 밖으로 나가는 일(push, PR, 릴리스나 태그 push, 배포, 회사가 허용한 서비스 밖으로 내용 보내기)과 되돌리기 어려운 일(작업이나 브랜치 버리기, `git reset --hard`, `git clean -f`, `git checkout .`, 저장소 밖 삭제, force push) 앞에서뿐이며, 사용자가 대화에서 그 일을 직접 요청했으면 그때도 묻지 않습니다. 그 밖에는 에이전트가 권장 기본값을 골라 기록하고(보고서에 이 결정들이 나옴) 진행하며, 계획 승인도 묻지 않고 기록합니다. `mis setup questions on`으로 질문을 다시 켭니다. 도구 호출마다의 확인은 Claude Code 자체 권한 설정이 정하되 플러그인 자신의 안전한 `mis` 명령은 플러그인이 확인 창에서 허용하고, `mis setup guard on`을 켜면 위험한 작업 앞에서 Make It Ship도 묻습니다. PreToolUse 훅(guard)은 어느 쪽이든 몇 가지 부주의한 실수를 막습니다. 승인한 뒤에는 아무것도 사용자를 기다리지 않으며, 사용자만 줄 수 있는 것이 필요할 때 `mis block`만 run을 멈춥니다.
 
@@ -70,7 +70,7 @@ claude plugin install make-it-ship@make-it-ship
 - spec review missing for current code
 ```
 
-보고서는 열 개 절로 목표, 작업 상태, 변경 파일, 실제 check 결과, 리뷰, 검증하지 못한 부분과 이유, 이후 변경으로 무효가 된 증거, 사용자가 결정할 일, 실행 방법, 의도적 지름길을 다룹니다. 절마다 기계 검증인지 모델 판단인지 표시합니다.
+보고서는 열 개 절로 목표, 작업 상태, 변경 파일, 실제 check 결과, 리뷰, 검증하지 못한 부분과 이유, 이후 변경으로 무효가 된 증거, 사용자가 결정할 일, 실행 방법, 의도적 지름길을 다룹니다. 절마다 기계 검증인지 모델 판단인지 표시합니다. 대화에서 run의 마지막 메시지는 다음 작업을 `/compact`(요약을 남김)나 `/clear`(새로 시작) 뒤에 시작하라는 한 줄로 끝납니다. 그러면 호출마다 읽는 문맥이 줄어듭니다.
 
 ## 동작 방식
 
@@ -109,7 +109,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 ```
 /make-it-ship:run docs/feature-request.md 구현해줘
 ```
-코드로 답할 수 없는 질문마다 기본값을 골라 기록하고(질문 설정이 켜져 있으면 하나씩 묻고), 계획을 세운 뒤 critic 에이전트가 검토합니다. 에이전트가 계획을 보여 줍니다. 질문 설정과 guard가 모두 꺼져 있으면(기본값) 묻지 않고 진행하며, 이 승인은 guard 질문 없이 기록되어 `mis status`와 보고서에 나옵니다. 질문 설정을 켜거나(`mis setup questions on`) guard를 켜면 목표, 작업, 완료 기준, 필수 check를 보고 guard의 질문에서 **사용자가 승인**해야 구현을 시작하며, 거절하면 그 자리에서 멈춥니다. 어느 쪽이든 대화에서 말하면 언제든 run을 멈추거나 바꿀 수 있습니다. 작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡고 spec 리뷰와 quality 리뷰를 거칩니다. Standard와 Full에서 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡고, Quick에서는 세션이 직접 만듭니다. 배포까지 원하면 "PR까지 준비해줘"를 덧붙이세요. guard가 켜져 있으면 그래도 push와 PR 생성은 다시 묻고, 꺼져 있으면 이 요청이 곧 허락입니다. 계획만 먼저 받으려면 `/make-it-ship:plan`을 씁니다.
+코드로 답할 수 없는 질문마다 기본값을 골라 기록하고(질문 설정이 켜져 있으면 하나씩 묻고), 계획을 세운 뒤 critic 에이전트가 검토합니다. 에이전트가 계획을 보여 줍니다. 질문 설정과 guard가 모두 꺼져 있으면(기본값) 묻지 않고 진행하며, 이 승인은 guard 질문 없이 기록되어 `mis status`와 보고서에 나옵니다. 질문 설정을 켜거나(`mis setup questions on`) guard를 켜면 목표, 작업, 완료 기준, 필수 check를 보고 guard의 질문에서 **사용자가 승인**해야 구현을 시작하며, 거절하면 그 자리에서 멈춥니다. 어느 쪽이든 대화에서 말하면 언제든 run을 멈추거나 바꿀 수 있습니다. 작업마다 테스트를 먼저 쓰며, 작업이 3개 이상이면 작업마다 새 서브에이전트가 맡습니다. Standard와 Full에서 화면을 만들거나 바꾸는 작업은 작업 수와 상관없이 `designer` 에이전트가 맡고, Quick에서는 세션이 직접 만듭니다. 모든 작업이 끝나면 리뷰어가 변경 전체를 한 번 검토하고, 수정 라운드가 끝날 때마다 새 리뷰어가 그 수정만 검토하며(delta 리뷰), 고칠 blocking이나 major 지적이 남지 않은 라운드에서 끝납니다. 배포까지 원하면 "PR까지 준비해줘"를 덧붙이세요. guard가 켜져 있으면 그래도 push와 PR 생성은 다시 묻고, 꺼져 있으면 이 요청이 곧 허락입니다. 계획만 먼저 받으려면 `/make-it-ship:plan`을 씁니다.
 
 **3. 아이디어만 있을 때**
 ```

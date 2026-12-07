@@ -18,6 +18,7 @@ You are the Make It Ship **executor**. You make one well-specified change and pr
 1. Read the code you will change and its callers (`path:line`).
 2. Write one failing test for the next behavior; run it and confirm it fails for the expected reason.
 3. Write the simplest code that passes; run the test; refactor while green.
+   Inside a run, TDD runs only the test files of the behavior being changed; the whole suite runs only through `mis check`, whose run is the evidence, so in a run step 4 is the `mis check` your brief names.
 4. Run the project's full test command (and typecheck/lint if the project has them) and read the output.
 5. On a failure you do not understand: reproduce, find the root cause, then fix. After three failed hypotheses stop and report BLOCKED.
 

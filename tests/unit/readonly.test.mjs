@@ -260,3 +260,17 @@ test('an unreadable user settings file keeps the dialog for mis commands only', 
     assert.ok(allowed('git status'), 'read-only commands skip it as before');
   } finally { writeFileSync(user, '{}'); }
 });
+
+// G47 (run 20261207-0930-f6d0), item Q1: in the run skill's review and plan-critique steps a reviewer or the critic records its own review
+// with the command its brief gives, the plugin's absolute path written out. The hook approves that form with a whole Markdown review as the
+// body in the default mode (readonly.mjs unchanged), and gives no decision to the same command through ${CLAUDE_PLUGIN_ROOT}.
+test("a reviewer's record command, the plugin's absolute path with a multi-line Markdown review, is allowed in the default mode; through a variable it gets no decision", () => {
+  const body = ['VERDICT: PASS', 'BLOCKING: 0', 'MAJOR: 0', '', 'Scope: delta review of the round 2 fixes after the round 1 full review', '',
+    '## Reviewed', '- `skills/run/phases/review.md:12` names `git diff <base>`; the probe `$(git rev-parse HEAD)` printed a hash', '',
+    '| file | result |', '|---|---|', '| `a.js` | x < 2 and y > 1 |', '', '> MINOR: one line `| tail` would shorten'].join('\n');
+  for (const kind of ['spec', 'quality', 'security', 'plan-critic']) {
+    assert.deepEqual(decide({ command: heredoc(`review add ${kind} -`, body) }, { permission_mode: 'default' }), ALLOW, kind);
+    const viaVariable = `node "\${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" review add ${kind} - <<'MIS'\n${body}\nMIS`;
+    assert.equal(decide({ command: viaVariable }, { permission_mode: 'default' }), null, `${kind} through the variable`);
+  }
+});
