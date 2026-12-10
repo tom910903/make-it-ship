@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { readFileSync, writeFileSync, chmodSync, cpSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, chmodSync, cpSync, statSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeRepo, mis, fakeHome, ROOT, SYS_PATH } from '../helpers.mjs';
 
@@ -76,7 +76,8 @@ const dflt = (udid, verb, ...v) => ['simctl', 'spawn', udid, 'defaults', verb, .
 
 /** Stub xcrun: logs argv as JSON lines; simctl list devices booted -j prints { devices }; io screenshot writes a PNG to its last argument;
  *  spawn <udid> defaults read|read-type|write|delete <domain> <key> keeps { "<udid> <domain> <key>": true|false|number } in <home>/prefs.json;
- *  while <home>/no-read-type exists, read-type exits 1. */
+ *  while <home>/no-read-type exists, read-type exits 1; while <home>/no-delete exists, delete exits 1 and deletes nothing; when
+ *  <home>/fail-read exists, the next read removes it and exits 1. */
 function simHome(devices, prefs = {}) {
   const h = fakeHome(), log = join(h.home, 'xcrun.log'), file = join(h.home, 'prefs.json');
   writeFileSync(file, JSON.stringify(prefs));
@@ -88,6 +89,9 @@ if (a.join(' ') === 'simctl list devices booted -j') process.stdout.write(${JSON
 else if (a[1] === 'io' && a[3] === 'screenshot') fs.writeFileSync(a.at(-1), Buffer.from(${JSON.stringify(PNG)}, 'base64'));
 else if (a[1] === 'spawn' && a[3] === 'defaults') {
   const [verb, domain, key, type, v] = a.slice(4), id = a[2] + ' ' + domain + ' ' + key, p = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'));
+  const failRead = ${JSON.stringify(join(h.home, 'fail-read'))};
+  if (verb === 'read' && fs.existsSync(failRead)) { fs.rmSync(failRead); die(1, 'read failed'); }
+  if (verb === 'delete' && fs.existsSync(${JSON.stringify(join(h.home, 'no-delete'))})) die(1, 'delete failed');
   if (verb !== 'write' && !(id in p)) die(1, "Error: Could not find key '" + key + "' in domain '" + domain + "'.");
   if (verb === 'read') process.stdout.write(String(typeof p[id] === 'boolean' ? Number(p[id]) : p[id]) + '\\n');
   else if (verb === 'read-type') { if (fs.existsSync(${JSON.stringify(join(h.home, 'no-read-type'))})) die(1, 'read-type failed'); process.stdout.write('Type is ' + (typeof p[id] === 'boolean' ? 'boolean' : 'integer') + '\\n'); }
@@ -160,20 +164,47 @@ test('ios reduced-motion: an absent key → on → off deletes it; status before
   assert.match(off.next, /after a relaunch/);
   assert.deepEqual(s.prefs(), {}, 'the key on found absent is deleted');
   assert.deepEqual(JSON.parse(readFileSync(join(s.state, 'ios-motion.json'), 'utf8')), {}, 'off forgets it');
-  assert.deepEqual(s.calls().filter((c) => c[1] === 'spawn'), [dflt(A, 'read'), dflt(A, 'read'), dflt(A, 'write', '-bool', 'true'), dflt(A, 'read'), dflt(A, 'read'), dflt(A, 'read'), dflt(A, 'delete'), dflt(A, 'read')]);
+  // X3 (run 20261207-1645-6974): off deletes first and reads the value back afterwards (before, it read the key first)
+  assert.deepEqual(s.calls().filter((c) => c[1] === 'spawn'), [dflt(A, 'read'), dflt(A, 'read'), dflt(A, 'write', '-bool', 'true'), dflt(A, 'read'), dflt(A, 'read'), dflt(A, 'delete'), dflt(A, 'read')]);
 });
 
 // G2 (run 20261130-1139-c5b5, final quality review nice 1): before, off ran defaults delete on a key already gone (an erased simulator,
-// a manual defaults delete), which exits 1, so off failed every time and kept the entry; now off deletes only a key that is there.
-test('ios reduced-motion: when the key on found absent was deleted from outside, off exits 0, deletes nothing and forgets the entry', () => {
+// a manual defaults delete), which exits 1, so off failed every time and kept the entry. X3 (run 20261207-1645-6974): off deletes first
+// again, and such a failed delete is no error once a read finds the key gone: off exits 0 and forgets the entry (before X3 it ran no delete).
+test('ios reduced-motion: when the key on found absent was deleted from outside, off\'s delete fails, a read finds no key, and off exits 0 and forgets the entry', () => {
   const s = simHome(booted(A)), dir = makeRepo();
   assert.deepEqual(s.rm(dir, 'on').saved, { value: null, type: null });
   writeFileSync(join(s.home, 'prefs.json'), '{}');
-  const off = s.rm(dir, 'off');
+  const before = s.calls().length, off = s.rm(dir, 'off');
   assert.deepEqual([off.enabled, off.restored, off.note], [false, { value: null, type: null }, undefined]);
   assert.deepEqual(JSON.parse(readFileSync(join(s.state, 'ios-motion.json'), 'utf8')), {}, 'off forgets it');
   assert.deepEqual(s.prefs(), {});
-  assert.ok(!s.calls().some((c) => c[4] === 'delete'), 'no delete of a key that is not there');
+  assert.deepEqual(s.calls().slice(before).filter((c) => c[1] === 'spawn'), [dflt(A, 'delete'), dflt(A, 'read'), dflt(A, 'read')], 'the failed delete, the read that finds no key, the read back');
+});
+
+// X3 (run 20261207-1645-6974): Before, off read the key on found absent first and deleted it only when that read found it, so one failed
+// read left Reduce Motion on and still forgot the entry (the 1.4.0 CHANGELOG's left-for-later item); now off deletes first and reads back.
+test('ios reduced-motion: a read that fails at off does not keep Reduce Motion on: off deletes the key on found absent first', () => {
+  const s = simHome(booted(A)), dir = makeRepo();
+  assert.deepEqual(s.rm(dir, 'on').saved, { value: null, type: null });
+  writeFileSync(join(s.home, 'fail-read'), '');
+  assert.deepEqual(s.rm(dir, 'off').restored, { value: null, type: null });
+  assert.deepEqual(s.prefs(), {}, 'the key is deleted');
+  assert.deepEqual(JSON.parse(readFileSync(join(s.state, 'ios-motion.json'), 'utf8')), {}, 'off forgets it');
+});
+
+// X3: a delete that fails while the key is still there is an error: off exits 1 and keeps the entry, so the next off deletes it (passes
+// before the fix too: then the first read found the key and the delete failed the same way).
+test('ios reduced-motion: a delete that fails while the key is still there fails off and keeps the entry for the next off', () => {
+  const s = simHome(booted(A)), dir = makeRepo();
+  assert.deepEqual(s.rm(dir, 'on').saved, { value: null, type: null });
+  writeFileSync(join(s.home, 'no-delete'), '');
+  const r = mis(dir, ['ios', 'reduced-motion', 'off'], { env: s.env });
+  assert.equal(r.code, 1); assert.match(r.err, new RegExp(`^mis ios: xcrun simctl spawn ${A} defaults delete failed: delete failed$`, 'm'));
+  assert.deepEqual([s.prefs(), JSON.parse(readFileSync(join(s.state, 'ios-motion.json'), 'utf8'))], [{ [`${A} ${KEY}`]: true }, { [A]: { value: null, type: null } }], 'Reduce Motion is still on and the entry is kept');
+  rmSync(join(s.home, 'no-delete'));
+  assert.equal(s.rm(dir, 'off').enabled, false);
+  assert.deepEqual([s.prefs(), JSON.parse(readFileSync(join(s.state, 'ios-motion.json'), 'utf8'))], [{}, {}]);
 });
 
 test('ios reduced-motion: off puts the value back with its type (integer 0 as -int 0, true as -bool true); a second on keeps the first saved value', () => {

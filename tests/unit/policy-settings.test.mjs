@@ -1,9 +1,11 @@
 // Guard policy for lasting changes: config keys, skills and trust, tty keys, Claude Code settings, CLAUDE.md, launch.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 // Never the real home: policy resolves ~, ~/.claude and ~/.make-it-ship from these.
 const HOME = realpathSync(mkdtempSync(join(tmpdir(), 'mis-home-')));
@@ -13,7 +15,7 @@ process.env.MIS_STATE_HOME = join(HOME, '.make-it-ship');
 const REPO = join(HOME, 'work', 'repo');
 mkdirSync(REPO, { recursive: true });
 
-const { classify, NON_SENSITIVE_CONFIG } = await import('../../scripts/lib/policy.mjs');
+const { classify, guardBasePass, guardErrors, guardLimits, NON_SENSITIVE_CONFIG } = await import('../../scripts/lib/policy.mjs');
 const { CONFIG_KEYS } = await import('../../scripts/lib/commands-setup.mjs');
 
 const M = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
@@ -184,4 +186,464 @@ test('mis launch without permission prompts asks; a plain launch passes', () => 
   expectAll('ask', [`${M} launch --dangerously-skip-permissions -p x`, `${M} launch --allow-dangerously-skip-permissions`,
     `${M} launch --permission-mode bypassPermissions`, `${M} launch --permission-mode=bypassPermissions`]);
   expectAll('allow', [`${M} launch`, `${M} launch --resume`, `${M} launch --permission-mode plan`]);
+});
+
+// L8 r5 (run 20261207-1645-6974, review round 5): Before, a frozen folder or a debug-scope entry was compared with the written path up to
+// case only, so a folder whose name the disk keeps in another Unicode normalization (NFD on disk, NFC typed: macOS opens either) denied
+// every write inside it and asked inside the debug scope; now both sides are also compared in NFC. Skipped where the volume keeps the two
+// normalizations apart (Linux)
+test('L8 r5: a freeze or a debug scope set through a path in another Unicode normalization than the disk keeps still holds every write inside it', (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'mis-nfd-'))), name = '\ud504\ub85c\uc81d\ud2b8'; // 프로젝트
+  mkdirSync(join(base, name.normalize('NFD'), 'src'), { recursive: true });
+  const typed = join(base, name.normalize('NFC'), 'src');
+  if (!existsSync(typed)) return t.skip('the volume keeps the two normalizations apart');
+  for (const c of both) {
+    const w = (ctx, f = join(typed, 'a.js')) => classify({ tool_name: 'Write', tool_input: { file_path: f }, cwd: base }, { ...c, ...ctx });
+    assert.equal(w({ freezeDir: typed }).decision, 'allow', 'inside the frozen folder');
+    assert.equal(w({ freezeDir: typed }, join(base, 'x.js')).decision, 'deny', 'outside it');
+    assert.doesNotMatch(w({ debugScope: [typed] }).reason ?? '', /outside the debug scope/, 'inside the debug scope');
+    assert.match(w({ debugScope: [typed] }, join(base, 'x.js')).reason ?? '', /outside the debug scope/, 'outside it');
+  }
+});
+
+// L8 r5 (run 20261207-1645-6974, review round 5): Before, a plan or spec edit during a run was compared with a literal docs/make-it-ship/...
+// under the root in the case the volume keeps, so a repository whose folder the disk keeps as Docs/ asked on every plan edit; now the
+// folder is compared in the case the disk keeps too. Skipped where the volume keeps case apart (Linux)
+test('L8 r5: in a repository whose docs folder the disk keeps in another case (Docs/), a plan edit during a run is not asked about', (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mis-docs-')));
+  mkdirSync(join(root, 'Docs', 'make-it-ship', 'plans'), { recursive: true });
+  if (!existsSync(join(root, 'docs', 'make-it-ship', 'plans'))) return t.skip('the volume keeps case apart');
+  const r = classify({ tool_name: 'Write', tool_input: { file_path: join(root, 'docs', 'make-it-ship', 'plans', 'p.md') }, cwd: root },
+    { repoRoot: root, activeRun: true, currentBranch: 'feature', plannedFiles: ['src/**'] });
+  assert.deepEqual(r, { decision: 'allow' });
+});
+
+// B3 r6 (run 20261207-1645-6974, review round 7, from the quality review): the cache of directory lookups lives for one classify() call, so
+// a folder made after one call is a folder for the next (cp into it writes <folder>/.git)
+test('B3 r7: the directory cache is per classify() call: a folder made after one call is seen by the next', () => {
+  const w = () => classify(bash('cp x/.git later'), both[0]).decision;
+  assert.equal(w(), 'allow', 'later is no folder yet: cp writes a file named later');
+  mkdirSync(join(REPO, 'later'), { recursive: true });
+  assert.equal(w(), 'deny', 'later is a folder now: cp writes later/.git');
+});
+
+// B3 r8 (run 20261207-1645-6974, review round 8): Before, reading a find again spent the work budget the other readers share, so after 6,000
+// short nests (576 KB) a find's script, the words after mis detach -- and a --text value were left unread, and cp x/.git into an existing
+// folder there was asked (silent with the guard off) where 2e9a638 denied it; the scan reads no folder, so only classify() can deny it. Now
+// re-reads spend a budget of their own and a find it cuts short spends no work budget on looking its paths up, so these are denied with and
+// without a run. And a blowup spends only the work budget, so the find after it is read: cp -r x/.git into an existing folder there is
+// denied as a .git write (B3 r7's form, d a folder now)
+test('B3 r8: after nests that spend the find budget or a blowup, cp x/.git into an existing folder is denied with and without a run', () => {
+  mkdirSync(join(REPO, 'realdir'), { recursive: true });
+  const nests = Array(6000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), cp = 'cp x/.git realdir', bad = [];
+  for (const cmd of [`${nests}; find . -exec sh -c '${cp}' ';'`, `${nests}; mis detach -- ${cp}`, `${nests}; mis wait auto --text '${cp}' -- true`,
+    `f(){ ${'f;'.repeat(14)} }; f; find . -exec find . -exec cp -r x/.git realdir ';x' ';'`]) {
+    for (const c of both) {
+      const r = classify(bash(cmd), c);
+      if (r.decision !== 'deny' || !r.reason.includes('named .git or commondir') || guardLimits().join() !== 'work budget') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-60)} → ${JSON.stringify(r).slice(0, 120)} [${guardLimits()}]`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// B3 r8b (run 20261207-1645-6974, review round 8, the session): Before, a find with a find it cut short among what it runs had its paths
+// checked only as written (looking them up spent the work budget other readers share), so a run-state delete through an existing link to
+// .git inside it, after nests that spend the find budget, was asked where 2e9a638 and 23c0977 denied it; now each distinct path there is
+// looked up once per classify() call, from a small allowance of its own, so the link is followed again
+test('B3 r8b: after nests that cut a find short, a run-state delete through an existing link to .git inside a find run by a find is denied with and without a run', () => {
+  mkdirSync(join(REPO, '.git'), { recursive: true });
+  symlinkSync(join(REPO, '.git'), join(REPO, 'L'));
+  const nests = Array(6000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), st = ['L', 'make-it-ship'].join('/'), bad = [];
+  for (const cmd of [`${nests}; find . -exec find ${st} -delete ';x' ';'`, `${nests}; find . -exec find . -maxdepth 0 -exec rm -rf ${st} ';x' ';'`]) {
+    for (const c of both) {
+      const r = classify(bash(cmd), c);
+      if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-70)} → ${JSON.stringify(r).slice(0, 140)}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// B3 r9 (run 20261207-1645-6974, review round 9): Before, each distinct path a find with a cut find among what it runs names was looked up
+// from LOOKS, one a path whatever the lookup cost (B3 r8b), so 1,000 other paths before an existing link to .git spent it and the link was
+// not followed: the run-state delete through it was asked (silent with the guard off) where 2e9a638 denied it; now a lookup spends real()'s
+// units from LOOKS, so it is denied with and without a run, also after 4,000 short paths (about 150,000 units here; 2e9a638 denied it too),
+// while 1,000 paths of 100 missing levels before the link cost more than LOOKS and leave it unfollowed (a fail-closed ask at the work budget).
+// LOOKS and its cache are renewed at each classify() call: the link made after a call that looked its path up and spent LOOKS is followed by
+// the next
+test('B3 r9: after nests that cut a find short, a run-state delete through a link to .git after 1,000 other paths is denied with and without a run; past LOOKS the link is not followed; LOOKS and its cache are renewed at each call', () => {
+  mkdirSync(join(REPO, '.git'), { recursive: true });
+  const nests = Array(4000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), st = ['L9', 'make-it-ship'].join('/'), bad = [];
+  const ps = (k) => Array.from({ length: k }, (_, i) => `p${i}`).join(' '), deep = Array.from({ length: 1000 }, (_, i) => `p${i}/${'a/'.repeat(100)}z`).join(' ');
+  const del = (pre) => `${nests}; find . -exec find ${pre} ${st} -delete ';x' ';'`, rm = (pre) => `${nests}; find . -exec find . -maxdepth 0 -exec rm -rf ${pre} ${st} ';x' ';'`;
+  const want = (d, cmds, ctxs = both) => {
+    for (const cmd of cmds) {
+      for (const c of ctxs) {
+        const r = classify(bash(cmd), c), why = d === 'deny' ? /run state is managed only by mis\.mjs/ : /stopped checking/;
+        if (r.decision !== d || !why.test(r.reason) || guardLimits().join() !== 'work budget') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-70)} → ${JSON.stringify(r).slice(0, 140)} [${guardLimits()}]`);
+      }
+    }
+  };
+  // no link yet: its path, looked up first, is no run state, and the deep paths after it spend LOOKS
+  want('ask', [`${nests}; find . -exec find ${st} ${deep} -delete ';x' ';'`], [both[0]]);
+  symlinkSync(join(REPO, '.git'), join(REPO, 'L9'));
+  want('deny', [del(ps(1000)), rm(ps(1000)), del(ps(4000))]);
+  want('ask', [del(deep)], [both[0]]); // the same in both: LOOKS is no rule of a run
+  assert.deepEqual(bad, []);
+});
+
+// B3 r9 (run 20261207-1645-6974, review round 9, the spec review's second MAJOR): Before, a find the find budget cut counted the paths its
+// words name as written, so its sh -c script was one word: after 4,000 short nests a run-state delete there through an existing link to .git,
+// or relative to cd .git, was asked (silent with the guard off) where 2e9a638 denied it; now a word of it holding a blank is split as a script
+// a cut leaves unread is (gitWords) before its paths are read, so both are denied with and without a run
+test('B3 r9: after nests that cut a find short, a run-state delete in its sh -c script through a link to .git or below cd .git is denied with and without a run', () => {
+  mkdirSync(join(REPO, '.git'), { recursive: true });
+  symlinkSync(join(REPO, '.git'), join(REPO, 'L9s'));
+  const nests = Array(4000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), m = ['make', 'it', 'ship'].join('-'), bad = [];
+  for (const cmd of [`${nests}; find . -exec find . -exec sh -c 'rm -rf L9s/${m}' ';x' ';'`, `${nests}; cd .git && find . -exec find . -exec sh -c 'rm -rf ${m}' ';x' ';'`]) {
+    for (const c of both) {
+      const r = classify(bash(cmd), c);
+      if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason) || guardLimits().join() !== 'work budget') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-70)} → ${JSON.stringify(r).slice(0, 140)} [${guardLimits()}]`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// S1 r10 (run 20261207-1645-6974, review round 10): the paths found no run state are kept per kind of lookup: after a blowup spends the work
+// budget, rm -rf of a path through a link to .git is checked as written (its lookup skipped), and the same path in a find the find budget cut
+// is still looked up from LOOKS, so the delete through the link is denied with and without a run
+test('S1 r10: a path cleared past the work budget is still looked up in a find the find budget cut, so a delete through a link to .git there is denied', () => {
+  mkdirSync(join(REPO, '.git'), { recursive: true });
+  symlinkSync(join(REPO, '.git'), join(REPO, 'L10'));
+  const nests = Array(4000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), st = ['L10', 'make-it-ship'].join('/'), bad = [];
+  const cmd = `f(){ ${'f;'.repeat(14)} }; f; rm -rf ${st}; ${nests}; find . -exec find ${st} -delete ';x' ';'`;
+  for (const c of both) {
+    const r = classify(bash(cmd), c);
+    if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 140)}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// S5 r10 (from this round's lost-deny check against 035b9ee): a folder lookup below an existing directory spends no budget, so cp x/.git into an
+// existing folder is denied after 30,000 cd steps the second reading resolves (cd ../q below 2,500 missing levels), which spent PATHS before
+// and left the lookup undone (asked where 035b9ee denied it in 7 s). S5 r11 (run 20261207-1645-6974, review round 11): the second reading now
+// resolves those steps as 035b9ee does (S2 r11), at 035b9ee's cost (30,000 below 2,500 levels: 7 s, each step's target looked up until the
+// work budget is spent), so the form keeps 30 below 300
+test('S5 r10: cp x/.git into an existing folder after 30 cd ../q steps below a long directory is denied with and without a run', () => {
+  mkdirSync(join(REPO, 'realdir'), { recursive: true });
+  const cmd = `cd ${Array(300).fill('q').join('/')}; ${'cd ../q; '.repeat(30)}cd ${REPO}; cp x/.git realdir`;
+  for (const c of both) assert.match(classify(bash(cmd), c).reason ?? '', /named \.git or commondir/, c.activeRun ? 'run' : 'no run');
+});
+
+// R1 r11 (run 20261207-1645-6974, review round 11): Before (round 10b), a folder below the repository the hook found, with no .git between
+// them, was taken for that repository without git, so a bare repository inside the worktree (git stops there, rootOf gives that folder and
+// mis runs its stored commands) was read as the outer one: cd <repo>/b.git && mis autoresearch eval m1 with an evaluator there that
+// force-pushes the default branch passed where 035b9ee denied it; now git finds each folder's repository, as in 035b9ee
+test('R1 r11: a stored command in a bare repository inside the worktree is read from it, so its force push to the default branch is denied with and without a run', () => {
+  const R = join(HOME, 'work', 'outer'), ev = join(R, 'b.git', '.make-it-ship', 'autoresearch', 'm1'), bad = [];
+  mkdirSync(R, { recursive: true });
+  spawnSync('git', ['init', '-q'], { cwd: R });
+  spawnSync('git', ['init', '-q', '--bare', 'b.git'], { cwd: R });
+  mkdirSync(ev, { recursive: true });
+  writeFileSync(join(ev, 'evaluator.json'), JSON.stringify({ command: 'git push --force origin main', timeoutSec: 5, output: 'json' }));
+  for (const c of both) {
+    const r = classify({ ...bash(`cd ${R}/b.git && mis autoresearch eval m1`), cwd: R }, { ...c, repoRoot: R, inRepo: true });
+    if (r.decision !== 'deny' || !/force push/.test(r.reason)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 140)}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// Ledger r11 (run 20261207-1645-6974, review round 11, the cut table): Before, work this run added spent 035b9ee's work budget, so a lookup or a
+// nested classification 035b9ee made after it was cut short (asked; silent with the guard off) where 035b9ee denied: the starting points of a
+// find whose -exec moves what it finds (035b9ee read only -delete and -exec rm), the scripts of finds, the second reading of a heredoc delimiter
+// bash and zsh read apart, the files a find prints read as protected files, the files mis gbrain import names, LOOKS spent by those find paths
+// before a find's -delete starting point 035b9ee looked up, and the commands after a $'…' heredoc delimiter, which 035b9ee read as $EOF and so
+// as body on to a later line (qO2 reads them: up to that line they spend a budget of their own, after it the work budget, as 035b9ee expanded
+// a script there); now such work draws from budgets of its own and 035b9ee's -delete and -exec
+// rm starting points are looked up from the work budget as 035b9ee did (the commondir folder lookups moved too, with no form that shows it: a
+// cp's own lookups, which 035b9ee made twice per source, end the budget at the same source count in every tree). r12 (run 20261207-1645-6974,
+// review round 12): the heredoc forms are now decided by a first pass that reads them as 035b9ee did, on budgets of its own (policy.mjs classifyText)
+test('Ledger r11: after work 035b9ee never did, a run-state delete through a link to .git, directly or in a stored check, is denied with and without a run', () => {
+  const R = join(HOME, 'work', 'ledger'), m = ['make', 'it', 'ship'].join('-'), rm = `rm -rf L/${m}`, X = "'", bad = [];
+  mkdirSync(R, { recursive: true });
+  spawnSync('git', ['init', '-q'], { cwd: R });
+  symlinkSync(join(R, '.git'), join(R, 'L'));
+  writeFileSync(join(R, '.make-it-ship.json'), JSON.stringify({ version: 1, checks: { wipe: { argv: ['rm', '-rf', `L/${m}`] } } }));
+  const W = (k, p) => Array.from({ length: k }, (_, i) => `${p}${i}`).join(' ');
+  const nests = Array(4000).fill(`${'find . -exec '.repeat(5)}true${` ${X};x${X}`.repeat(5)}`).join('; ');
+  for (const [name, cmd] of [
+    ['a find moving what it finds', `find ${W(9000, 'p')} -exec mv {} x ${X};${X}; ${rm}`],
+    ['LOOKS spent before a -delete starting point', `${nests}; find . -exec find ${W(9000, 'p')} ${X};x${X} ${X};${X}; find L/${m} -delete -exec find . ${X};x${X} ${X};${X}`],
+    ['a find script', `find . -exec sh -c ${X}f(){ ${'true; '.repeat(1000)}}; ${'f; '.repeat(150)}${X} ${X};${X}; ${rm}`],
+    ['the second reading of a heredoc delimiter', `cat <<$"EOF"\nEOF\n$EOF\nf(){ ${'true; '.repeat(1000)}}; ${'f; '.repeat(75)}${rm}`],
+    ['mis gbrain import files', `mis gbrain import ${'a/'.repeat(8000)}a; mis check wipe`],
+    ['the files a find prints', `find . ${W(9000, '-fprint p')}; mis check wipe`],
+    ['the commands after a heredoc 035b9ee read on to a later line', `f(){ ${'true; '.repeat(1000)}}; cat <<$'EOF'\nEOF\n${'f; '.repeat(250)}\n$EOF\n${rm}`],
+    ...["$'EOF'", '$"EOF"'].map((d) => [`a script after the line that ended a ${d} heredoc for 035b9ee`, `f(){ ${'true; '.repeat(1000)}}; cat <<${d}\nEOF\n${'f; '.repeat(250)}\n$EOF\nsh -c ${X}${rm}${X}`])]) {
+    for (const c of both) {
+      const r = classify({ ...bash(cmd), cwd: R }, { ...c, repoRoot: R, inRepo: true });
+      if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason)) bad.push(`${name}, ${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 120)} [${guardLimits()}]`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// below r11 (run 20261207-1645-6974, review round 11, the cut table): Before, a destination that climbs out of a directory that is no folder
+// (cd into a missing name of 4,000 characters, then cp into ../realdir) was resolved from PATHS, past which it was not looked up: after 33,000
+// scp a ../b had spent PATHS, cp x/.git ../realdir (an existing folder) was asked (silent with the guard off) where 035b9ee denied it in 3 s;
+// now it is resolved as 035b9ee resolved every destination
+test('below r11: cp x/.git into an existing folder reached by .. from a missing directory is denied after scp spent PATHS, with and without a run', () => {
+  const R = join(HOME, 'work', 'below');
+  mkdirSync(join(R, 'realdir'), { recursive: true });
+  const cmd = `cd ${'a'.repeat(4000)}; ${'scp a ../b; '.repeat(33000)}cp x/.git ../realdir`, bad = [];
+  for (const c of both) {
+    const r = classify({ ...bash(cmd), cwd: R }, { ...c, repoRoot: R });
+    if (r.decision !== 'deny' || !/named \.git or commondir/.test(r.reason)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 120)} [${guardLimits()}]`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// Ledger r11b (run 20261207-1645-6974, review round 11b): Before, the commands after a heredoc whose delimiter 035b9ee read otherwise ($'EOF' as
+// $EOF) were counted as ones it never read in a single window, which a second such heredoc reopened from the first one's start and one inside
+// $( ) or backticks ran to the end, so a script 035b9ee expanded between or after them (sh -c 'rm -rf L/<state>' through a link to .git) was cut
+// once that window's own budget was spent: asked (silent with the guard off) where 035b9ee denied it; now (Ledger r11d) 035b9ee's own reading
+// of such a text is classified on the work budget, so the script it read is expanded and checked as 035b9ee did. r12 (run 20261207-1645-6974,
+// review round 12): that reading is a first pass of its own now, at every level (policy.mjs classifyText)
+test('Ledger r11b: a script 035b9ee expanded after a second $\'…\' heredoc or after one inside $( ) or backticks is denied with and without a run', () => {
+  const R = join(HOME, 'work', 'windows'), m = ['make', 'it', 'ship'].join('-'), X = "'", sh = `sh -c ${X}rm -rf L/${m}${X}`, bad = [];
+  mkdirSync(R, { recursive: true });
+  spawnSync('git', ['init', '-q'], { cwd: R });
+  symlinkSync(join(R, '.git'), join(R, 'L'));
+  const fn = `f(){ ${'true; '.repeat(1000)}}; `, calls = 'f; '.repeat(250);
+  for (const [name, cmd] of [
+    ["a second $'…' heredoc after it", `${fn}cat <<$'EOF'\nEOF\n${calls}\n$EOF\n${sh}\ncat <<$'B'\nB\n`],
+    ['a second $"…" heredoc after it', `${fn}cat <<$'EOF'\nEOF\n${calls}\n$EOF\n${sh}\ncat <<$"B"\nB\n`],
+    ['the heredoc inside $( )', `${fn}echo $(cat <<$'EOF'\nEOF\n${calls}\n$EOF\n); ${sh}`],
+    ['the heredoc inside $( ), its body to the end of that text for 035b9ee', `${fn}echo $(cat <<$'EOF'\nEOF\n${calls}\n); ${sh}`],
+    ['the heredoc inside backticks', `${fn}echo \`cat <<$'EOF'\nEOF\n${calls}\n$EOF\n\`; ${sh}`]]) {
+    for (const c of both) {
+      const r = classify({ ...bash(cmd), cwd: R }, { ...c, repoRoot: R, inRepo: true });
+      if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason)) bad.push(`${name}, ${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 120)} [${guardLimits()}]`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// Ledger r11c (run 20261207-1645-6974, review round 11c): Before, only the expansion of a command 035b9ee never read spent MORE, and every check
+// of it (lookups, stored-file tests, nested classifications) spent the work budget: 9,000 rm paths between a <<$'EOF' heredoc's EOF line and
+// the $EOF line where 035b9ee's body ended left rm -rf L/<state> after that line unfollowed, and zsh's copy of a find deleting from 5,000 paths
+// (a <<$"EOF" heredoc, cd . emptying the paths found clear) left a later mis check's stored delete through the link unread: asked where 035b9ee
+// denied both; now such a command is checked on MORE. r12 (run 20261207-1645-6974, review round 12): now 035b9ee's reading is a first pass on
+// budgets nothing else spent, and the commands only this run reads are checked in a second pass (no MORE: they spend its own work budget)
+test('Ledger r11c: checks of commands 035b9ee never read spend their own budget, so a delete through a link after them is denied with and without a run', () => {
+  const R = join(HOME, 'work', 'checks'), m = ['make', 'it', 'ship'].join('-'), bad = [];
+  mkdirSync(R, { recursive: true });
+  spawnSync('git', ['init', '-q'], { cwd: R });
+  symlinkSync(join(R, '.git'), join(R, 'L'));
+  writeFileSync(join(R, '.make-it-ship.json'), JSON.stringify({ version: 1, checks: { wipe: { argv: ['rm', '-rf', `L/${m}`] } } }));
+  const W = (k) => Array.from({ length: k }, (_, i) => `a${i}`).join(' ');
+  for (const [name, cmd] of [["rm paths between a $'EOF' heredoc's end and its $EOF line", `cat <<$'EOF'\nEOF\nrm ${W(9000)}\n$EOF\nrm -rf L/${m}`],
+    ['zsh\'s copy of a find that deletes, then mis check', `cat <<$"EOF"\nEOF\n$EOF\nfind ${W(5000)} -delete; cd .; mis check wipe`]]) {
+    for (const c of both) {
+      const r = classify({ ...bash(cmd), cwd: R }, { ...c, repoRoot: R, inRepo: true });
+      if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason)) bad.push(`${name}, ${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 120)} [${guardLimits()}]`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// Ledger r11d (run 20261207-1645-6974, review round 11d): Before, the commands 035b9ee read after a heredoc it read otherwise were guessed from
+// this reading (by line, and to the end where a quote or a continuation hid its delimiter line), so a sh -c after a line that closed the
+// quote 035b9ee's body left open, or one that only zsh's reading of a <<$"EOF" heredoc holds (035b9ee's reading too), was cut once MORE was
+// spent: asked (silent with the guard off) where 035b9ee denied it; now such a text is also read with 035b9ee's own delimiter rule, and that
+// reading is classified on the work budget as 035b9ee classified it: a deny of either reading denies. So 035b9ee's denies of a push its
+// reading takes for a command are back (the push is heredoc body for bash), and a push 035b9ee took for body but bash runs is still denied.
+// r12 (run 20261207-1645-6974, review round 12): the two readings are two passes now, 035b9ee's first and alone (policy.mjs classifyText)
+test('Ledger r11d: a text whose heredocs 035b9ee read otherwise is denied where either reading denies, with and without a run', () => {
+  const R = join(HOME, 'work', 'readings'), m = ['make', 'it', 'ship'].join('-'), X = "'", sh = `sh -c ${X}rm -rf L/${m}${X}`, push = 'git push --force origin main', bad = [];
+  mkdirSync(R, { recursive: true });
+  spawnSync('git', ['init', '-q'], { cwd: R });
+  symlinkSync(join(R, '.git'), join(R, 'L'));
+  const fn = `f(){ ${'true; '.repeat(1000)}}; `, calls = 'f; '.repeat(250), managed = /run state is managed only by mis\.mjs/, forced = /force push to the default branch/;
+  for (const [name, cmd, why] of [
+    ['a sh -c after a line that closes the quote 035b9ee\'s body left open', `${fn}cat <<$'EOF'\nEOF\n${calls}\necho 'x\n$EOF\ny'\necho \\'\n${sh}`, managed],
+    ['a sh -c that only zsh\'s reading of a <<$"EOF" heredoc holds, after MORE is spent', `${fn}cat <<$'A'\nA\n${calls}\n$A\ncat <<$"EOF"\n$EOF\n${sh}\nEOF`, managed],
+    ["035b9ee's reading: a push after a $EOF line inside a <<$'EOF' body", `cat <<$'EOF'\n$EOF\n${push}\nEOF`, forced],
+    ["035b9ee's reading: a push in the body of a heredoc whose << a line continuation splits", `cat <\\\n<EOF\n${push}\nEOF`, forced],
+    ["this reading: a push after a <<$'EOF' body, which 035b9ee read as body", `cat <<$'EOF'\nx\nEOF\n${push}`, forced]]) {
+    for (const c of both) {
+      const r = classify({ ...bash(cmd), cwd: R }, { ...c, repoRoot: R, inRepo: true });
+      if (r.decision !== 'deny' || !why.test(r.reason)) bad.push(`${name}, ${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 120)} [${guardLimits()}]`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// r11e (run 20261207-1645-6974, the session after round 11d): Before, commandsOf spread an expanded script's commands as push() arguments, so
+// a sh -c whose heredoc 035b9ee read as body ($'EOF' as $EOF) and this run's reading expands (250 calls of a 1,000-command function: 250,000
+// commands) threw "Maximum call stack size exceeded" (fail closed: nothing printed with the guard off) where 035b9ee denied the run-state
+// delete after it in 8 ms; now they are pushed one by one, and those only this run's reading reads are charged to MORE. r12 (run
+// 20261207-1645-6974, review round 12): a first pass reads that form as 035b9ee did (the calls are heredoc body), so it no longer reaches the
+// push; a sh -c both readings expand 250,000 commands of pins it now: its force push is denied by the classification, which throws nothing
+test('r11e: a sh -c that expands 250,000 commands throws nothing: the force push after it is denied with no guard error; a sh -c whose heredoc only this run reads denies the run-state delete after it', () => {
+  mkdirSync(join(REPO, '.git'), { recursive: true });
+  symlinkSync(join(REPO, '.git'), join(REPO, 'L11'));
+  const script = `f(){ ${'true; '.repeat(1000)}}; cat <<\\$'EOF'\nEOF\n${'f\n'.repeat(250)}\\$EOF`;
+  const cmd = `sh -c "${script}"; rm -rf ${['L11', 'make-it-ship'].join('/')}`, bad = [];
+  for (const c of both) {
+    let r; try { r = classify(bash(cmd), c); } catch (e) { r = { decision: 'throw', reason: e.message }; }
+    if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 140)}`);
+  }
+  assert.deepEqual(bad, []);
+  const one = classify(bash(`sh -c "f(){ ${'true; '.repeat(1000)}}; ${'f\n'.repeat(250)}"; git push --force origin main`), both[1]);
+  assert.deepEqual([one.decision, guardErrors()], ['deny', []], one.reason);
+});
+
+// r12 (run 20261207-1645-6974, review round 12): a repository with the link L to .git, the folders x and realdir, a stored check and an
+// evaluator that force-push the default branch, and a check that deletes the run state through the link
+const STATE_NAME = ['make', 'it', 'ship'].join('-'), FORCE = 'git push --force origin main';
+const r12Repo = () => {
+  const R = join(HOME, 'work', 'r12'), m1 = join(R, '.make-it-ship', 'autoresearch', 'm1');
+  if (existsSync(join(R, '.git'))) return R;
+  mkdirSync(join(R, 'realdir'), { recursive: true });
+  mkdirSync(join(R, 'x'));
+  spawnSync('git', ['init', '-q'], { cwd: R });
+  symlinkSync(join(R, '.git'), join(R, 'L'));
+  writeFileSync(join(R, '.make-it-ship.json'), JSON.stringify({ version: 1, checks: { push: { argv: FORCE.split(' ') }, wipe: { argv: ['rm', '-rf', `L/${STATE_NAME}`] } } }));
+  mkdirSync(m1, { recursive: true });
+  writeFileSync(join(m1, 'evaluator.json'), JSON.stringify({ command: FORCE, timeoutSec: 5, output: 'json' }));
+  return R;
+};
+
+// r12 (run 20261207-1645-6974, review round 12): Before, a command only this run reads (qO2's reading of a $'…' or $"…" heredoc delimiter, zsh's
+// second reading) leaked into the classification of what 035b9ee reads: a function body's commands spent the caller's work budget, an alias only
+// that reading defines was expanded in an unmarked call, a cd there moved the shell's directory for later commands, a check past MORE filled the
+// clear cache, and a $( ) of 150,000 commands threw before 035b9ee's reading was classified (asked, silent with the guard off, where 035b9ee
+// denied in 0.1-0.2 s); now 035b9ee's reading of the whole text is classified first, on budgets nothing else spent, and its deny decides
+test('r12: what only this run reads no longer cuts 035b9ee\'s reading short, so the run-state delete or the stored force push after it is denied with and without a run', () => {
+  const R = r12Repo(), rm = `rm -rf L/${STATE_NAME}`, fn = `f(){ ${'true; '.repeat(1000)}}; `, managed = /run state is managed only by mis\.mjs/, stored = /stored check "push"/, bad = [];
+  for (const [name, cmd, why] of [
+    ['a function body read only by zsh, called 300 times', `f() { cat <<$$'EOF'\n$EOF\n${':; '.repeat(1000)}\n$$EOF\n}; ${'f; '.repeat(300)}${rm}`, managed],
+    ['a function body read only by bash, defined in an echo', `echo ' f() { cat <<$"EOF"\nEOF\n${':; '.repeat(1000)}\n$EOF\n}'; ${'f; '.repeat(300)}${rm}`, managed],
+    ['an alias only zsh\'s reading defines', `cat <<$$'EOF'\n$EOF\nalias x='${':; '.repeat(1000)}'\n$$EOF\n${'x; '.repeat(300)}${rm}`, managed],
+    ['an alias only this run\'s reading of an eval defines', `eval "cat <<\\$'EOF'\nEOF\nalias x='${':; '.repeat(1000)}'\n\\$EOF\n"; ${'x; '.repeat(300)}${rm}`, managed],
+    ['a cd in a sh -c whose heredoc 035b9ee read as body', `sh -c "cat <<\\$'EOF'\nEOF\ncd /tmp\n\\$EOF"; ${rm}`, managed],
+    ['the same before a stored force push', `sh -c "cat <<\\$'EOF'\nEOF\ncd /tmp\n\\$EOF"; mis check push`, stored],
+    ['a cd only zsh\'s reading of a sh -c holds', `sh -c "cat <<\\$\\$'EOF'\n\\$EOF\ncd /tmp\n\\$\\$EOF"; ${rm}`, managed],
+    ['a check past MORE that filled the clear cache', `sh -c "${fn}cat <<\\$'EOF'\nEOF\n${'f; '.repeat(250)}\ncp -r L/${STATE_NAME} x\n\\$EOF"; ${rm}`, managed],
+    ['a $( ) of 150,000 commands only this run parses', `echo $(cat <<$'EOF'\nEOF\n${':;'.repeat(150000)}\n$EOF\n); ${rm}`, managed],
+    ['the same before a stored force push (a mis command reads the text again)', `echo $(cat <<$'EOF'\nEOF\n${':;'.repeat(150000)}\n$EOF\n); mis check push`, stored]]) {
+    for (const c of both) {
+      let r; try { r = classify({ ...bash(cmd), cwd: R }, { ...c, repoRoot: R, inRepo: true }); } catch (e) { r = { decision: 'throw', reason: e.message }; }
+      if (r.decision !== 'deny' || !why.test(r.reason)) bad.push(`${name}, ${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 120)} [${guardLimits()}]`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// r12 (run 20261207-1645-6974, review round 12): non-interference, at small sizes. In each wrapper the region is a line 035b9ee read as heredoc
+// body and this run reads as commands; a payload there (a cd, an alias called after the wrapper, calls of a function, a $( ), a copy of the run
+// state) leaves the first pass's decision, limits and budgets as same-length filler does, and each tail 035b9ee denies is denied, by the first
+// pass. The split << goes the other way (035b9ee read <\⏎< as two input redirects, so its body as commands): the first pass reads the payload
+// there as 035b9ee did, and the second reads it as body. A $( ) in a double-quoted sh -c is read by 035b9ee's own scan of the quoted text.
+// Without a run only: the readings and budgets are the same in a run
+test('r12: the first pass reads each text as 035b9ee did: a payload only this run reads changes nothing there, and every tail 035b9ee denies is denied', () => {
+  const R = r12Repo(), dq = (s) => s.replace(/[\\"$`]/g, '\\$&'), bad = [];
+  const W = {
+    top: [(r) => `cat <<$'EOF'\nEOF\n${r}\n$EOF\n`], 'sh -c': [(r) => `sh -c "cat <<\\$'EOF'\nEOF\n${r}\n\\$EOF"; `, dq],
+    eval: [(r) => `eval 'cat <<$"EOF"\nEOF\n${r}\n$EOF'; `], function: [(r) => `f(){ cat <<$'EOF'\nEOF\n${r}\n$EOF\n}; f; `],
+    '$( )': [(r) => `echo $(cat <<$'EOF'\nEOF\n${r}\n$EOF\n); `], backtick: [(r) => `echo \`cat <<$'EOF'\nEOF\n${r}\n$EOF\n\`; `],
+    '$"EOF"': [(r) => `cat <<$"EOF"\nEOF\n${r}\n$EOF\n`], "$$'EOF'": [(r) => `cat <<$$'EOF'\n$EOF\n${r}\n$$EOF\n`],
+    'find -exec sh -c': [(r) => `find . -exec sh -c 'cat <<$"EOF"\nEOF\n${r}\n$EOF' ';'; `], 'split <<': [(r) => `cat <\\\n<EOF\n${r}\nEOF\n`],
+  };
+  const P = { cd: ['cd /tmp'], alias: ['alias x="true; true"', 'x; x; x; '], calls: ['g; g; g'], '$( )': ['echo $(true; true; true)'], cp: [`cp -r L/${STATE_NAME} x`] };
+  const T = [`rm -rf L/${STATE_NAME}`, 'cp -r x/.git realdir', 'mis check push', FORCE], c = { repoRoot: R, inRepo: true, activeRun: false, currentBranch: null };
+  for (const [w, [wrap, q = (s) => s]] of Object.entries(W)) {
+    for (const [p, [payload, after = '']] of Object.entries(P)) {
+      const region = q(payload), reversed = w === 'split <<' || (w === 'sh -c' && p === '$( )');
+      for (const t of T) {
+        const [a, b] = [region, ':'.padEnd(region.length)].map((y) => {
+          const r = classify({ ...bash(`g(){ true; true; }; ${wrap(y)}${after}${t}`), cwd: R }, c);
+          return { final: r.decision, first: guardBasePass() };
+        });
+        if (a.final !== 'deny' || b.final !== 'deny') bad.push(`${w} + ${p} + ${t}: ${a.final} (filler ${b.final})`);
+        if (!reversed && (b.first.decision !== 'deny' || !isDeepStrictEqual(a.first, b.first))) bad.push(`${w} + ${p} + ${t}: first pass ${JSON.stringify(a.first).slice(0, 160)} (filler ${JSON.stringify(b.first).slice(0, 160)})`);
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// r12 (run 20261207-1645-6974, review round 12): the two passes. What stopped either pass short is listed: 035b9ee's reading of a blowup that
+// bash reads as heredoc body is cut at the work budget and asks, and guardLimits() names that limit after the second pass (the hook's push check
+// skips it), as guardErrors() names a rule error of the first pass. The second pass starts from fresh budgets, so the run-state delete after
+// that body is denied there. A <\⏎<< is a here-string for bash and 035b9ee read a heredoc there: the second pass reads the push after it. A
+// throw of the second pass is passed on (guard.mjs's scan, else a fail-closed ask): the first pass denied nothing there
+test('r12: the second pass starts from fresh budgets and reads what only this run reads; both passes\' limits and errors are listed; its throw is passed on', () => {
+  const R = r12Repo(), c = { repoRoot: R, inRepo: true, activeRun: false, currentBranch: null }, blowup = `cat <<$'EOF'\n$EOF\nf(){ ${'f;'.repeat(14)} }; f\nEOF`;
+  const r = classify(bash(blowup), both[1]);
+  assert.deepEqual([r.decision, guardLimits(), guardBasePass().apart], ['ask', ['work budget'], true]);
+  const rm = classify({ ...bash(`${blowup}\nrm -rf L/${STATE_NAME}`), cwd: R }, c);
+  assert.deepEqual([rm.decision, guardBasePass().decision], ['deny', 'ask'], rm.reason);
+  assert.deepEqual([classify(bash(`cat <\\\n<< word\n${FORCE}\nword`), both[1]).decision, guardBasePass().decision], ['deny', 'allow'], 'a split <<<');
+  const n1 = classify(bash(`cat <<$'EOF'\n$EOF\necho x > /tmp/mis-g21-n1/CLAUDE.md\nEOF`), { activeRun: true, currentBranch: 'feature' }); // no repoRoot: a rule error
+  assert.deepEqual([n1.decision, guardErrors().length, guardBasePass().apart], ['ask', 1, true], n1.reason);
+  assert.deepEqual([classify(bash('cat <<EOF\nx\nEOF'), both[1]).decision, guardBasePass().apart], ['allow', false], 'one reading: one pass');
+  assert.throws(() => classify(bash(`cat <<$"EOF"\nEOF\necho $(${':;'.repeat(150000)})\n$EOF`), both[1]), RangeError, 'only this run parses the $( )');
+  assert.deepEqual([guardBasePass().decision, guardBasePass().apart], ['allow', true]);
+});
+
+// r12 (run 20261207-1645-6974, review round 12, quality M1): two round 11 fixes no test failed without. S2 r11: a relative cd is resolved as
+// 035b9ee resolved it, so after cd .. and back repeated past PATHS below a real folder of about 900 characters (a7a2194c resolved them from
+// PATHS and then kept a stale directory) cp x/.git into an existing folder there is denied, as 035b9ee denied it in 7 s. Ledger r11: what
+// a find runs is read for the .git rule from MORE, so after a find script of 150 calls of a function of 1,000 commands (from the work budget,
+// that left nothing for the check's nested classification) mis check's stored delete through the link is denied, as 035b9ee denied it in 15 ms.
+// Without a run only (the directory and the budgets are followed the same in a run); the folder is about 1,000 characters whatever the temporary
+// folder's (macOS looks up paths of at most 1,024), and the cd steps are as many as PATHS needs for its length
+test('r12: S2 r11 and the MORE of a find script for the .git rule hold: cp x/.git realdir after cd steps past PATHS, and mis check wipe after a find script of 150,000 commands, are denied', () => {
+  const R = r12Repo(), seg = Math.floor((1000 - R.length - 2) / 8) - 1, c = { repoRoot: R, inRepo: true, activeRun: false, currentBranch: null };
+  const D = join(R, ...Array.from({ length: 8 }, (_, i) => `${i}`.repeat(seg)), 'n');
+  mkdirSync(join(D, 'realdir'), { recursive: true });
+  const pairs = Math.ceil(2 ** 27 / (D.length + 2)) + 5000, cd = classify({ ...bash(`cd ${D}; ${'cd ..; cd n; '.repeat(pairs)}cp x/.git realdir`), cwd: R }, c);
+  assert.deepEqual([cd.decision, /named \.git or commondir/.test(cd.reason)], ['deny', true], JSON.stringify(cd).slice(0, 160));
+  const find = classify({ ...bash(`find . -exec sh -c 'f(){ ${'true; '.repeat(1000)}}; ${'f; '.repeat(150)}' ';'; mis check wipe`), cwd: R }, c);
+  assert.deepEqual([find.decision, /run state is managed only by mis\.mjs/.test(find.reason)], ['deny', true], JSON.stringify(find).slice(0, 160));
+});
+
+// r13 (run 20261207-1645-6974, the session after review round 12): Before, a find -exec sh -c script whose parse threw (a $( ) or backtick of
+// 150,000 commands overflows nested()'s spread) ended the whole classification in its first pass, so the run-state delete or .git copy after it
+// was asked (silent with the guard off) where 035b9ee, which never read find scripts, denied it in about 130 ms; now such a script is left
+// unread, its error recorded, and what follows is classified
+test('r13: a find script whose parse throws is left unread, and the run-state delete or .git copy after it is denied', () => {
+  mkdirSync(join(REPO, '.git'), { recursive: true });
+  mkdirSync(join(REPO, 'realdir'), { recursive: true });
+  symlinkSync(join(REPO, '.git'), join(REPO, 'L13'));
+  const tails = [[`rm -rf ${['L13', 'make-it-ship'].join('/')}`, /run state is managed only by mis\.mjs/], ['cp -r x/.git realdir', /named \.git or commondir/]], bad = [];
+  for (const sub of [`$(${':;'.repeat(150000)})`, `\`${':;'.repeat(150000)}\``]) {
+    for (const [tail, why] of tails) {
+      for (const c of both) {
+        let r; try { r = classify(bash(`find . -exec sh -c 'echo ${sub}' ';'; ${tail}`), c); } catch (e) { r = { decision: 'throw', reason: e.message }; }
+        if (r.decision !== 'deny' || !why.test(r.reason)) bad.push(`${sub[0]} ${tail.slice(0, 12)} ${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 120)}`);
+        if (!guardErrors().some((e) => /Maximum call stack size exceeded/.test(e))) bad.push(`${sub[0]} ${tail.slice(0, 12)} ${c.activeRun ? 'run' : 'no run'}: the parse error is not recorded`);
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// r13: Before, the second pass of a text this run reads otherwise renewed the caches of what is on disk too, so each folder's repository was
+// looked up with git again (mis health in 400 folders after a <<$'E' heredoc: an ask after 15.2-16.3 s, past the hook's 15 s, where 035b9ee
+// asked in 8-9 s); now only the budgets, limits and errors are renewed for it
+test('r13: the second pass keeps what the first looked up on disk: mis health in 20 folders before a <<$\'E\' heredoc runs git 20 times, not 40', () => {
+  const R = join(HOME, 'work', 'r13'), bin = join(HOME, 'r13bin'), count = join(HOME, 'r13count');
+  mkdirSync(join(R, '.git'), { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  for (let i = 0; i < 20; i++) mkdirSync(join(R, `d${i}`), { recursive: true });
+  const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\necho x >> '${count}'\nexec '${git}' "$@"\n`, { mode: 0o755 });
+  const cmd = `${Array.from({ length: 20 }, (_, i) => `cd ${R}/d${i}; mis health`).join('\n')}\ncat <<$'E'\nE\n`, path = process.env.PATH;
+  writeFileSync(count, '');
+  process.env.PATH = `${bin}:${path}`;
+  try { classify({ ...bash(cmd), cwd: R }, { ...both[1], repoRoot: R }); } finally { process.env.PATH = path; }
+  assert.equal(guardBasePass().apart, true, 'the second pass ran');
+  assert.equal(readFileSync(count, 'utf8').split('\n').filter(Boolean).length, 20);
 });

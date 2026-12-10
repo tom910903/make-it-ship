@@ -15,7 +15,8 @@ import { installKind, pluginUpdatesCheck, pluginVersion, updateCheck, upgradeCom
 import { detectConfig, doctor as baseDoctor, writeConfig } from './setup.mjs';
 import { CONFIG_FILE } from './config.mjs';
 import { repoRoot } from './tree-hash.mjs';
-import { stateRoot, pidAlive, loadRun, reclaimLock, TERMINAL } from './state.mjs';
+import { which } from './cli-util.mjs';
+import { stateRoot, stateRootOr, pidAlive, loadRun, reclaimLock, TERMINAL } from './state.mjs';
 import { readLoop, endLoop } from './loop.mjs';
 import { readTrace } from './trace.mjs';
 import { DEFAULT_PRESET, PRESETS, isItem, isPreset } from './hud-items.mjs';
@@ -24,7 +25,8 @@ const fail = (msg) => { throw new Error(msg); };
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 const tryRoot = (cwd) => { try { return repoRoot(cwd); } catch { return null; } };
 const tryState = (cwd) => { try { return stateRoot(cwd); } catch { return null; } };
-const onPath = (name) => (process.env.PATH ?? '').split(':').some((d) => d && existsSync(join(d, name)));
+// X12 (run 20261207-1645-6974): Before, a relative PATH entry counted, so a repository's own bin/codex was a coding agent on PATH; now which()
+const onPath = (name) => which(name) !== null;
 // G13: what happens before a command the guard asks about, in each guard state (off is the default)
 const ASKS = '(the guard asks first when it is on; nothing asks when it is off)';
 
@@ -148,12 +150,13 @@ function fixables(cwd) {
   return out;
 }
 
+// O1 (run 20261207-1645-6974, D-20261207-8819): Before, a state root that is another repository's read here as no run state; now this check
+// names the refusal (tryState stays null for it, so doctor --fix, uninstall and cancel --all read, fix and remove nothing there)
 function stateCheck(cwd) {
-  try {
-    mkdirSync(homeDir(), { recursive: true }); accessSync(homeDir(), constants.W_OK);
-    const sr = tryState(cwd);
-    return { name: 'state', status: 'ok', detail: `${homeDir()} writable${sr ? `; run state in ${sr}` : ''}` };
-  } catch (e) { return { name: 'state', status: 'error', detail: `${homeDir()} not writable: ${e.message}` }; }
+  try { mkdirSync(homeDir(), { recursive: true }); accessSync(homeDir(), constants.W_OK); }
+  catch (e) { return { name: 'state', status: 'error', detail: `${homeDir()} not writable: ${e.message}` }; }
+  let sr = null, refused = null; try { sr = stateRootOr(cwd, null); } catch (e) { refused = e.message; }
+  return { name: 'state', status: refused ? 'error' : 'ok', detail: `${homeDir()} writable${sr ? `; run state in ${sr}` : ''}${refused ? `; run state refused: ${refused}` : ''}` };
 }
 
 /** G13: the guard's state and the command that changes it; warn when it is on only because config.json is broken or holds another value. */
@@ -388,8 +391,10 @@ async function uninstall(args, cwd) {
   if (md && /<!-- MIS:START -->/.test(md)) changes.push({ file: mp, before: md, after: md.replace(/<!-- MIS:START -->[\s\S]*?<!-- MIS:END -->\n*/, '') });
   const sr = tryState(cwd);
   const { browseDir, stop } = await import('./browse/client.mjs');
-  // the session daemons (env {}: never a check's dir) and the check daemons beside them: <dir>-check, <dir>-check-<name>
-  const dirs = [browseDir(cwd, {}), join(homeDir(), 'browse')].flatMap((d) => {
+  // the session daemons (env {}: never a check's dir) and the check daemons beside them: <dir>-check, <dir>-check-<name>.
+  // O1 (run 20261207-1645-6974): Before, browseDir's own common dir lookup made another repository's browser this checkout's; now a state
+  // root that is another repository's (sr null, where browseDir throws) has none here: uninstall reads, stops and deletes nothing there
+  const dirs = [...(sr ? [browseDir(cwd, {})] : []), join(homeDir(), 'browse')].flatMap((d) => {
     let names = []; try { names = readdirSync(dirname(d)); } catch { /* nothing started there */ }
     return [d, ...names.filter((n) => n === `${basename(d)}-check` || n.startsWith(`${basename(d)}-check-`)).map((n) => join(dirname(d), n))];
   });

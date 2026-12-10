@@ -1,7 +1,7 @@
 // Secret scan (absorbs gstack gstack-redact / gstack-redact-prepush), plus opt-in personal data and legal markers.
 // Findings name file:line and the kind, never the value. Used by `mis redact scan`, `mis decision add` and the guard's pre-push check.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { maskSecrets } from './mask.mjs';
 
@@ -43,7 +43,9 @@ export function scanPatch(patch, deadline = Infinity) {
   return out;
 }
 
-const git = (root, args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 60_000 });
+// sm8 (run 20261207-1645-6974): Before, mis redact scan's git ls-files ran an agent-written core.fsmonitor; now off (the empty value, O5).
+// prePushScan's git log reads no index and keeps its own call
+const git = (root, args) => spawnSync('git', ['-c', 'core.fsmonitor=', ...args], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 60_000 });
 
 /** Working tree: tracked and untracked (not ignored) text files up to 1 MB. */
 export function scanTree(root, kindsOf = secretKinds) {
@@ -52,7 +54,11 @@ export function scanTree(root, kindsOf = secretKinds) {
   const out = [];
   for (const f of r.stdout.split('\0').filter(Boolean)) {
     const p = join(root, f);
-    if (!existsSync(p) || statSync(p).size > 1024 * 1024) continue;
+    // X10 r1 (run 20261207-1645-6974, review round 1): Before, throwIfNoEntry skipped only a missing entry, so a tracked symlink loop (ELOOP)
+    // or a tracked file in a folder that cannot be read (EACCES) stopped the scan; now every entry stat cannot read is skipped, as before X10
+    let st; try { st = statSync(p); } catch { continue; }
+    // X10 (run 20261207-1645-6974): Before, a nested repository (sub/) or a gitlink, both directories, stopped the scan with EISDIR; now skipped
+    if (!st.isFile() || st.size > 1024 * 1024) continue;
     const buf = readFileSync(p);
     if (buf.includes(0)) continue; // binary
     out.push(...scanText(buf.toString('utf8'), f, kindsOf));
@@ -60,9 +66,16 @@ export function scanTree(root, kindsOf = secretKinds) {
   return out;
 }
 
-/** Every commit reachable from any ref (secrets stay in history after the file is fixed). */
+/** Every commit reachable from any ref (secrets stay in history after the file is fixed).
+ *  O9 (run 20261207-1645-6974): Before, git log -p here and in prePushScan ran the diff textconv the repository's configuration names
+ *  (the guard's pre-push scan with no prompt); now --no-textconv: the added lines as they are.
+ *  O9 r1 (run 20261207-1645-6974, review round 1): Before, the repository's log.showSignature also ran its gpg.program on a commit with a
+ *  gpgsig header; now --no-show-signature too (not a leading -c: the G22 tests' git shim reads argv from log -p), so neither runs a
+ *  textconv, an external diff or a signature program the repository names.
+ *  shortcut: in a partial clone git still fetches a missing object through the remote the repository names; GIT_NO_LAZY_FETCH=1 would
+ *  stop that and fail the scan instead, if the scans must never fetch */
 export function scanHistory(root) {
-  const r = git(root, ['log', '-p', '--all', '--format=commit %H', '--no-color', '--no-ext-diff']);
+  const r = git(root, ['log', '-p', '--no-textconv', '--no-show-signature', '--all', '--format=commit %H', '--no-color', '--no-ext-diff']);
   if (r.status !== 0) throw new Error(`git log failed: ${r.stderr}`);
   return scanPatch(r.stdout);
 }
@@ -73,7 +86,7 @@ export function scanHistory(root) {
 export function prePushScan(root, ms = 10_000) {
   const deadline = Date.now() + ms, late = () => new Error(`timed out after ${ms} ms`);
   if (ms <= 0) throw late();
-  const r = spawnSync('git', ['log', '-p', '--format=commit %H', '--no-color', '--no-ext-diff', 'HEAD', '--not', '--remotes'],
+  const r = spawnSync('git', ['log', '-p', '--no-textconv', '--no-show-signature', '--format=commit %H', '--no-color', '--no-ext-diff', 'HEAD', '--not', '--remotes'],
     { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: ms });
   if (r.error?.code === 'ETIMEDOUT') throw late();
   if (r.status !== 0 || r.error) throw new Error(r.error?.message ?? r.stderr.trim());

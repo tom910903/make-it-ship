@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { fail } from './cli-util.mjs';
+import { fail, which } from './cli-util.mjs';
 
 /** An SDK tool (adb, emulator): ANDROID_HOME, ANDROID_SDK_ROOT, the default macOS SDK, then PATH. */
 export function sdkTool(name) {
@@ -29,18 +29,20 @@ export function adb(args, opts = {}) {
   return spawnSync(sdkTool('adb'), args, { encoding: 'utf8', timeout: 60000, ...opts });
 }
 
+const NO_ADB = 'adb is unavailable (install Android SDK platform-tools): Android QA is BLOCKED';
 export function listDevices() {
   const r = adb(['devices', '-l']);
-  if (r.status !== 0) return { devices: [], blocked: 'adb is unavailable (install Android SDK platform-tools): Android QA is BLOCKED' };
+  if (r.status !== 0) return { devices: [], blocked: NO_ADB };
   // A network emulator (e.g. host:5555) has no emulator- serial; the qemu property tells.
   const devices = devicesFromAdb(r.stdout).map((d) => (d.emulator || d.state !== 'device' ? d
     : { ...d, emulator: adb(['-s', d.serial, 'shell', 'getprop', 'ro.kernel.qemu']).stdout.trim() === '1' }));
   return deviceProfile(devices);
 }
 
-/** --serial, else the only online device or emulator. */
+/** --serial, else the only online device or emulator. X2 (run 20261207-1645-6974): Before, --serial skipped the lookup and with it the
+ *  check for adb, so without adb a command failed with adb's own error; now that is BLOCKED too (adb neither in the SDK nor on PATH). */
 export function pickSerial(serial) {
-  if (serial) return serial;
+  if (serial) return sdkTool('adb') === 'adb' && !which('adb') ? fail(`BLOCKED: ${NO_ADB}`) : serial;
   const online = listDevices().devices.filter((d) => d.state === 'device');
   if (online.length === 1) return online[0].serial;
   return fail(online.length ? `more than one device is online (${online.map((d) => d.serial).join(', ')}): pass --serial <serial>`

@@ -3,13 +3,13 @@
 // (per-user home outside a repo); trace_timeline merges them with run events and hook traces. Never throws.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { stateRoot } from './state.mjs';
+import { stateRootOr } from './state.mjs';
 import { homeDir } from './home.mjs';
 
+// B2 (run 20261207-1645-6974): Before, every stateRoot error fell back to the home folder; now another repository's state root (O1) throws,
+// so timelineLog writes nowhere and readTimeline reads nothing there
 export function timelineFile(cwd) {
-  let dir;
-  try { dir = stateRoot(cwd); } catch { dir = homeDir(); }
-  return join(dir, 'timeline.jsonl');
+  return join(stateRootOr(cwd, homeDir()), 'timeline.jsonl');
 }
 
 /** interactive | headless | team-worker. Only a positive signal makes a session headless (a human is assumed otherwise). */

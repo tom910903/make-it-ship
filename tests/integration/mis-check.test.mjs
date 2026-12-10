@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
-import { makeRepo, write, mis, passingReview } from '../helpers.mjs';
+import { git, makeRepo, write, mis, passingReview } from '../helpers.mjs';
 import { stateRoot } from '../../scripts/lib/state.mjs';
 import { FAKE } from '../fixtures/fake-secrets.mjs';
 
@@ -99,13 +100,14 @@ test('mis resume takes only a run id shaped like newRunId: a path or an extra wo
 
 // G41 (run 20261202-0757-da3c), security review F4: a state directory a .git file (gitdir:) moves out of .git can hold a state the agent
 // wrote, and its runId named the folders report, ship and worktree add write, so ../.. led out of the repository; now such a runId is refused
+// (L1, run 20261207-1645-6974: by loadRun, a state that names another id than its folder's is no run)
 test('report, ship and worktree add refuse a run state whose runId is no run id, and write nothing outside the repository', () => {
   const dir = setup(), file = join(stateRoot(dir), 'runs', state(dir).runId, 'state.json'), out = `escape-${basename(dir)}`;
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), runId: `../../../${out}` }));
   for (const args of [['report'], ['ship'], ['worktree', 'add', 'T1'], ['note', 'dep', 'x']]) {
     const r = mis(dir, args);
     assert.notEqual(r.code, 0, args.join(' '));
-    assert.match(r.err, /names no run id of the form 20261202-0757-da3c/, args.join(' '));
+    assert.match(r.err, /no active run/, args.join(' '));
   }
   assert.equal(existsSync(join(dir, '..', out)), false, 'no folder next to the repository');
   assert.equal(existsSync(join(dir, 'docs', 'make-it-ship')), false, 'nothing under docs/make-it-ship either');
@@ -113,15 +115,68 @@ test('report, ship and worktree add refuse a run state whose runId is no run id,
 
 // G41 (run 20261202-0757-da3c), security review F6: a current file naming another repository's run folder (a relative path) made every
 // command that records something (note, review add, task, …) write that run; now a run counts only in its own run id's folder
-test("a current file naming another repository's run is refused: nothing records into that run, resume included", () => {
+// L1 (run 20261207-1645-6974): Before, the refusal came from ownFolder after loadRun read that run, and mis start refused too (the "active
+// run" was the other repository's), so neither start nor cancel got past it; now loadRun reads no run there: mis status says no active run,
+// mis cancel has none to cancel, and mis start starts one
+test("a current file naming another repository's run is no run: nothing records into that run, resume included, and mis start starts a new one", () => {
   const a = setup(), b = setup(), other = join(stateRoot(b), 'runs', state(b).runId), before = readFileSync(join(other, 'state.json'), 'utf8');
   writeFileSync(join(stateRoot(a), 'current'), relative(join(stateRoot(a), 'runs'), other));
-  for (const args of [['note', 'dep', 'x'], ['task', 'T1', 'start'], ['resume']]) {
+  for (const [args, re] of [[['note', 'dep', 'x'], /no active run/], [['task', 'T1', 'start'], /no active run/], [['resume'], /no run to resume/],
+    [['status'], /no active run/], [['cancel'], /no active run/]]) {
     const r = mis(a, args);
+    assert.notEqual(r.code, 0, args.join(' '));
+    assert.match(r.err, re, args.join(' '));
+  }
+  assert.equal(readFileSync(join(other, 'state.json'), 'utf8'), before, 'the other run is unchanged');
+  const started = ok(mis(a, ['start', '--input', 'again'])).runId;
+  assert.equal(state(a).runId, started);
+  assert.equal(readFileSync(join(other, 'state.json'), 'utf8'), before, 'still unchanged');
+});
+
+// O1 (run 20261207-1645-6974): the run O security review's p19 forms, end to end. Before, the auto-approved mis note and mis goal add, run in a
+// repository whose commondir (its own .git/commondir, sub/.git/commondir or a git directory sub2 with no .git in its path) or whose .git file
+// names another repository's git directory, wrote that repository's run and goals; now each stops with the error naming the pointer
+test("note dep and goal add from a repository whose commondir or .git file names another repository's git directory stop, naming the pointer; the other repository's run and goals are unchanged", () => {
+  const victim = setup(), wt = `${victim}-wt`, a = makeRepo(), b = makeRepo(), c = mkdtempSync(join(tmpdir(), 'mis-test-')), common = join(victim, '.git');
+  ok(mis(victim, ['goal', 'add', 'theirs']));
+  git(victim, 'worktree', 'add', '-q', wt);
+  const files = () => ['state.json', 'goals.json'].map((f) => readFileSync(f === 'goals.json' ? join(stateRoot(victim), f) : join(stateRoot(victim), 'runs', state(victim).runId, f), 'utf8'));
+  const before = files();
+  writeFileSync(join(a, '.git', 'commondir'), `${common}\n`);
+  for (const gd of [join('sub', '.git'), 'sub2']) {
+    mkdirSync(join(b, gd), { recursive: true });
+    writeFileSync(join(b, gd, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(b, gd, 'commondir'), `${common}\n`);
+  }
+  writeFileSync(join(c, '.git'), `gitdir: ${join(common, 'worktrees', basename(wt))}\n`);
+  const tail = "so the run state there is not this checkout's: the pointer belongs to another repository; remove or replace it";
+  for (const [cwd, reason] of [[a, `${join(a, '.git', 'commondir')} points at ${common}, another repository's git directory, ${tail}`],
+    [join(b, 'sub'), `${join(b, 'sub', '.git', 'commondir')} points at ${common}, another repository's git directory, ${tail}`],
+    [join(b, 'sub2'), `${join(b, 'sub2', 'commondir')} points at ${common}, another repository's git directory, ${tail}`],
+    [c, `${join(realpathSync(c), '.git')} points at ${join(common, 'worktrees', basename(wt))}, the worktree folder of another checkout (${join(wt, '.git')}), ${tail}`]]) {
+    for (const [args, name] of [[['note', 'dep', 'from-there'], 'note'], [['goal', 'add', 'from-there'], 'goal']]) {
+      const r = mis(cwd, args);
+      assert.deepEqual([r.code, r.err], [1, `mis ${name}: ${reason}\n`], `${cwd}: ${args.join(' ')}`);
+    }
+  }
+  assert.deepEqual(files(), before, "the other repository's run and goals are unchanged");
+});
+
+// L4 (run 20261207-1645-6974): Before, ownFolder compared the folder as written, so runs/<id> as a link to a folder elsewhere holding a state
+// of that id passed and every recording command wrote there; now it compares real paths
+test('a runs/<id> folder that is a link to a folder elsewhere is refused: nothing records there', () => {
+  const dir = setup(), id = '20261207-0000-abcd', away = mkdtempSync(join(tmpdir(), 'mis-away-')), s = state(dir);
+  writeFileSync(join(away, 'state.json'), JSON.stringify({ ...s, runId: id }));
+  const before = readFileSync(join(away, 'state.json'), 'utf8');
+  symlinkSync(away, join(stateRoot(dir), 'runs', id));
+  writeFileSync(join(stateRoot(dir), 'current'), id);
+  for (const args of [['note', 'dep', 'x'], ['task', 'T1', 'start'], ['resume', id]]) {
+    const r = mis(dir, args);
     assert.notEqual(r.code, 0, args.join(' '));
     assert.match(r.err, /the run state is not the run its folder names/, args.join(' '));
   }
-  assert.equal(readFileSync(join(other, 'state.json'), 'utf8'), before, 'the other run is unchanged');
+  assert.equal(readFileSync(join(away, 'state.json'), 'utf8'), before, 'the folder the link leads to is unchanged');
+  assert.deepEqual(readdirSync(away), ['state.json'], 'no events or lock written there');
 });
 
 test('secrets are masked in stored logs', () => {

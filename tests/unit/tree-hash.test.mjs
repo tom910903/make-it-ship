@@ -1,5 +1,6 @@
 // run L r4 §2 (c) (run 20261203-2004-2df0): the tree hash runs with no prompt (mis check, verdict, status) and by itself (the status
-// line), so every git call in tree-hash.mjs passes -c core.fsmonitor=false: a core.fsmonitor hook an agent wrote into .git/config never runs.
+// line), so every git call in tree-hash.mjs passes -c core.fsmonitor= (the empty value): a core.fsmonitor hook an agent wrote into
+// .git/config never runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

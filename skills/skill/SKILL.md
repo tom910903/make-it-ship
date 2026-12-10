@@ -36,6 +36,6 @@ triggers: [phrase one, phrase two]
 
 Rules:
 - The plugin's own skills (`${CLAUDE_PLUGIN_ROOT}/skills`) are read-only: `edit` and `remove` refuse them. Never write into the plugin directory.
-- Project scope for knowledge about this repository; user scope only for knowledge that holds across projects. Ask the user which scope when it is not obvious.
+- Project scope for knowledge about this repository; user scope only for knowledge that holds across projects. Ask the user which scope when it is not obvious; with questions off, take the project scope, the default, and record it by the run skill's **Questions** rule.
 - Confirm with the user before `mis skill remove` (it deletes the file); show what will be deleted first.
 - After any change run `mis skill lint <name>` and quote the result.

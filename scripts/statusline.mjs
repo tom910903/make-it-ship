@@ -179,10 +179,15 @@ export async function statusLine(input, { items, config = null, color = false, c
       const f = (await import('./lib/home.mjs')).readHome('freeze.json');
       const { realpathSync } = await import('node:fs');
       let root = null; try { root = realpathSync((await import('./lib/tree-hash.mjs')).repoRoot(cwd)); } catch { /* outside a repo */ }
-      if (!f?.dir || (f.root ?? null) !== root) return null;
+      // L8 scope (run 20261207-1645-6974, from T2): Before, shown only while the session's repository was the one it was set in; now as the
+      // guard applies it, while cwd's real path is that root or inside it (one set outside any repository: outside them, as before)
+      const { relative, sep } = await import('node:path');
+      // L8 r1 (run 20261207-1645-6974, review round 1): Before, cwd kept the case it was written in, so on a volume that ignores case a cwd
+      // naming the root in another case showed no marker while the guard denied edits there; now both sides in the case the volume keeps
+      const native = (p) => { try { return realpathSync.native(p); } catch { return p; } };
+      if (!f?.dir || !(f.root ? (realpathSync.native(cwd) + sep).startsWith(native(f.root) + sep) : !root)) return null;
       const dir = f.dir;
-      const { relative } = await import('node:path');
-      const rel = root ? relative(root, dir) : dir;
+      const rel = f.root ? relative(f.root, dir) : dir;
       return rel && !rel.startsWith('..') ? rel : dir;
     }),
   });

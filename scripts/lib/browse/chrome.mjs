@@ -1,7 +1,7 @@
 // Chrome discovery, launch and a Chrome DevTools Protocol client over Node's built-in WebSocket (no Playwright).
 import { statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { join, delimiter } from 'node:path';
+import { join, delimiter, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { isLocalOrigin } from './util.mjs';
 
@@ -14,12 +14,14 @@ export const NO_CHROME = 'BLOCKED: no Chrome, Chromium or Edge found for the bui
 
 const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
 
-/** Browser executable: MIS_BROWSER if set (null when it does not exist), else the usual install paths. */
+/** Browser executable: MIS_BROWSER if set (null when it does not exist), else the usual install paths.
+ *  X12 (run 20261207-1645-6974): Before, a relative PATH entry was read from the cwd on Linux, so a repository's own bin/google-chrome ran;
+ *  now only absolute entries count */
 export function findChrome(env = process.env) {
   if (env.MIS_BROWSER) return isFile(env.MIS_BROWSER) ? env.MIS_BROWSER : null;
   const candidates = process.platform === 'darwin' ? ['/Applications', join(homedir(), 'Applications')].flatMap((d) => MAC.map((a) => join(d, a)))
     : process.platform === 'win32' ? [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean).flatMap((d) => WIN.map((a) => join(d, a)))
-      : [...(env.PATH ?? '').split(delimiter), '/usr/bin', '/snap/bin', '/opt/google/chrome'].flatMap((d) => LINUX.map((n) => join(d, n)));
+      : [...(env.PATH ?? '').split(delimiter).filter((d) => isAbsolute(d)), '/usr/bin', '/snap/bin', '/opt/google/chrome'].flatMap((d) => LINUX.map((n) => join(d, n)));
   return candidates.find(isFile) ?? null;
 }
 

@@ -60,6 +60,27 @@ test('doctor: environment checks and duplicate-plugin warning (warning only)', (
   assert.equal(d2.ok, false);
 });
 
+// O1 (run 20261207-1645-6974): Before, in a repository whose .git/commondir names another repository's git directory mis doctor said git ok
+// (or "not inside a git repository" in a git directory with no work tree) and mis status showed the other repository's run; now both name
+// the pointer and why the state root is refused
+test('O1: mis doctor and mis status show why the state root is refused instead of reporting a repository or none', () => {
+  const victim = makeRepo(), dir = makeRepo(), sub2 = join(dir, 'sub2'), common = join(victim, '.git'), { env } = fakeHome();
+  ok(mis(victim, ['start', '--input', 'theirs'], { env }));
+  writeFileSync(join(dir, '.git', 'commondir'), `${common}\n`);
+  mkdirSync(sub2);
+  writeFileSync(join(sub2, 'HEAD'), 'ref: refs/heads/main\n');
+  writeFileSync(join(sub2, 'commondir'), `${common}\n`);
+  for (const [cwd, pointer] of [[dir, join(dir, '.git', 'commondir')], [sub2, join(sub2, 'commondir')]]) {
+    const reason = `${pointer} points at ${common}, another repository's git directory, so the run state there is not this checkout's: the pointer belongs to another repository; remove or replace it`;
+    const d = ok(mis(cwd, ['doctor'], { env })), git = d.checks.find((c) => c.name === 'git');
+    assert.deepEqual([git.status, git.detail, d.ok], ['error', reason, false], cwd);
+    const st = d.checks.find((c) => c.name === 'state');
+    assert.deepEqual([st.status, st.detail.endsWith(`; run state refused: ${reason}`)], ['error', true], cwd);
+    const s = mis(cwd, ['status'], { env });
+    assert.deepEqual([s.code, s.err], [1, `mis status: ${reason}\n`], cwd);
+  }
+});
+
 test('G13: doctor\'s guard check is ok with the state (off by default) and the command that changes it, and warns when the guard is on only because config.json is broken or holds another value', () => {
   const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { unit: { argv: ['true'] } } } });
   const h = fakeHome(); // its MIS_STATE_HOME does not exist yet: the default

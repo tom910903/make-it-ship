@@ -131,7 +131,9 @@ function searchSessions(cwd, a) {
   const needle = norm(q), terms = needle.split(' '), ctx = Math.max(20, a.contextChars ?? 120), from = since(a.since);
   const scope = !a.project || a.project === 'current' ? 'current' : a.project === 'all' ? 'all' : 'project';
   let roots = [cwd];
-  try { const top = repoRoot(cwd); roots = [...new Set([cwd, top, dirname(resolve(top, execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: top, encoding: 'utf8' }).trim()))])]; } catch { /* not a git repo */ }
+  // O1 (run 20261207-1645-6974): the folder above the common dir through stateRoot's check, so another repository's (a commondir or .git file
+  // naming its git directory) adds none of its sessions; before, read on its own
+  try { const top = repoRoot(cwd); roots = [...new Set([cwd, top, dirname(dirname(stateRoot(top)))])]; } catch { /* not a git repo, or another repository's state root */ }
   const base = projectsDir();
   const files = scope === 'current' ? [...new Set(roots.flatMap((r) => jsonlFiles(join(base, r.replace(/[^a-zA-Z0-9]/g, '-')))))] : jsonlFiles(base);
   const within = (p) => typeof p === 'string' && roots.some((r) => p === r || p.startsWith(r + '/'));
@@ -230,10 +232,11 @@ const LANGS = { '.js': 'JavaScript', '.mjs': 'JavaScript', '.cjs': 'JavaScript',
   '.go': 'Go', '.rs': 'Rust', '.java': 'Java', '.kt': 'Kotlin', '.swift': 'Swift', '.rb': 'Ruby', '.php': 'PHP', '.c': 'C', '.h': 'C', '.cc': 'C++', '.cpp': 'C++',
   '.hpp': 'C++', '.cs': 'C#', '.scala': 'Scala', '.sh': 'Shell', '.md': 'Markdown', '.css': 'CSS', '.scss': 'CSS', '.html': 'HTML', '.vue': 'Vue', '.svelte': 'Svelte', '.sql': 'SQL' };
 
-/** Directory → sorted file names, from git (tracked + untracked, .gitignore respected); hidden and build dirs skipped. */
+/** Directory → sorted file names, from git (tracked + untracked, .gitignore respected); hidden and build dirs skipped.
+ *  sm8 (run 20261207-1645-6974): Before, this MCP tool ran an agent-written core.fsmonitor; now off (the empty value, O5) */
 function scanDirs(root) {
   const out = {};
-  for (const f of execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\0').filter(Boolean)) {
+  for (const f of execFileSync('git', ['-c', 'core.fsmonitor=', 'ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\0').filter(Boolean)) {
     const d = posix.dirname(f);
     if (d !== '.' && d.split('/').some((s) => s.startsWith('.') || EXCLUDED.has(s))) continue;
     if (!existsSync(join(root, f))) continue; // deleted but still tracked

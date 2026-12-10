@@ -16,7 +16,8 @@ const brainDir = () => join(homeDir(), 'brain');
 const cfg = () => ({ policy: {}, queue: [], artifactsRemote: null, ...readJson(cfgFile(), {}) });
 const save = (c) => { mkdirSync(homeDir(), { recursive: true }); writeJson(cfgFile(), c); return c; };
 const gb = (args, opts = {}) => spawnSync('gbrain', args, { encoding: 'utf8', timeout: 10 * 60000, ...opts });
-const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+// sm8 (run 20261207-1645-6974): Before, sync and ingest ran a core.fsmonitor from the brain repository's config; now off (the empty value, O5)
+const git = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8' });
 function need() { if (!which('gbrain')) fail(`BLOCKED: gbrain CLI is not on PATH. ${INSTALL}`); }
 function run(args) { const r = gb(args); if (r.status !== 0) fail(`gbrain ${args[0]} failed: ${(r.stderr || r.stdout || r.error?.message || '').trim().slice(-500)}`); return r.stdout.trim(); }
 

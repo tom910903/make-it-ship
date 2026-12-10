@@ -2,15 +2,17 @@
 // a per-extension server table, one lazily started server per (workspace root, server), and WorkspaceEdit application.
 import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, statSync } from 'node:fs';
-import { delimiter, dirname, extname, join, parse, resolve } from 'node:path';
+import { delimiter, dirname, extname, isAbsolute, join, parse, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const TIMEOUT_MS = Number(process.env.MIS_LSP_TIMEOUT_MS) || 15000;
 
-/** Absolute path of an executable on PATH (pure JS: works with any PATH, spawns nothing), or null. */
+/** Absolute path of an executable on PATH (pure JS: works with any PATH, spawns nothing), or null.
+ *  X12 (run 20261207-1645-6974): Before, a relative entry (bin, ./bin) was read from the cwd, so a repository's own language server, python3
+ *  or tsc ran; now only absolute entries count, as in cli-util's which() */
 export function which(cmd, path = process.env.PATH ?? '') {
   if (cmd.includes('/')) return existsSync(cmd) ? cmd : null;
-  for (const d of path.split(delimiter).filter(Boolean)) {
+  for (const d of path.split(delimiter).filter((x) => isAbsolute(x))) {
     const p = join(d, cmd);
     try { accessSync(p, constants.X_OK); if (statSync(p).isFile()) return p; } catch { /* next */ }
   }

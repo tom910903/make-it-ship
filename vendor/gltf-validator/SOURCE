@@ -1,0 +1,10 @@
+gltf-validator 2.0.0-dev.3.10 (https://github.com/KhronosGroup/glTF-Validator, npm gltf-validator@2.0.0-dev.3.10), a prerelease:
+every release of it is one. The files below are copied unmodified from the package/ folder of the npm tarball
+https://registry.npmjs.org/gltf-validator/-/gltf-validator-2.0.0-dev.3.10.tgz
+whose sha512, as npm's integrity value, matched the registry's when it was fetched on 2026-12-02:
+sha512-odJ4k0tRkGXiDGn78yDBg+fBbAIvBnXxh3RwAta0emSxGtyagFE8B4xELB1oYe3S5RD8Ci3uZAsZaascH2LAEQ==
+Each file's sha256, as shasum -a 256 <file> prints it in this folder:
+b73a7b2d455ac217567725138b46d826a13d7d1bb0c88c15f7c571bfb349298c  gltf_validator.dart.js
+3578d16153fa237c72784588da2e8fcccc9cd3c1c58ef34c7912f0732d2f5fa6  package.json
+3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5  LICENSE
+933f161ca1e7b3ead5a6cf93ebb3bf6cb67f0e79b38e08d2046f8cdc41cb78a3  NOTICES

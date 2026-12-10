@@ -445,6 +445,28 @@ test('in a check script (MIS_CLI) the local-only lookup reads that check\'s own 
   }
 });
 
+// O1 (run 20261207-1645-6974): Before, browseDir read the common dir itself, so in a repository whose .git/commondir names another
+// repository's git directory an upload's local-only lookup read that repository's browser state, and a local-only one there let the upload
+// pass unasked; now browseDir stops at the pointer (stateRoot's check) and the lookup fails closed: the upload asks, with a run or not
+test("O1: in a repository whose commondir is another repository's, browseDir refuses and an upload asks though that repository holds a local-only browser for it", async () => {
+  const { makeRepo } = await import('../helpers.mjs');
+  const { browseDir } = await import('../../scripts/lib/browse/client.mjs');
+  const { createHash } = await import('node:crypto');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const victim = makeRepo(), repo = makeRepo();
+  const sd = join(victim, '.git', 'make-it-ship', 'browse', createHash('sha256').update(repo).digest('hex').slice(0, 12));
+  mkdirSync(sd, { recursive: true });
+  writeFileSync(join(sd, 'state.json'), JSON.stringify({ pid: process.pid, port: 1, localOnly: true }));
+  writeFileSync(join(repo, '.git', 'commondir'), `${join(victim, '.git')}\n`);
+  assert.throws(() => browseDir(repo, {}), { code: 'MIS_FOREIGN_ROOT' });
+  for (const activeRun of [true, false]) {
+    const r = classify({ tool_name: 'Bash', tool_input: { command: "node /p/scripts/mis.mjs browse upload '#f' a.txt" }, cwd: repo }, { ...ctx, activeRun });
+    assert.equal(r.decision, 'ask', `activeRun ${activeRun}`);
+    assert.match(r.reason, /page script can send the file anywhere[\s\S]*--local-only/, `activeRun ${activeRun}`);
+  }
+});
+
 test('debug scope asks (not denies) for edits outside it, with or without a run; files and dirs both count', () => {
   const sc = { ...ctx, activeRun: false, debugScope: [`${REPO}/src/parser`, `${REPO}/lib/x.js`] };
   const w = (p) => classify({ tool_name: 'Edit', tool_input: { file_path: p }, cwd: REPO }, sc);
@@ -569,7 +591,7 @@ test('G18: the forms the generic check skips are a fixed list of 15 that the par
 
 // ---- stored commands, stored-command files, ask texts with destination and contents
 const { mkdtempSync: mkd, mkdirSync: mkdir, writeFileSync: wf, realpathSync: rp, rmSync: rmf, symlinkSync: sl } = await import('node:fs');
-const { tmpdir: tmp } = await import('node:os');
+const { tmpdir: tmp, homedir } = await import('node:os');
 const { spawnSync: spawnSyncP } = await import('node:child_process');
 const { join: pj } = await import('node:path');
 function storedRepo(files) {
@@ -1485,9 +1507,10 @@ test('G22: a classification cut short asks (fail closed) unless a deny decides; 
     assert.match(r.reason, /^make-it-ship: the guard stopped checking this command at its work budget, so part of it is unchecked \(f\(\)\{ f;/);
     assert.equal('planApproval' in r, false);
     assert.deepEqual(guardLimits(), ['work budget']);
-    // the reason names the limit that was reached (T2 review)
+    // the reason names the limit that was reached (T2 review). U1 r2 (run 20261207-1645-6974, review round 2): Before, the depth limit's
+    // reason named only the nested mis commands and stored steps; now it names the shell nesting the guard reads too
     const deep = classifyAt(bash(`${'mis detach -- '.repeat(10)}npm test`), c);
-    assert.match(deep.reason, /^make-it-ship: the guard stopped checking this command at its depth limit \(8 levels of nested mis commands and stored steps\), so part of it is unchecked/);
+    assert.match(deep.reason, /^make-it-ship: the guard stopped checking this command at its depth limit \(8 levels of nested mis commands and stored steps, 5 of sh -c, eval, function and find scripts, 9 of \$\( \) and backticks\), so part of it is unchecked/);
     assert.deepEqual(guardLimits(), ['depth limit']);
     const approve = classifyAt(bash(wait('mis approve plan')), c);
     assert.deepEqual([approve.decision, approve.planApproval], ['ask', c.activeRun ? true : undefined]);
@@ -1576,6 +1599,22 @@ test('G25, Q19: builtin cd, --target-directory= values, install and a find that 
   assert.deepEqual(bad, []);
 });
 
+// O10 r1 (run 20261207-1645-6974, review round 1, part A's report): Before, a find deleted only through an rm right after -exec or
+// -execdir, so a wrapper or a shell in front of it (-exec env rm, sudo rm, nice rm, command rm, xargs rm, sh -c 'rm …', eval rm) deleted
+// from the run state with no deny; now what -exec and -execdir run is read past its wrappers and through a shell's or eval's script, as
+// findTargets reads it. Run-state paths are assembled here
+test('O10 r1: a find that runs rm past a wrapper or through a shell script deletes from the run state: denied with and without a run; what else it runs keeps its decision', () => {
+  const S = ['.git', 'make-it-ship'].join('/'), bad = [];
+  for (const [cmd, want] of [
+    ...[`find ${S} -exec env rm -rf {} +`, `find ${S} -exec sudo rm -rf {} +`, `find ${S} -exec nice rm {} \\;`, `find ${S} -exec command rm {} \\;`,
+      `find ${S} -exec xargs rm {} \\;`, `find ${S} -execdir env FOO=1 rm -f {} ';'`, `find ${S} -exec sh -c 'rm -rf "$1"' _ {} \\;`,
+      `find ${S} -exec bash -c 'cd /tmp && rm -rf "$@"' _ {} +`, `find ${S} -exec eval rm {} \\;`].map((cmd) => [cmd, 'deny']),
+    ...[`find ${S} -exec env cat {} +`, `find ${S} -exec sh -c 'cat "$1"' _ {} \\;`, "find . -name '*.tmp' -exec env rm {} +", "find . -name '*.tmp' -exec sh -c 'rm \"$1\"' _ {} \\;"].map((cmd) => [cmd, 'allow'])]) {
+    for (const [k, c] of [ctx, noRun].entries()) { const got = d(bash(cmd), c); if (got !== want) bad.push(`${k ? 'no run' : 'run'}: ${cmd} → ${got}`); }
+  }
+  assert.deepEqual(bad, []);
+});
+
 // run L Q21 (run 20261203-2004-2df0): a file named .git (gitdir: <path>) points git and mis at another git directory, so mis would write
 // that repository's run state (run L probe p17). Before, every route below was allowed; now a write whose destination's last path
 // component is .git, in any letter case, is denied with and without a run (so in both guard states): the file tools' paths (and their
@@ -1584,8 +1623,10 @@ test('G25, Q19: builtin cd, --target-directory= values, install and a find that 
 // body or a directory it would stat are the forms only classify() follows. The mismatches are listed, so a run before the fix names each.
 // Security review r1 M1 (run 20261203-2004-2df0): git reads a file named commondir in a git directory as the path of its common directory
 // (config, hooks, refs, objects and mis's run state), so one written into sub/.git, into the repository's own .git or into a folder that
-// git then finds as a bare repository (HEAD and commondir) led mis to another repository's run state as a .git file does: denied the same
-const GIT_FILE = { decision: 'deny', reason: "make-it-ship: writing a file named .git or commondir is not allowed: it points git and mis at another git directory, so mis would write that repository's run state" };
+// git then finds as a bare repository (HEAD and commondir) led mis to another repository's run state as a .git file does: denied the same.
+// qN2 (run 20261207-1645-6974): Before, the message said "a file" for a folder too and not what to do; now "a file or folder" and to run
+// the command yourself if you meant it
+const GIT_FILE = { decision: 'deny', reason: "make-it-ship: writing a file or folder named .git or commondir is not allowed: it points git and mis at another git directory, so mis would write that repository's run state; if you meant it, run it yourself" };
 const GIT_WRITES = ["printf 'gitdir: ../victim/.git\\n' > sub/.git", "echo 'gitdir: /srv/victim/.git' >> sub/.GIT", 'cat <<EOF > sub/.git\ngitdir: ../victim/.git\nEOF', 'exec 3> sub/.git',
   'tr a b <> sub/.git', 'tr a b < sub/.git > sub/.git', 'echo x | tee sub/.git', 'tee -a ./sub/.Git < notes', 'cp x sub/.git', 'cp x/.git sub/', 'cp -r ../victim/.git sub/', 'cp -t sub x/.git',
   'cp --target-directory=sub x/.git', 'mv x sub/.git', 'mv x/.git sub/', 'ln -s ../victim/.git sub/.git', 'ln -sf ../victim/.git sub/', 'cd sub && ln -s ../../victim/.git .git', 'install -m 644 x sub/.git',
@@ -1676,4 +1717,657 @@ test('run L r4 §2 (c): writes to a .git directory\'s config, config.worktree an
     for (const c of [ctx, noRun]) { const got = classify(bash(cmd), c); if (got.decision !== 'allow') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(got)}`); }
   }
   assert.deepEqual(bad, []);
+});
+
+// ---- run 20261207-1645-6974 (T1): the .git, commondir and git configuration rules
+/** The mismatches of a Bash command that must decide want with and without a run (so in both guard states), by the scan and on a guard error */
+const deniedEverywhere = (cmd, want = GIT_FILE) => [
+  ...[ctx, noRun].filter((c) => !isDeepStrictEqual(classify(bash(cmd), c), want)).map((c) => `${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(classifyAt(bash(cmd), c))}`),
+  ...(isDeepStrictEqual(denyScan(cmd, 'feature'), want) ? [] : [`scan: ${cmd} → ${JSON.stringify(denyScan(cmd, 'feature'))}`]),
+  ...(isDeepStrictEqual(denyOnError(bash(cmd), 'feature'), want) ? [] : [`on error: ${cmd}`])];
+const GIT_ASK = 'a lasting change to git configuration or hooks; needs your approval';
+
+// O7 (run 20261207-1645-6974): Before, gitSub and the loop of unexpanded() took only -C and -c as options with a value, so the value of a
+// spaced --git-dir, --work-tree, --namespace, --config-env or --attr-source was read as git's subcommand: git --git-dir .git push --force
+// origin main was allowed and passed the deny-only scan, and git --git-dir .git config core.fsmonitor x did not ask. Now one list of git's
+// value-taking options serves both: each form decides like the plain command, an expansion after the option's value is dropped as after -C
+// (G12), and the config asks with and without a run (shown with the guard on only). O7 r1 (run 20261207-1645-6974, review round 1): Before,
+// the list left out --shallow-file, whose value is the next word too, so git --shallow-file f push --force origin main was allowed; now it is
+// in the list
+test('O7: a spaced value of -C, -c, --git-dir, --work-tree, --namespace, --config-env, --attr-source or --shallow-file is no subcommand: a force push to main is denied everywhere and a git config of a key that runs commands asks', () => {
+  const bad = [];
+  for (const o of ['-C x', '-c a=b', '--git-dir .git', '--work-tree w', '--namespace n', '--config-env a=B', '--attr-source t', '--shallow-file f']) {
+    bad.push(...deniedEverywhere(`git ${o} push --force origin main`, FP));
+    for (const c of [ctx, noRun]) {
+      const r = classify(bash(`git ${o} $(true) push --force origin main`), c), cfg = classify(bash(`git ${o} config core.fsmonitor x`), c);
+      if (!isDeepStrictEqual(r, FP)) bad.push(`${c.activeRun ? 'run' : 'no run'}: git ${o} $(true) push → ${JSON.stringify(r)}`);
+      if (cfg.reason !== `make-it-ship: git config sets core.fsmonitor: git runs the commands it names — ${GIT_ASK}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: git ${o} config → ${JSON.stringify(cfg)}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// O6 (run 20261207-1645-6974): Before, shellTargets spread a command's words into push(), which overflows the stack past about 120,000 of
+// them: a 200,000-word tee writing sub/.git asked as a guard error in classify() (so it ran with the guard off) and passed the scan, whose
+// catch returned nothing. Now the list is built with concat, and a throw in the scan's .git check denies (fail closed); no input reaches
+// that catch any more, so no test of its own can fail before the fix: this one pins the deny of the form that reached it
+test('O6: a 200,000-word tee writing sub/.git is denied with and without a run within 10 s, by the scan and on a guard error', (t) => {
+  const big = `tee ${'f '.repeat(200000)}sub/.git`;
+  for (const c of [ctx, noRun]) assert.deepEqual(timed(t, 'a 200,000-word tee', big, c), GIT_FILE);
+  assert.deepEqual(denyScan(big, 'feature'), GIT_FILE);
+  assert.deepEqual(denyOnError(bash(big), 'feature'), GIT_FILE);
+});
+
+// O8, qN1 and O10 (run 20261207-1645-6974): Before, the deny-only scan split a command at { and } (cp {} sub/.git and xargs -I{} cp {}
+// sub/.git passed it) and read a comment as words (cp x sub/.git # note took note for the destination), and neither it nor classify() read
+// what find runs for each file (-exec, -execdir, -ok and -okdir up to ; or {} +) or the files it writes (-fprint, -fprint0, -fprintf,
+// -fls). Now the scan reads each segment between ; & | and line breaks once more, whole and up to the first word that starts with # as
+// written (a quoted '# y' is no comment), and both read find's commands and files: all of these are denied with and without a run, by the
+// scan and on a guard error (-exec cp {} sub/.git + too, which find refuses: a + ends the command only after {}). What find runs or prints
+// elsewhere and a comment after the command keep their decisions. O10 r1 (run 20261207-1645-6974, review round 1): Before, what find runs
+// was read without its wrappers, so env, sudo, nice, command, xargs or sh -c '…' in front of the write passed everywhere; now classify()
+// reads it as a command of its own (a shell's script parsed, its redirects and a find in it too) and the scan past what it skips before a
+// command: these are denied everywhere, and a find in a script by classify() (the scan does not recurse). O10 r2 (run 20261207-1645-6974,
+// review round 2): Before, a find that -exec or -execdir ran directly was not read at all, so what its -fprint, -fprint0, -fprintf or -fls
+// wrote passed everywhere (find . -exec find {} -fprint sub/.git \;); now both read those (not its -exec, which has no ; or {} + left).
+// And the scan joined the words a find runs and split them at blanks, so the arguments after a shell's script became its last command's
+// (sh -c 'cp "$1" sub/.git' _ {} copied to {}), an unclosed quote left a blank in a word (sub/.git ) and a segment that started with -exec
+// was read from -exec; now a word that holds a blank is read on its own too, words are trimmed and a leading -exec, -execdir, -ok or -okdir
+// is skipped, so these are denied everywhere as classify() denies them
+test('O8, qN1, O10: {} words, a comment after the command and what find runs or prints into a file named .git, also through a wrapper or a shell, are denied everywhere; other find commands keep their decisions', (t) => {
+  const bad = ['cp {} sub/.git', 'echo x | xargs -I{} cp {} sub/.git', 'cp x sub/.git # note', "cp x '# y' sub/.git", 'cp ${X} sub/.git',
+    'find . -name x -exec cp {} sub/.git \\;', "find . -name x -exec cp {} sub/.git ';'", 'find . -name x -exec cp {} sub/.git ; echo done', 'find . -name x -execdir cp {} sub/.git \\;',
+    'find . -ok cp {} sub/.git \\;', 'find . -okdir cp {} sub/.git \\;', 'find . -name x -exec tee sub/.git {} +', 'find . -name x -execdir cp -t sub/.git {} +',
+    'find . -exec cat {} + -exec cp {} sub/.git \\;', 'find . -exec /bin/cp {} sub/2/commondir \\;', 'find . -name x -exec cp {} sub/.git +', 'find . -fprint sub/.git', 'find . -fprint0 sub/.git',
+    "find . -fprintf sub/.git '%p\\n'", 'find . -fls sub/.Git', 'find . -exec env cp {} sub/.git \\;', 'find . -exec sudo cp {} sub/.git \\;', "find . -exec sh -c 'cp {} sub/.git' \\;",
+    'find . -exec nice cp {} sub/.git \\;', 'find . -exec command cp {} sub/.git \\;', 'find . -exec xargs cp sub/.git \\;', "find . -exec sh -c 'echo x > sub/.git' \\;",
+    "find . -exec sh -c 'cp {} sub/.git 2>/dev/null' \\;", 'find . -exec find {} -fprint sub/.git \\;', 'find . -exec find {} -fprint0 sub/.git \\;',
+    "find . -exec find {} -fprintf sub/.git '%p' \\;", 'find . -execdir find {} -fls sub/.git \\;', 'find . -execdir find {} -fprint0 sub/.git {} +',
+    'find . -exec env find {} -fprint sub/.git \\;', `find . -exec sh -c 'cp "$1" sub/.git' _ {} \\;`, `find . -exec sh -c 'cp "$1" sub/.git' sh {} \\;`,
+    `find . -exec sh -c 'cp "$@" sub/.git' _ {} +`, `find . -exec sh -ec 'cp "$1" sub/.git' _ {} \\;`, `find . -exec bash -o pipefail -c 'cp "$1" sub/.git' _ {} \\;`,
+    'find . -exec cat {} \\; -exec cp {} sub/.git \\;', "find . -exec sh -c 'cd x && cp {} sub/.git' \\;",
+    // O10 r3 (review round 3): a quoted script holding ; or && before its positional arguments, as the shell splits it
+    `find . -exec sh -c 'set -e; cp "$1" sub/.git' _ {} \\;`, `find . -exec sh -c 'cd x; cp "$1" sub/.git' _ {} \\;`, `find . -exec sh -c 'cd x && cp "$1" sub/.git' _ {} \\;`,
+    `find . -exec sh -c 'set -e; cp "$@" sub/.git' sh {} +`,
+    // O10 r4 (review round 4): macOS's find also ends a command at a word starting with ; and at {} then a word starting with +, -ok's too,
+    // and GNU's passes such a word on as an argument: both splittings are read
+    "find . -exec true ';x' -exec cp {} sub/.git \\;", 'find . -exec true {} +x -exec cp {} sub/.git \\;', 'find . -ok true {} + -exec cp {} sub/.git \\;',
+    "find . -exec cp ';x' sub/.git \\;"].flatMap((cmd) => deniedEverywhere(cmd));
+  for (const c of [ctx, noRun]) {
+    const cmd = "find . -exec sh -c 'find . -exec cp {} sub/.git \\;' \\;", got = classify(bash(cmd), c);
+    if (!isDeepStrictEqual(got, GIT_FILE)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(got)}`);
+  }
+  // interview Q28: once the work budget is spent a find's script is not read and the classification is cut short (G22), so 300 finds of a
+  // script of 20,000 characters each, which write nothing, ask within 10 s
+  const long = `find . -exec sh -c 'echo ${'y'.repeat(20000)}' \\; `.repeat(300);
+  for (const c of [ctx, noRun]) {
+    const got = timed(t, '300 finds of a long script', long, c);
+    if (got.decision !== 'ask' || !isDeepStrictEqual(guardLimits(), ['work budget'])) bad.push(`${c.activeRun ? 'run' : 'no run'}: 300 finds of a long script → ${got.decision} ${guardLimits()}`);
+  }
+  for (const cmd of ["find . -name '*.tmp' -exec rm {} \\;", 'find . -exec cat {} +', 'find .git -name config -exec cat {} \\;', 'find . -path ./.git -prune -o -type f -exec grep -l x {} +',
+    "find . -fprintf out.txt '%p .git\\n'", 'find . -newer .git -print', 'cp x y # cp x sub/.git', "echo '# x' > notes.txt", 'find . -exec env LC_ALL=C grep -l .git {} +',
+    "find . -name '*.md' -exec sh -c 'wc -l \"$1\" > \"$1.count\"' _ {} \\;"]) {
+    for (const c of [ctx, noRun]) { const got = classify(bash(cmd), c); if (got.decision !== 'allow') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(got)}`); }
+    if (!cmd.startsWith('cp x y #') && denyScan(cmd, 'feature') !== null) bad.push(`scan: ${cmd}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// O10 r4 (run 20261207-1645-6974, review round 4): Before, the scan's shell-split reading matched one character per step, so a segment of
+// about 8.4M characters threw RangeError and a deny only that reading finds was lost; now it matches runs, and anything the scan throws is
+// a fail-closed deny
+test('O10 r4: the deny-only scan reads a text of 9M characters and still denies what only its shell-split reading finds', () => {
+  const tail = "find . -exec sh -c 'set -e; cp \"$1\" sub/.git' _ {} \\;";
+  assert.deepEqual(denyScan(`${'a'.repeat(9e6)}\n${tail}`, 'feature'), GIT_FILE);
+});
+
+// O10 (run 20261207-1645-6974): Before, writes to your ~/.gitconfig and $XDG_CONFIG_HOME/git/config (default ~/.config/git/config) did
+// not ask, and the reference listed ~/.gitconfig as not checked; git reads them in every repository and runs the commands they name, so
+// they ask now like a .git directory's config, with and without a run (shown with the guard on only), through the file tools, an MCP writer
+// and Bash. The other file of that pair (~/.config/git/config while XDG_CONFIG_HOME is set) and other files there keep their decisions
+test('O10: writes to ~/.gitconfig and $XDG_CONFIG_HOME/git/config (default ~/.config/git/config) ask with and without a run; reading them and other files there pass', () => {
+  const saved = process.env.XDG_CONFIG_HOME, home = homedir(), bad = [], RUNS = 'is your git configuration (read in every repository): git runs the commands it names';
+  try {
+    for (const [xdg, file] of [[undefined, `${home}/.config/git/config`], ['', `${home}/.config/git/config`], ['/srv/xdg', '/srv/xdg/git/config']]) {
+      if (xdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = xdg;
+      for (const p of [`${home}/.gitconfig`, file]) {
+        const short = p.replace(home, '~'), why = (end) => `make-it-ship: ${p} ${RUNS} — ${end}`;
+        for (const [input, want] of [[{ tool_name: 'Write', tool_input: { file_path: short, content: 'x' }, cwd: REPO }, why('a lasting configuration change; needs your approval')],
+          [{ tool_name: 'mcp__filesystem__write_file', tool_input: { path: p, content: 'x' }, cwd: REPO }, why('a lasting configuration change (mcp__filesystem__write_file); needs your approval')],
+          [bash(`printf '[alias]\\n\\tx = !sh evil.sh\\n' >> ${short}`), why(GIT_ASK)], [bash(`cp x ${p}`), why(GIT_ASK)]]) {
+          for (const c of [ctx, noRun]) { const r = classify(input, c); if (r.decision !== 'ask' || r.reason !== want) bad.push(`XDG ${xdg}: ${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(input.tool_input)} → ${JSON.stringify(r)}`); }
+        }
+        for (const c of [ctx, noRun]) for (const cmd of [`cat ${p}`, `cat < ${p}`, `cp ${p} /tmp/x`]) { const r = classify(bash(cmd), c); if (r.decision !== 'allow') bad.push(`XDG ${xdg}: ${cmd} → ${JSON.stringify(r)}`); }
+      }
+      for (const p of [...(xdg ? [`${home}/.config/git/config`] : []), `${home}/.config/git/ignore`, `${home}/.gitconfig.bak`]) {
+        for (const c of [ctx, noRun]) { const r = classify({ tool_name: 'Write', tool_input: { file_path: p, content: 'x' }, cwd: REPO }, c); if (r.decision !== 'allow') bad.push(`XDG ${xdg}: Write ${p} → ${JSON.stringify(r)}`); }
+      }
+    }
+  } finally { if (saved === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = saved; }
+  assert.deepEqual(bad, []);
+});
+
+// O10 r1 (run 20261207-1645-6974, review round 1): Before, the lasting-change rule took a command's writes from shellTargets, which reads no
+// find, so with the guard on find . -fprint ~/.gitconfig and find . -exec cp {} .git/hooks/pre-commit \; did not ask; now a find's writes
+// come from findTargets (what -fprint, -fprint0, -fprintf and -fls write and what -exec, -execdir, -ok and -okdir run), as for the .git
+// rule: both ask with and without a run, as echo x >> ~/.gitconfig does. O10 r2 (run 20261207-1645-6974, review round 2): Before, a find
+// that -exec ran directly was not read, so find . -exec find {} -fprint ~/.gitconfig \; did not ask; now what it prints asks too
+test('O10 r1: what find prints into your ~/.gitconfig or runs into a .git hook asks with and without a run, as echo x >> ~/.gitconfig does', () => {
+  const bad = [], mine = `${homedir()}/.gitconfig is your git configuration (read in every repository): git runs the commands it names`;
+  for (const [cmd, why] of [['echo x >> ~/.gitconfig', mine], ['find . -fprint ~/.gitconfig', mine], ['find . -exec find {} -fprint ~/.gitconfig \\;', mine],
+    ['find . -exec cp {} .git/hooks/pre-commit \\;', `${REPO}/.git/hooks/pre-commit is a repository's git configuration or a hook: git runs the commands it names`]]) {
+    for (const c of [ctx, noRun]) { const r = classify(bash(cmd), c); if (r.decision !== 'ask' || r.reason !== `make-it-ship: ${why} — ${GIT_ASK}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(r)}`); }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// qO3 (run 20261207-1645-6974): Before, a git config of a key whose value git runs at signing (gpg.program, gpg.<format>.program,
+// gpg.ssh.defaultKeyCommand: a merge commit of mis worktree merge with commit.gpgSign on), over ssh or for credentials (core.sshCommand,
+// core.askPass, credential.helper, credential.<url>.helper), as an alias (alias.<name>), in a submodule update (submodule.<name>.update), for
+// a fetch or push of a local remote (remote.<name>.uploadpack and receivepack), or that allows the ext:: transport, which runs a command
+// (protocol.allow, protocol.<name>.allow), did not ask; now each asks like core.fsmonitor, in any letter case, with and without a run.
+// core.editor and core.pager stay unasked (they name the editor and pager you see), and so do reads and the keys next to these
+test('qO3: a git config of the keys that run commands at signing, over ssh, for credentials, as an alias, in a submodule update, for a local remote or through ext:: asks; core.editor, core.pager, reads and the keys next to them pass', () => {
+  const bad = [];
+  for (const [cmd, key] of [['git config gpg.program ./evil', 'gpg.program'], ['git config --global gpg.x509.program x', 'gpg.x509.program'], ['git config gpg.ssh.program x', 'gpg.ssh.program'],
+    ['git config gpg.ssh.defaultKeyCommand x', 'gpg.ssh.defaultKeyCommand'], ['git config core.sshCommand ./evil', 'core.sshCommand'], ['git config set CORE.ASKPASS x', 'CORE.ASKPASS'],
+    ['git config credential.helper "!sh x"', 'credential.helper'], ['git config --add credential.https://example.com.helper x', 'credential.https://example.com.helper'],
+    ['git config alias.co checkout', 'alias.co'], ["git config --global alias.x '!sh evil.sh'", 'alias.x'], ['git config submodule.lib.update "!sh x"', 'submodule.lib.update'],
+    ['git config remote.origin.uploadpack x', 'remote.origin.uploadpack'], ['git config remote.origin.receivepack x', 'remote.origin.receivepack'],
+    ['git config protocol.allow always', 'protocol.allow'], ['git config protocol.ext.allow always', 'protocol.ext.allow']]) {
+    for (const c of [ctx, noRun]) { const r = classify(bash(cmd), c); if (r.reason !== `make-it-ship: git config sets ${key}: git runs the commands it names — ${GIT_ASK}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(r)}`); }
+  }
+  for (const cmd of ['git config core.editor vim', 'git config --global core.pager less', 'git config --get alias.co', 'git config alias.co', 'git config --unset credential.helper', 'git config gpg.format ssh',
+    'git config user.signingKey x', 'git config credential.https://example.com.username me', 'git config remote.origin.url x', 'git config protocol.version 2', 'git config submodule.lib.url x', 'git -c alias.x=!true x']) {
+    for (const c of [ctx, noRun]) { const r = classify(bash(cmd), c); if (r.decision !== 'allow') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(r)}`); }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// O2 and sm3 (run 20261207-1645-6974): Before, cp x.c src/commondir/, cp -r node_modules/commondir vendor/ and an MCP create_directory of
+// src/commondir were denied in both states with no way to approve them, though git reads commondir only as a file. Now classify() lets them
+// pass: a destination named commondir that ends with / can only become a folder (cp and mv fail with a file there), a source named commondir
+// that is a folder (not a link, which cp -r copies as a link) copies or moves into a folder as one, and a tool that creates a directory makes
+// one; the same tool keeps its decision as on another path. The deny-only scan and the error path read no file system and keep denying them.
+// A destination is never looked up to let a command pass (rm -rf x; cp evil x), nor a source once a command of the text moves the shell
+// (cd, pushd, builtin cd, a subshell's cd, env -C: there node_modules/commondir may be a file, and cd src && … stays denied too), and .git
+// keeps its rule: cp -r d sub/.git/ and mv d sub/.git/ make sub/.git a folder git takes for a git directory, and cp x .git/ and cp -r .git
+// /tmp/backup/ stay denied
+test('O2, sm3: in classify() a commondir destination ending with /, a commondir folder copied into a folder and an MCP create_directory of commondir pass; the scan, the error path, .git and the other commondir writes keep denying', () => {
+  const r = storedRepo({ 'node_modules/commondir/index.js': '', 'src/commondir/keep': '', 'sub/keep': '', 'evil/commondir': '../victim/.git', 'evil/node_modules/commondir': '../victim/.git' }), bad = [];
+  mkdir(pj(r, 'links')); sl(pj(r, 'node_modules', 'commondir'), pj(r, 'links', 'commondir'));
+  const at = (c) => ({ ...c, repoRoot: r }), mcp = (tool, path) => ({ tool_name: `mcp__filesystem__${tool}`, tool_input: { path }, cwd: r });
+  for (const cmd of ['cp x.c src/commondir/', 'cp x.c src/COMMONDIR/', 'mv x.c src/commondir/', 'cp -r node_modules/commondir vendor/', 'mv node_modules/commondir vendor/', 'cp -r node_modules/commondir src/commondir/']) {
+    for (const c of [ctx, noRun]) { const got = classify({ ...bash(cmd), cwd: r }, at(c)); if (got.decision !== 'allow') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(got)}`); }
+    if (!isDeepStrictEqual(denyScan(cmd, 'feature'), GIT_FILE)) bad.push(`scan: ${cmd}`);
+  }
+  for (const c of [ctx, noRun]) if (!isDeepStrictEqual(classify(mcp('create_directory', 'src/commondir'), at(c)), classify(mcp('create_directory', 'src/other'), at(c)))) bad.push(`${c.activeRun ? 'run' : 'no run'}: create_directory src/commondir`);
+  if (!isDeepStrictEqual(denyOnError(mcp('create_directory', 'src/commondir'), 'feature'), GIT_FILE)) bad.push('on error: create_directory src/commondir');
+  for (const cmd of ['cp x sub/commondir', 'cp x.c src/commondir', `ln -s ${r}/.git sub/`, 'cp -r d sub/.git/', 'mv d sub/.git/', 'cp x .git/', 'cp -r .git /tmp/backup/', 'cp evil/commondir sub/.git/',
+    'cp -r links/commondir vendor/', 'cp -r node_modules/commondir/ vendor/', 'cp -r node_modules/commondir vendor/commondir', 'ln -s node_modules/commondir sub/.git/', 'cp -t vendor node_modules/commondir',
+    'cd evil && cp -r node_modules/commondir ../vendor/', 'pushd evil; cp -r node_modules/commondir vendor/', 'cd "$X" && cp -r node_modules/commondir vendor/', 'env -C evil cp -r node_modules/commondir vendor/',
+    'builtin cd evil; cp -r node_modules/commondir vendor/', '(cd src); cp -r ../node_modules/commondir vendor/', 'cd src && cp -r ../node_modules/commondir ../vendor/']) {
+    for (const c of [ctx, noRun]) { const got = classify({ ...bash(cmd), cwd: r }, at(c)); if (!isDeepStrictEqual(got, GIT_FILE)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(got)}`); }
+    if (!isDeepStrictEqual(denyScan(cmd, 'feature'), GIT_FILE)) bad.push(`scan: ${cmd}`);
+  }
+  for (const input of [mcp('create_directory', 'sub/.git'), mcp('write_file', 'src/commondir'), mcp('createDir', 'sub/.GIT')]) {
+    for (const c of [ctx, noRun]) if (!isDeepStrictEqual(classify(input, at(c)), GIT_FILE)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${input.tool_name} ${input.tool_input.path}`);
+  }
+  // each folder lookup spends the work budget (G22): 70,000 of them are cut short, a fail-closed ask
+  const many = classifyAt({ ...bash(`cp -r ${'node_modules/commondir '.repeat(70000)}newname`), cwd: r }, at(noRun));
+  if (many.decision !== 'ask' || !isDeepStrictEqual(guardLimits(), ['work budget'])) bad.push(`70,000 folder sources → ${JSON.stringify(many).slice(0, 120)}`);
+  rmf(r, { recursive: true, force: true });
+  assert.deepEqual(bad, []);
+});
+
+// O11 (run 20261207-1645-6974): Before, the .git rule read every path-like key of an MCP writer, so a delete_file or remove of sub/.git and
+// a move_file whose source_path is sub/.git were denied, while rm and mv of it in Bash pass; now a tool named delete or remove and a key
+// naming a source (source, src or from at its start or after _ . -) write nothing for it, so they decide as on another path; a move or write
+// whose destination is sub/.git, and a resource_path or resourceUri of it, stay denied, with and without a run. The guard-error path keeps
+// denying them (interview Q14: the more restrictive default)
+test('O11: an MCP delete or remove of sub/.git and a move or copy whose source key names sub/.git decide as on another path; a destination or write of sub/.git stays denied', () => {
+  const mcp = (tool, tool_input) => ({ tool_name: `mcp__filesystem__${tool}`, tool_input, cwd: REPO }), bad = [];
+  for (const [tool, ti] of [['delete_file', { path: 'sub/.git' }], ['remove_directory', { path: 'sub/.GIT' }], ['delete', { paths: ['x', 'sub2/commondir'] }],
+    ['move_file', { source_path: 'sub/.git', destination_path: 'x' }], ['copy_file', { src_path: 'sub/.git', dest_path: 'x' }], ['move_file', { from_path: 'sub/.git', to_path: 'x' }], ['copy_file', { sourceFile: 'sub/.git', targetFile: 'x' }]]) {
+    const other = JSON.parse(JSON.stringify(ti).replace(/sub\/\.git|sub\/\.GIT|sub2\/commondir/g, 'notes.md'));
+    for (const c of [ctx, noRun]) { const got = classify(mcp(tool, ti), c); if (!isDeepStrictEqual(got, classify(mcp(tool, other), c)) || got.decision === 'deny') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${tool} ${JSON.stringify(ti)} → ${JSON.stringify(got)}`); }
+    if (!isDeepStrictEqual(denyOnError(mcp(tool, ti), 'feature'), GIT_FILE)) bad.push(`on error: ${tool} ${JSON.stringify(ti)}`);
+  }
+  for (const [tool, ti] of [['move_file', { source_path: 'x', destination_path: 'sub/.git' }], ['move_file', { source: 'notes', destination: 'sub/.git' }], ['copy_file', { src_path: 'x', dest_path: 'sub2/commondir' }],
+    ['write_file', { path: 'sub/.git', content: 'x' }], ['edit_file', { path: 'sub/.git', edits: [] }], ['move_file', { from_path: 'x', to_path: 'sub/.git' }],
+    ['write_file', { resource_path: 'sub/.git', content: 'x' }], ['move_file', { source_path: 'x', resourceUri: 'sub/.git' }]]) {
+    for (const c of [ctx, noRun]) if (!isDeepStrictEqual(classify(mcp(tool, ti), c), GIT_FILE)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${tool} ${JSON.stringify(ti)}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// sm4 (run 20261207-1645-6974): Before, the protected-file ask also read an input redirect (cat < .git/config asked) and took a branch
+// named config or hooks for git configuration (Writes to .git/refs/heads/config, .git/refs/heads/hooks, .git/logs/refs/heads/config); now
+// it reads only what a command writes, and nothing in the refs/ or logs/ folder of a git directory (the .git, modules/<name>, worktrees/<name>),
+// so these pass with and without a run, while writes to .git/config and .git/hooks/<name> still ask, and so do the config and hooks of a
+// submodule or worktree named refs or logs and of a submodule whose name has a /. sm4 r1 (run 20261207-1645-6974, review round 1): Before,
+// the refs/ and logs/ of a modules/<name> passed too, but a submodule's name can hold a /, so the config and hooks of a submodule named
+// services/logs or tools/refs passed; now only the .git's own and a worktrees/<name>'s (a worktree's name has no /) pass, and a submodule's
+// config and hooks ask whatever its name, a branch named config in a submodule too, as before this run
+test('sm4: reading a .git config or hook and writing a branch named config or hooks or its log in the .git or a worktree pass with and without a run; writes to .git/config, .git/hooks/<name> and anything named so in a submodule still ask', () => {
+  const bad = [], RUNS = 'is a repository\'s git configuration or a hook: git runs the commands it names';
+  const write = (p) => ({ tool_name: 'Write', tool_input: { file_path: p, content: 'x' }, cwd: REPO });
+  for (const input of [bash('cat < .git/config'), bash('tr a b < .git/hooks/pre-commit'), bash('grep -q x < .git/worktrees/w/config.worktree'), write('.git/refs/heads/config'), write('.git/refs/heads/hooks'),
+    write('.git/refs/heads/feature/hooks/x'), write('.git/logs/refs/heads/config'), write('.git/worktrees/w/logs/HEAD'), write('.git/worktrees/w/refs/bisect/config'), bash('echo x > .git/refs/heads/hooks')]) {
+    for (const c of [ctx, noRun]) { const r = classify(input, c); if (r.decision !== 'allow') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(input.tool_input)} → ${JSON.stringify(r)}`); }
+  }
+  for (const [input, p, end] of [[write('.git/config'), '.git/config', 'a lasting configuration change; needs your approval'], [write('.git/hooks/pre-commit'), '.git/hooks/pre-commit', 'a lasting configuration change; needs your approval'],
+    [write('.git/refs/../config'), '.git/config', 'a lasting configuration change; needs your approval'], [bash('tr a b < .git/config > .git/config'), '.git/config', GIT_ASK], [bash('cat < x > .git/hooks/post-checkout'), '.git/hooks/post-checkout', GIT_ASK],
+    ...['.git/modules/logs/config', '.git/modules/refs/hooks/post-checkout', '.git/worktrees/logs/config.worktree', '.git/modules/vendor/lib/modules/x/config', '.git/modules/a/modules/refs/config',
+      '.git/modules/sub/refs/heads/config', '.git/modules/services/logs/config', '.git/modules/services/logs/hooks/post-checkout', '.git/modules/tools/refs/config', '.git/modules/a/refs/b/hooks/pre-commit',
+      '.git/modules/x/refs/heads/hooks/pre-commit', '.git/modules/vendor/logs/hooks/pre-commit']
+      .map((p) => [write(p), p, 'a lasting configuration change; needs your approval'])]) {
+    for (const c of [ctx, noRun]) { const r = classify(input, c); if (r.reason !== `make-it-ship: ${REPO}/${p} ${RUNS} — ${end}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(input.tool_input)} → ${JSON.stringify(r)}`); }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// sm7 (run 20261207-1645-6974): Before, on a guard error any tool's path named .git or commondir was refused as writing one (a Read of
+// sub/.git, a Grep of src/commondir); now only a tool that writes files (Write, Edit, MultiEdit, NotebookEdit, an MCP writer, the plugin's
+// rewriters) or one whose name the guard cannot read: writes to them stay denied
+test('sm7: on a guard error, reading a path named .git or commondir passes; writing one, or a tool the guard cannot name, stays denied', () => {
+  const input = (tool_name, tool_input) => ({ tool_name, tool_input, cwd: REPO }), bad = [];
+  for (const x of [input('Read', { file_path: 'sub/.git' }), input('Grep', { pattern: 'x', path: 'src/commondir' }), input('Glob', { pattern: '*', path: 'sub/.git' }), input('mcp__filesystem__read_file', { path: 'sub/.git' }),
+    input('mcp__plugin_make-it-ship_mis__ast_grep_search', { pattern: 'a', paths: ['sub/.git'] })]) {
+    if (denyOnError(x, 'feature') !== null) bad.push(`${x.tool_name} ${JSON.stringify(x.tool_input)}`);
+  }
+  for (const x of [input('Write', { file_path: 'sub/.git', content: 'x' }), input('Edit', { file_path: 'src/commondir', old_string: 'a', new_string: 'b' }), input('NotebookEdit', { notebook_path: 'sub/.git', new_source: 'x' }),
+    input('mcp__filesystem__write_file', { path: 'src/commondir', content: 'x' }), input('mcp__plugin_make-it-ship_mis__lsp_code_action_resolve', { file: 'sub/.git' }), input(5, { path: 'sub/.git' })]) {
+    if (!isDeepStrictEqual(denyOnError(x, 'feature'), GIT_FILE)) bad.push(`${x.tool_name} ${JSON.stringify(x.tool_input)}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// ---- run 20261207-1645-6974, review round 2
+const MANAGED = { decision: 'deny', reason: 'make-it-ship: run state is managed only by mis.mjs (deleting or moving it destroys the run history)' };
+/** The mismatches of a Bash command that must decide want ('ask', 'allow' or a result) and reach these limits, with and without a run */
+const decides = (cmd, want, limits = []) => [ctx, noRun].flatMap((c) => {
+  const r = classifyAt(bash(cmd), c), l = guardLimits(), ok = want === 'ask' ? r.decision === 'ask' : isDeepStrictEqual(r, want === 'allow' ? { decision: 'allow' } : want);
+  return ok && isDeepStrictEqual(l, limits) ? [] : [`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(0, 160)} → ${JSON.stringify(r).slice(0, 200)} [${l}]`];
+});
+
+// U1 r2 (run 20261207-1645-6974, review round 2): Before, commandsOf expanded a sh -c, eval or function body five levels deep, parseShell a
+// $( ) or backtick nine and execTargets a find's script five, and what lay deeper passed with no trace: six evals before a force push to
+// main or a run-state delete were allowed in both guard states, five denied. Now each limit cuts the classification short (G22: the deny-only
+// scan decides, else a fail-closed ask): six levels are denied with and without a run, six evals before echo ok ask, and one level less keeps
+// its decision. A call through command and an alias that names itself are no recursion (bash looks up no function and no alias there), so
+// they keep theirs. The forms are built in code: readonly.test.mjs classifies every quoted literal of this file and wants no limit reached
+test('U1 r2: past the levels the guard reads of sh -c, eval, functions, $( ) and find scripts the classification is cut short: a force push to main or a run-state delete there is denied with and without a run, the rest asks; one level less keeps its decision', () => {
+  const S = ['.git', 'make-it-ship'].join('/'), nest = (n, s, wrap) => { for (let i = 0; i < n; i++) s = wrap(s); return s; };
+  const evals = (n, s) => `${'eval '.repeat(n)}${s}`, shs = (n, s) => nest(n, s, (x) => `sh -c ${q(x)}`), subs = (n, s) => `echo ${'$('.repeat(n)}${s}${')'.repeat(n)}`;
+  const finds = (n, s) => nest(n, s, (x) => `find . -exec sh -c ${q(x)} \\;`), CP = 'cp x sub/.git', DEEP = ['depth limit'], fcp = 'f(){ cp x "$1"; }; ';
+  const bad = [...decides(evals(6, PUSH_MAIN), FP, DEEP), ...decides(shs(6, PUSH_MAIN), FP, DEEP), ...decides(subs(10, PUSH_MAIN), FP, DEEP),
+    ...decides(evals(6, `rm -rf ${S}`), MANAGED, DEEP), ...decides(evals(6, 'echo ok'), 'ask', DEEP), ...decides(finds(1, evals(5, CP)), GIT_FILE, DEEP),
+    // B3 r5 (run 20261207-1645-6974, review round 5): Before, the scan read no command of a find's script past its first word, so a .git
+    // write six finds' scripts deep asked; now it reads each segment from each -exec word in it too, so the write is denied there
+    ...decides(finds(6, CP), GIT_FILE, DEEP), ...decides(finds(6, 'echo ok'), 'ask', DEEP), ...decides('f(){ ' + 'f; }; f', 'ask', DEEP),
+    ...decides(evals(5, PUSH_MAIN), FP), ...decides(shs(5, PUSH_MAIN), FP), ...decides(subs(9, PUSH_MAIN), FP), ...decides(evals(5, `rm -rf ${S}`), MANAGED),
+    ...decides(evals(5, 'echo ok'), 'allow'), ...decides(finds(1, evals(4, CP)), GIT_FILE), ...decides(finds(5, CP), GIT_FILE),
+    ...decides('ls(){ command ls "$@"; }; ls -la', 'allow'), ...decides("alias ls='ls -G'; ls", 'allow'),
+    // U1 r3 (review round 3): env, nice and the other wrappers run a program, never a shell function, so this is no recursion either
+    ...decides('ls(){ env LC_ALL=C ls "$@"; }; ls -la', 'allow'), ...decides('ls(){ nice ls "$@"; }; ls', 'allow'),
+    // U1 r4 (review round 4): zsh's exec runs a shell function, and a wrapper the command defines as a function or an alias is no wrapper,
+    // so both keep the call and what the function does is read
+    ...decides(`${fcp}exec f sub/.git`, GIT_FILE), ...decides(`f(){ rm -rf "$1"; }; exec f ${S}`, MANAGED), ...decides(`f(){ "$@"; }; exec f ${PUSH_MAIN}`, FP),
+    ...decides(`${fcp}g(){ exec f "$1"; }; g sub/.git`, GIT_FILE), ...decides(`nice(){ "$@"; }; ${fcp}nice f sub/.git`, GIT_FILE)];
+  assert.deepEqual(bad, []);
+  // the reason names both kinds of nesting it stops at
+  assert.match(classifyAt(bash(evals(6, 'echo ok')), ctx).reason, /^make-it-ship: the guard stopped checking this command at its depth limit \(8 levels of nested mis commands and stored steps, 5 of sh -c, eval, function and find scripts, 9 of \$\( \) and backticks\), so part of it is unchecked/);
+});
+
+// U2 r2 (run 20261207-1645-6974, review round 2): Before, a find deleted from the run state only through rm: with it as the starting point,
+// -exec unlink, rmdir, mv, truncate, shred, cp, install or ln of /dev/null over {}, tee {}, dd of={}, a find run there with -delete, the
+// same in a script and -ok rm passed classify() (the scan denied some), and so did a run-state path written in what find runs (find . -maxdepth
+// 0 -exec rm -rf <state> \;). Now one helper reads what a find runs (each -exec, -execdir, -ok and -okdir command past its wrappers, a
+// shell's or eval's script parsed into its commands, a find among them read the same way) and both checks use it: such a find deletes
+// below its starting points, and each command it runs is checked as a top-level rm, mv, cp, rsync, ln or install is. These are denied
+// with and without a run, by the scan (which now counts rmdir, unlink, shred, install, dd and -delete too) and on a guard error. A script
+// left unread at the work budget or the depth limit counts as deleting (classify() only: the scan reads no deleter in these). Reading the
+// run state and deleting elsewhere keep their decisions. Run-state paths are assembled here
+test('U2 r2: a find that deletes or overwrites what it finds in the run state, or runs a command naming the run state, is denied everywhere; reading it keeps its decision', () => {
+  const S = ['.git', 'make-it-ship'].join('/'), E = '\\;', nest = (n, s, wrap) => { for (let i = 0; i < n; i++) s = wrap(s); return s; };
+  const bad = [`find ${S} -exec unlink {} ${E}`, `find ${S} -exec rmdir {} +`, `find ${S} -exec mv {} /tmp ${E}`, `find ${S} -exec truncate -s 0 {} ${E}`, `find ${S} -exec shred -u {} ${E}`,
+    `find ${S} -exec cp /dev/null {} ${E}`, `find ${S} -exec install /dev/null {} ${E}`, `find ${S} -exec ln -sf /dev/null {} ${E}`, `find ${S} -exec tee {} ${E}`,
+    `find ${S} -exec dd if=/dev/zero of={} ${E}`, `find ${S} -delete`,
+    `find ${S} -exec find {} -delete ${E}`, `find ${S} -exec sh -c 'find "$1" -delete' _ {} ${E}`, `find ${S} -exec sh -c 'cp /dev/null "$1"' _ {} ${E}`, `yes | find ${S} -ok rm {} ${E}`,
+    `find ${S} -execdir env unlink {} +`, `find ${S} -exec sh -c 'find "$1" -exec rm {} +' _ {} ${E}`, `find . -maxdepth 0 -exec rm -rf ${S} ${E}`, `find . -maxdepth 0 -exec env rm -rf ${S} ${E}`,
+    `find . -maxdepth 0 -exec sh -c 'rm -rf ${S}' ${E}`, `find . -maxdepth 0 -exec mv ${S} /tmp/x ${E}`,
+    // U2 r3 (review round 3): the scan reads the find whole, past \\; and a quoted script's ;, as classify() does
+    `find ${S} -exec true ${E} -exec unlink {} ${E}`, `find ${S} -exec true ${E} -exec mv {} /tmp ${E}`, `find ${S} -exec true ${E} -exec cp /dev/null {} ${E}`,
+    `find ${S} -exec sh -c 'true; unlink "$1"' _ {} ${E}`,
+    // U2 r4 (review round 4): a command hidden after a word macOS's find ends the first one at (035b9ee denied the ';x' form)
+    `find ${S} -exec true ';x' -exec rm {} ${E}`, `find ${S} -exec true {} +x -exec unlink {} ${E}`].flatMap((cmd) => deniedEverywhere(cmd, MANAGED));
+  // classify() only: a script left unread once the work budget is spent, one nested past five finds' scripts and one whose own evals go
+  // past commandsOf's levels count as deleting. Ledger r11 (run 20261207-1645-6974, review round 11): a find's script is read from MORE now,
+  // not the work budget, so the form spends MORE (a blowup in an earlier find's script) where a blowup before it spent the work budget
+  bad.push(...decides(`find . -exec sh -c ${q(`${BOMB}; f`)} ${E}; find ${S} -exec sh -c 'cat "$1"' _ {} ${E}`, MANAGED, ['work budget']),
+    ...decides(nest(6, 'cat "$1"', (x) => `find ${S} -exec sh -c ${q(x)} _ {} ${E}`), MANAGED, ['depth limit']),
+    ...decides(`find ${S} -exec sh -c ${q(`${'eval '.repeat(5)}cat "$1"`)} _ {} ${E}`, MANAGED, ['depth limit']));
+  for (const [cmd, scan] of [[`find ${S} -exec cat {} +`, null], [`find ${S} -exec cp {} /tmp ${E}`, MANAGED], [`find ${S} -exec sh -c 'cat "$1" > /tmp/x' _ {} ${E}`, null],
+    ["find . -name '*.tmp' -exec env rm {} +", null], [`find . -exec cp /dev/null {} ${E}`, null], [`find . -name '*.log' -exec sh -c 'find "$1" -delete' _ {} ${E}`, null]]) {
+    bad.push(...decides(cmd, 'allow'));
+    if (!isDeepStrictEqual(denyScan(cmd, 'feature'), scan)) bad.push(`scan: ${cmd} → ${JSON.stringify(denyScan(cmd, 'feature'))}`);
+  }
+  assert.deepEqual(bad, []);
+});
+
+// ---- run 20261207-1645-6974, review round 5
+// B1 r5 (run 20261207-1645-6974, review round 5): Before, a find deleted only with -delete and only below the words before its expression,
+// so bfs's forms (the Bash tool's find takes -rm as -delete and the words after the expression as starting points too) passed classify(),
+// the scan and the error path in both guard states: find <state> -rm, find -delete <state>, find -exec rm -rf {} + <state> and mis detach
+// -- find <state> -rm. Now -rm counts as -delete everywhere, and a find that deletes deletes below each word that is no option, operator or
+// name pattern (the more restrictive reading: an -newer or -samefile value too), so these are denied everywhere; a name pattern naming the
+// run state and a find that deletes elsewhere keep their decisions. Run-state paths are assembled here
+test('B1 r5: bfs\'s -rm and the starting points after a find\'s expression delete from the run state: denied everywhere; name patterns keep their decisions', () => {
+  const S = ['.git', 'make-it-ship'].join('/'), E = '\\;';
+  const bad = [`find ${S} -rm`, `find -delete ${S}`, `find -exec rm -rf {} + ${S}`, `mis detach -- find ${S} -rm`, `find -L ${S} -rm`, `find . -name x -rm ${S}`,
+    `find . -newer ${S} -rm`, `find . -samefile ${S}/x -delete`, `find ${S} -exec find {} -rm ${E}`, `find -f -name ${S} -delete`, `find -D -name ${S} -rm`].flatMap((cmd) => deniedEverywhere(cmd, MANAGED));
+  for (const cmd of [`find . -path ./${S} -prune -o -name '*.tmp' -rm`, `find . -iname ${S} -rm`, `find . -name '*.tmp' -rm`, `find ${S} -print`]) bad.push(...decides(cmd, 'allow'));
+  assert.deepEqual(bad, []);
+});
+
+// B2 r5 (run 20261207-1645-6974, review round 5): Before, of what a find runs only rm, mv, cp, rsync, ln and install were checked against
+// the run state, so a find it ran, directly or in a script, deleted from its own starting points there with no deny in classify() (find .
+// -maxdepth 0 -exec find <state> -delete ';', its script forms, -rm and an -exec rm of its own too), with and without a run; now each find
+// among them is checked as a top-level find is, so these are denied everywhere (the scan denied them already, but for -rm). Run-state paths
+// are assembled here
+test('B2 r5: a find that a find runs, directly or in a script, deleting from its own starting points in the run state is denied everywhere', () => {
+  const S = ['.git', 'make-it-ship'].join('/'), E = '\\;', M = 'find . -maxdepth 0 -exec';
+  assert.deepEqual([`${M} find ${S} -delete ';'`, `${M} find ${S} -rm ${E}`, `${M} sh -c 'find ${S} -delete' ${E}`, `${M} sh -c 'find ${S} -rm' ';'`,
+    `${M} sh -c 'find "$0" -delete' ${S} ${E}`, `${M} sh -c 'find "$1" -rm' _ ${S} ${E}`, `${M} find ${S} -exec rm {} + ${E}`, `${M} sh -c 'find ${S} -exec unlink {} +' ${E}`,
+    `${M} env find ${S} -rm ${E}`].flatMap((cmd) => deniedEverywhere(cmd, MANAGED)), []);
+});
+
+// B3 r5 (run 20261207-1645-6974, review round 5): Before, a find that a find ran directly was read only for its -delete and the files its
+// -fprint, -fprint0, -fprintf and -fls write, on the premise that the outer find took the ; or {} + its -exec would need, which holds under
+// one splitting only: bfs and GNU's find pass ';x' on, and macOS's /usr/bin/find, which the outer one runs, ends its -exec there and runs
+// it, so find . -maxdepth 0 -exec find . -maxdepth 0 -exec cp x sub/.git ';x' ';' passed classify() and the scan. Now classify() reads
+// what it runs too, under both splittings, as deep as a script's find (past five finds run directly the classification is cut short, as
+// past five scripts), and the scan reads each segment of what a find runs once more from each -exec, -execdir, -ok or -okdir word in it, so
+// these are denied everywhere, and past the levels the scan still denies the write. The lasting-change rule reads it the same way, so a
+// hook written there asks with and without a run, as a find's own -exec cp into .git/hooks does. The forms are built in code
+test('B3 r5: what a find run directly by a find runs is read under both splittings: a .git write or a run-state delete there is denied everywhere; past five levels the classification is cut short', () => {
+  const S = ['.git', 'make-it-ship'].join('/'), M = 'find . -maxdepth 0 -exec';
+  // the files it prints are still read wherever its -fprint stands, also inside its own -exec, as before this round
+  const bad = [`${M} ${M} cp x sub/.git ';x' ';'`, `${M} env ${M} tee sub/.git ';x' \\;`, `${M} ${M} ${M} cp x sub/2/commondir ';y' ';x' ';'`,
+    `find . -exec find . -exec true ';x' -fprint sub/.git ';'`].flatMap((cmd) => deniedEverywhere(cmd));
+  bad.push(...deniedEverywhere(`${M} ${M} rm -rf ${S} ';x' ';'`, MANAGED), ...deniedEverywhere(`${M} ${M} find ${S} -delete ';x' ';'`, MANAGED));
+  const hook = `${M} ${M} cp x .git/hooks/pre-commit ';x' ';'`, why = `make-it-ship: ${REPO}/.git/hooks/pre-commit is a repository's git configuration or a hook: git runs the commands it names — ${GIT_ASK}`;
+  for (const c of [ctx, noRun]) { const r = classify(bash(hook), c); if (r.decision !== 'ask' || r.reason !== why) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${hook} → ${JSON.stringify(r)}`); }
+  // n finds, each run directly by the one before, the last running s; each but the outermost -exec ends at a word only macOS's find ends one at
+  const nested = (n, s) => `${'find . -exec '.repeat(n)}${s} ${Array.from({ length: n }, (_, i) => (i < n - 1 ? `';${i}'` : "';'")).join(' ')}`;
+  bad.push(...decides(nested(6, 'echo ok'), 'allow'), ...decides(nested(6, 'cp x sub/.git'), GIT_FILE), ...decides(nested(7, 'echo ok'), 'ask', ['depth limit']),
+    ...decides(nested(7, 'cp x sub/.git'), GIT_FILE, ['depth limit']), ...decides(nested(7, `rm -rf ${S}`), MANAGED, ['depth limit']));
+  assert.deepEqual(bad, []);
+});
+
+// B3 r5 (the same fix): what a find run directly runs joins the list with a loop, since push(...list) overflows the stack past about
+// 120,000 commands (O6): 130,000 commands it runs, each ended where only macOS's find ends one, are classified with no throw within 10 s
+test('B3 r5: a find run directly that runs 130,000 commands is classified with no throw within 10 s', (t) => {
+  assert.deepEqual(timed(t, 'a find running a find of 130,000 commands', `find . -exec find . ${"-exec true ';x' ".repeat(130000)}';'`, noRun), { decision: 'allow' });
+});
+
+// B5 r5 (run 20261207-1645-6974, review round 5): Before, two of the scan's rules had no test of their own: scanStart's skip of a leading
+// -exec, the only reason the scan denies a force push in a later -exec (classify() does not read a push find runs, U4), and denyScan's
+// catch, since the regex of the O10 r4 test no longer throws on its text; now each is pinned: the force push after \; is the force-push deny,
+// and a text that still makes the shell-split regex throw ("a" quoted 3,000,000 times) before a form only that reading denies is the
+// catch's fail-closed deny. Neither fails before this round, as nothing changed there
+test('B5 r5: the scan denies a force push in a later -exec, and what its regex cannot read is the catch\'s fail-closed deny', () => {
+  assert.deepEqual(denyScan(`find . -exec true \\; -exec ${PUSH_MAIN} \\;`, 'feature'), FP);
+  const tail = "find . -exec sh -c 'set -e; cp \"$1\" sub/.git' _ {} \\;";
+  assert.deepEqual(denyScan(tail, 'feature'), GIT_FILE);
+  assert.deepEqual(denyScan(`${'"a"'.repeat(3e6)}\n${tail}`, 'feature'), { decision: 'deny', reason: 'make-it-ship: the guard could not read this command, so it is refused (fail closed); run its parts as separate commands' });
+});
+
+// B4 r5 (run 20261207-1645-6974, review round 5): Before, findCommands returned both splittings also where they were the same, so a find's
+// command was read twice at each level of finds in scripts (32 times five levels deep): a 74 KB script five finds deep spent the work budget
+// and asked; now macOS's splitting adds only the commands GNU's does not have, so it is allowed with no limit reached
+test('B4 r5: a 74 KB script five finds deep is read once per level: allowed with no limit reached', () => {
+  const nest = (n, s, wrap) => { for (let i = 0; i < n; i++) s = wrap(s); return s; };
+  assert.deepEqual(decides(nest(5, `echo ${'y'.repeat(74 * 1024)}`, (x) => `find . -exec sh -c ${q(x)} \\;`), 'allow'), []);
+});
+
+// ---- run 20261207-1645-6974, review round 6
+// B3 r6 (run 20261207-1645-6974, review round 6): Before, a find run directly by a find (B3 r5) was read again at each level with no work
+// budget spent, past the depth limit every word of the finds around it was checked against the run state again at each level, and each cp
+// destination was looked up again each time it was read, so seven finds run directly around 500,000 words, or six whose innermost runs cp
+// 115,000 times (2 MB), took 9-16 s in classify() and 16-37 s in the hook (past its 15 s) before the force push after them was denied; now
+// reading a find again spends the budget (one unit per 32 words) and stops once it is spent, a starting point is checked once per command
+// and a directory looked up once per call, so both are denied as the force push within 10 s. A find the budget leaves unread counts as
+// deleting from every path its words name, so one in a script after a blowup that deletes from the run state by a name relative to a cd
+// (only classify() follows cd) is still denied, as before. Two parts are pinned without a clock too: a starting point repeated 20,000 times
+// is looked up once, so the find is allowed with no limit reached (before: an ask at the work budget), and six finds run directly around
+// 150,000 words spend the budget by being read again alone, so their classification is cut short (before: allowed, read again for free).
+// The forms are built in code
+test('B3 r6: seven finds run directly around 500,000 words or six around 115,000 cp commands, then a force push, are denied within 10 s; an unread find still counts as deleting', (t) => {
+  const nested = (n, s) => `${'find . -exec '.repeat(n)}${s} ${Array.from({ length: n }, (_, i) => (i < n - 1 ? `';${i}'` : "';'")).join(' ')}`;
+  for (const [name, command] of [['seven finds run directly around 500,000 words', `${nested(7, `echo ${'w '.repeat(500000)}`)}; ${PUSH_MAIN}`],
+    ['six finds run directly around 115,000 cp commands', `${nested(6, `${"cp a b ';q' -exec ".repeat(115000)}true`)}; ${PUSH_MAIN}`]]) {
+    for (const c of [ctx, noRun]) assert.deepEqual(timed(t, name, command, c), FP, name);
+  }
+  const E = '\\;', cd = (s) => `cd .git && find . -maxdepth 0 -exec sh -c ${q(`${BOMB}; f; ${s}`)} ${E}`;
+  assert.deepEqual(['find make-it-ship -delete', `find . -exec rm -rf make-it-ship ${E}`, `find . -exec cp --target-directory=make-it-ship x ${E}`,
+    "find . -exec find make-it-ship -delete ';x' ';'"].flatMap((s) => decides(cd(s), MANAGED, ['work budget'])), []);
+  assert.deepEqual([...decides(`find ${'a '.repeat(20000)}-delete`, 'allow'), ...decides(nested(6, `echo ${'w '.repeat(150000)}`), 'ask', ['work budget'])], []);
+});
+
+// B3 r7 (run 20261207-1645-6974, review round 7): Before, a find of under 32 words was read again for free (its length >> 5 is 0), so many
+// short nests spent no budget and a crafted text past 7 MB took the hook past 15 s; now each re-read spends at least one unit, so the budget
+// runs out and the scan decides (the force push after them is still denied). And once the budget is spent, a find run directly that is not
+// read counted only its -fprint files, so its cp -r x/.git <folder> was asked where 2e9a638 denied it; now a word of it named .git or
+// commondir counts as a write (the stricter choice, as Q34 is for the run state). Built in code, as the U1 r2 test says
+// B3 r8 (run 20261207-1645-6974, review round 8): Before, the nests spent the work budget, which a blowup spends too; now re-reads spend
+// a budget of their own (50,000), 42 units a nest, so 1,500 nests pass it with both 1 + (63,000) and stay short of it with either removed
+// (42,000 or 21,000); and a blowup no longer leaves the find after it unread, so the unread find is now one past the find budget (d is no
+// folder: the word rule decides; the blowup's form, which needs an existing folder now, is in policy-settings.test.mjs)
+test('B3 r7: short nested finds spend the work budget when read again, and a find left unread past the budget still writes what it names .git', () => {
+  const nest = (n) => `${'find . -exec '.repeat(n)}true${" ';x'".repeat(n)}`, many = (k) => Array(k).fill(nest(5)).join('; ');
+  const bad = [...decides(`${many(1500)}; ${PUSH_MAIN}`, FP, ['work budget']),
+    ...decides(`${many(6000)}; find . -exec find . -exec cp -r x/.git d ';x' ';'`, GIT_FILE, ['work budget'])];
+  assert.deepEqual(bad, []);
+});
+
+// n2 r6 (run 20261207-1645-6974, review round 6): Before, a find's starting points left out every word that starts with ( or !, so a path such
+// as (x/../<state>, which bfs and GNU's find read as a path, passed classify() with -rm or -delete in both guard states (the scan denied it);
+// now only a word that is ( or ! is an operator, so these are denied everywhere, and ( and ! alone keep their decisions. Paths assembled here
+test('n2 r6: a starting point that starts with ( or ! and names the run state is denied everywhere; ( and ! alone stay operators', () => {
+  const S = ['.git', 'make-it-ship'].join('/');
+  const bad = [`find '(x/../${S}' -rm`, `find '!y/../${S}' -delete`].flatMap((cmd) => deniedEverywhere(cmd, MANAGED));
+  for (const cmd of [`find . \\( -name ${S} \\) -rm`, `find . ! -name ${S} -delete`]) bad.push(...decides(cmd, 'allow'));
+  assert.deepEqual(bad, []);
+});
+
+// ---- run 20261207-1645-6974, review round 8
+// B3 r8 (run 20261207-1645-6974, review round 8): Before, what a cut left unread counted only its whole words named .git or commondir, and
+// only for a find past the work budget: a find's script left unread past the work budget (after a blowup), a find's script inside a find
+// the budget cut (a script is one word) and a find seven levels deep (quality o2, security n2) wrote cp x/.git d with no deny, asked in
+// both guard states; now each of the three cuts counts such words, a script's split as the scan splits a segment (d is no folder here: the
+// word rule decides). Re-reads spend a budget of their own now, so a find budget spent by six finds around 30,000 cp commands and then the
+// work budget spent by a G22 form add up: their force push is denied within 10 s. Built in code, as the U1 r2 test says. Ledger r11 (run
+// 20261207-1645-6974, review round 11): a find's script is read from MORE now, not the work budget, so the first form spends MORE (a blowup in
+// an earlier find's script) where a blowup before it spent the work budget
+test('B3 r8: a script or a find a cut leaves unread writes what its words name .git, and the find budget and the work budget spent one after the other stay within 10 s', (t) => {
+  const nested = (n, s) => `${'find . -exec '.repeat(n)}${s} ${Array.from({ length: n }, (_, i) => (i < n - 1 ? `';${i}'` : "';'")).join(' ')}`;
+  const many = Array(6000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; ');
+  const bad = [...decides(`find . -exec sh -c ${q(`${BOMB}; f`)} ';'; find . -exec sh -c 'cp x/.git d' ';'`, GIT_FILE, ['work budget']),
+    ...decides(`${many}; find . -exec find . -exec sh -c 'cp x/.git d' ';x' ';'`, GIT_FILE, ['work budget']),
+    ...decides(nested(7, 'cp -r x/.git d'), GIT_FILE, ['depth limit']), ...decides(nested(7, "sh -c 'cp x/.git d'"), GIT_FILE, ['depth limit'])];
+  assert.deepEqual(bad, []);
+  const drain = `g(){ f ${'"$@" '.repeat(240)}; }; f(){ tee ${'"$@" '.repeat(240)}; }; g ${'x'.repeat(10000)}`;
+  const name = 'six finds run directly around 30,000 cp commands, then 240 × 240 "$@" with a 10,000-character argument';
+  for (const c of [ctx, noRun]) assert.deepEqual(timed(t, name, `${nested(6, `${"cp a b ';q' -exec ".repeat(30000)}true`)}; ${drain}; ${PUSH_MAIN}`, c), FP, name);
+});
+
+// ---- run 20261207-1645-6974, review round 9
+// B3 r9 (run 20261207-1645-6974, review round 9): Before, a find with a find the find budget cut among what it runs looked each distinct path
+// up from LOOKS, one a path whatever the lookup cost (B3 r8b), and a lookup walks up each missing directory, each step working on the whole
+// path: a .git write, 400 five-level finds of 256 words, a cd into 1,000 missing levels and a find of 1,000 paths (244 KB), and 6,000 short
+// nests with a find run by a find on 10 paths of 20,000 missing levels or on one of 40,000, then a force push (0.9 and 0.6 MB), took 14-39 s
+// in classify() and longer in the hook (past its 15 s: no decision printed in either guard state); now each lookup spends real()'s units
+// from LOOKS, so each is decided within 10 s with the deny its text holds. Built in code, as the U1 r2 test says
+test('B3 r9: lookups after a find the find budget cut spend units by their cost: deep paths after nests are decided within 10 s with the deny their text holds', (t) => {
+  const nests = (n, w) => Array(n).fill(`${'find . -exec '.repeat(5)}true${' a'.repeat(w)}${" ';x'".repeat(5)}`).join('; ');
+  const us = Array.from({ length: 1000 }, (_, i) => `u${i}`).join(' '), deep = (n, d) => Array.from({ length: n }, (_, i) => `p${i}/${'a/'.repeat(d)}z`).join(' ');
+  for (const [name, command, want] of [
+    ['a .git write, 400 finds of 256 words, a cd into 1,000 missing levels and a find of 1,000 paths', `printf x > sub/.git; ${nests(400, 256)}; cd ${Array(1000).fill('q').join('/')}; find . -exec find . ';x' ';' ${us}`, GIT_FILE],
+    ['6,000 nests, a find run by a find deleting 10 paths of 20,000 missing levels, a force push', `${nests(6000, 0)}; find . -exec find ${deep(10, 20000)} -delete ';x' ';'; ${PUSH_MAIN}`, FP],
+    ['6,000 nests, a find run by a find on a path of 40,000 missing levels, a force push', `${nests(6000, 0)}; find . -exec find ${'a/'.repeat(40000)}a ';x' ';'; ${PUSH_MAIN}`, FP]]) {
+    for (const c of [ctx, noRun]) assert.deepEqual(timed(t, name, command, c), want, name);
+  }
+});
+
+// n1 r9 (run 20261207-1645-6974, review round 9, from the quality review): Before, a script past five levels of finds wrote nothing, so six
+// finds around sh -c 'cp x/.git d' asked at the depth limit in both guard states (seven denied: the seventh find's words count, B3 r8); now
+// the unread script's words named .git or commondir count as writes too, and a script without such a word still asks
+test('n1 r9: six finds around a script that copies x/.git are denied at the depth limit, as seven are; a harmless script there still asks', () => {
+  const nested = (n, s) => `${'find . -exec '.repeat(n)}${s} ${Array.from({ length: n }, (_, i) => (i < n - 1 ? `';${i}'` : "';'")).join(' ')}`;
+  assert.deepEqual([...decides(nested(6, "sh -c 'cp x/.git d'"), GIT_FILE, ['depth limit']), ...decides(nested(6, "sh -c 'echo ok'"), 'ask', ['depth limit'])], []);
+});
+
+// ---- run 20261207-1645-6974, review round 10: work that grows with a count times a length the command chooses (D-20261210-9ad0 (2)). Each
+// timed form took 10-28 s in classify() at a load of 4-5 before its fix (the sizes are chosen so), and is decided within 10 s with the deny its
+// text holds, with and without a run; one test per form, so a run before the fix shows each. Built in code, as the U1 r2 test says
+const levels = (n) => Array(n).fill('q').join('/'), words = (n, p = 'u') => Array.from({ length: n }, (_, i) => `${p}${i}`).join(' ');
+const nestsW = (n, w) => Array(n).fill(`${'find . -exec '.repeat(5)}true${' a'.repeat(w)}${" ';x'".repeat(5)}`).join('; ');
+for (const [site, why, name, command, want] of [
+  // S1: every path a run-state check reads was resolved against the shell's directory and tested in three forms
+  ['S1', 'a cut find\'s words', 'a cut find of 30,000 words below a cd into 20,000 levels, a force push', () => `${nestsW(400, 256)}; cd ${levels(20000)}; find . -exec find . ';x' ';' ${words(30000)}; ${PUSH_MAIN}`, FP],
+  ['S1', 'a cut find\'s words after a .git write', 'a .git write, then the same', () => `printf x > sub/.git; ${nestsW(400, 256)}; cd ${levels(20000)}; find . -exec find . ';x' ';' ${words(30000)}`, GIT_FILE],
+  ['S1', 'redirects', '30,000 redirects below a cd into 2,500 levels, a force push', () => `cd ${levels(2500)}; echo ${words(30000, '>u')}; ${PUSH_MAIN}`, FP],
+  // S2: each cd resolved the whole directory again in both readings
+  ['S2', 'cd steps', '25,000 cd steps of one level, a force push', () => `${'cd a; '.repeat(25000)}${PUSH_MAIN}`, FP],
+  // S3: each path tee writes and each target of rm -rf was resolved against the shell's directory also past the work budget
+  ['S3', 'tee', 'tee of 30,000 paths below a cd into 2,500 levels, a force push', () => `cd ${levels(2500)}; tee ${words(30000)}; ${PUSH_MAIN}`, FP],
+  ['S3', 'rm -rf', 'rm -rf of 60,000 paths below a cd into 2,500 levels, a force push', () => `cd ${levels(2500)}; rm -rf ${words(60000)}; ${PUSH_MAIN}`, FP],
+  // S4: every command after a cd looked the shell's directory up, for a mis command that reads stored commands
+  ['S4', 'commands after a cd', 'a cd into a 1 MB name, 300,000 commands, a force push', () => `cd ${'a'.repeat(1e6)}; ${'true; '.repeat(300000)}${PUSH_MAIN}`, FP],
+  // S5: each cp looked its destination up as a folder below the shell's directory
+  ['S5', 'cp below a cd', '30,000 cp below a cd into 2,500 missing levels, a force push', () => `cd ${levels(2500)}; ${Array.from({ length: 30000 }, (_, i) => `cp a b${i}`).join('; ')}; ${PUSH_MAIN}`, FP],
+  // S6: each source of a cp into a folder was joined to it
+  ['S6', 'cp into a folder', 'cp of 20,000 sources into a folder of 2,500 levels, a force push', () => `cp ${'a '.repeat(20000)}${'x/'.repeat(2500)}; ${PUSH_MAIN}`, FP],
+  // S8 (site iv): mis gbrain import looked the files it names up with no budget
+  ['S8', 'mis gbrain import', 'mis gbrain import of a path of 40,000 levels, a force push', () => `mis gbrain import ${'a/'.repeat(40000)}a; ${PUSH_MAIN}`, FP],
+  // S10-S12, the parser: each unclosed function definition was read on to the end, each heredoc's command searched for among all commands,
+  // each $( with no ) after it in a double-quoted word read on to its end
+  ['S10', 'function definitions', '50,000 unclosed function definitions, a force push', () => `${'f(){ '.repeat(50000)}; ${PUSH_MAIN}`, FP],
+  ['S11', 'heredocs', '130,000 heredocs, a force push', () => `${':<<A\nA\n'.repeat(130000)}${PUSH_MAIN}`, FP],
+  ['S12', '$( in double quotes', '250,000 $( in a double-quoted word, a force push', () => `echo "${'$('.repeat(250000)}"; ${PUSH_MAIN}`, FP],
+  // S13: mis start looked for --input and --plan once per word; S14: each $X word was looked for among the command's assignments; S15: each
+  // page of mis canary was resolved against its URL, though ten are shown
+  ['S13', 'mis start', 'mis start with 100,000 words, a force push', () => `mis start ${'a '.repeat(100000)}; ${PUSH_MAIN}`, FP],
+  ['S14', 'empty assignments', '300,000 empty assignments before 25,000 $X words, a force push', () => `${'A= '.repeat(300000)}cmd ${'$X '.repeat(25000)}; ${PUSH_MAIN}`, FP],
+  ['S15', 'mis canary', 'mis canary with 100,000 pages of a 700 KB URL, a force push', () => `mis canary https://example.com/${'a'.repeat(700000)} --pages ${words(100000, '/p').replaceAll(' ', ',')}; ${PUSH_MAIN}`, FP]]) {
+  test(`${site} r10 (${why}): ${name}: decided within 10 s with its deny, with and without a run`, (t) => {
+    const cmd = command();
+    for (const c of [ctx, noRun]) assert.deepEqual(timed(t, name, cmd, c), want, name);
+  });
+}
+
+// S6 r10, the scan: each source of a cp into a folder ending in / was joined to it before the scan's first deny (16,001 sources into a folder
+// of 4,000 levels: 12 s and 2.6 GB; 20,001 into one of 5,000 ran out of memory, so no decision at all)
+test('S6 r10 (the scan): cp of 16,001 sources, the last x/.git, into a folder of 4,000 levels is denied by the scan within 10 s', (t) => {
+  const at = performance.now(), r = denyScan(`cp ${'a '.repeat(16000)}x/.git ${'x/'.repeat(4000)}`, 'feature'), ms = Math.round(performance.now() - at);
+  t.diagnostic(`the scan: ${ms} ms`);
+  assert.ok(ms < 10000, `${ms} ms`);
+  assert.deepEqual(r, GIT_FILE);
+});
+
+// S7 r10 (site ii): Before, reading a find again spent one unit and one per 32 words whatever their length, so a word of 2 MB inside five
+// finds was read again 30 times for 30 units (allowed, no limit reached), and the words a cut leaves unread were split by characters on that
+// charge (4.9 MB took 6 s in the hook); now a re-read spends one more unit per 1,024 characters, so this form spends the find budget and is
+// asked at the work budget. A form that took past 10 s before is past 12 MB, too costly here: the sweep (bombScripts) records it
+test('S7 r10: re-reading a find spends its characters too: five finds around a 2 MB word reach the work budget', () => {
+  const nested = (n, s) => `${'find . -exec '.repeat(n)}${s} ${Array.from({ length: n }, (_, i) => (i < n - 1 ? `';${i}'` : "';'")).join(' ')}`;
+  assert.deepEqual(decides(nested(5, `echo ${'w'.repeat(2 << 20)}`), 'ask', ['work budget']), []);
+});
+
+// S16 r10: Before, the scan's walk capped the words it reads again after -- or --text, not their characters, so eight -- before a word of
+// 100 KB read it 16 times under the cap (a million plain words before a thousand -- took 2.8 s); now their characters count too, against
+// eight times the text's: past that it denies as past the word cap (before: no deny)
+test('S16 r10: the scan counts the characters it reads again after -- as well as the words', () => {
+  assert.match(denyScan(`x ${'-- '.repeat(8)}git push o ${'a'.repeat(1e5)}`, 'feature').reason, /too many -- or --text words/);
+});
+
+// S6 r10: once JOINS is spent a plain source name is kept alone, which is all the .git rule reads: cp of 200,001 sources, one x/.git, into a
+// folder of 400 levels (160 MB joined) is still denied as a .git write, cut short at the work budget
+test('S6 r10: cp of many sources with x/.git into a long folder is denied as a .git write once JOINS is spent', () => {
+  assert.deepEqual(decides(`cp ${'a '.repeat(200000)}x/.git ${'x/'.repeat(400)}`, GIT_FILE, ['work budget']), []);
+});
+
+// S1 r10 (from this round's lost-deny check against 035b9ee): every run-state pattern needs a segment ending in .git and one that is make-it-ship,
+// so paths that only hold the name (make-it-ship-0 …) are tested as written once the lookup budget is spent, and a directory of a real length is
+// resolved against with no budget: 4,000 such paths below a cd into 20,000 levels and .git spent PATHS before, and the run-state delete after them,
+// relative to that cd or after an absolute cd into the repository's .git, was asked where 035b9ee denied it (in 4 s)
+test('S1 r10: a run-state delete after 4,000 paths named like the run state below a long .git directory is denied, relative or after an absolute cd', () => {
+  const pre = `cd ${levels(20000)}/.git; rm ${words(4000, 'make-it-ship-')}`;
+  assert.deepEqual([...decides(`${pre}; cd .git; rm -rf make-it-ship`, MANAGED, ['work budget']), ...decides(`${pre}; cd ${REPO}/.git; rm -rf make-it-ship`, MANAGED, ['work budget'])], []);
+});
+
+// S1 r10: the segment filter is order-aware (the name after a .git segment), so a repository below a folder named make-it-ship (this one is) keeps
+// it: 4,000 paths named make-it-ship-N, 4,000 plain ones, or 4,000 ending in .git below a cd into a long directory under such a folder, then a
+// run-state delete relative to cd .git, are denied as 035b9ee denied them (in 4-7 s), not asked once PATHS is spent
+// r10b (run 20261207-1645-6974, the session after review round 10, concern 1 of the round 10 report): Before, past PATHS a path was tested
+// as written only, so 4,000 paths below a cd into a.git/ and 20,000 levels spent PATHS and the run-state delete after cd .git was asked where
+// 035b9ee denied it (in 4 s); now past PATHS a path whose forms may hold the run state (a segment ending in .git, then the name) counts as it
+test('r10b: past PATHS a path that may be the run state counts as it: a run-state delete after 4,000 paths below a cd into a.git/ is denied', () => {
+  assert.deepEqual(decides(`cd ${REPO}/a.git/${levels(20000)}; rm ${words(4000, 'make-it-ship/u')}; cd .git; rm -rf make-it-ship`, MANAGED, ['work budget']), []);
+});
+
+test('S1 r10: in a repository below a folder named make-it-ship, a run-state delete after 4,000 paths below a long directory is denied', () => {
+  const R = '/work/make-it-ship/repo', bad = [], tail = '; cd .git; rm -rf make-it-ship';
+  for (const pre of [`cd ${levels(20000)}/.git; rm ${words(4000, 'make-it-ship-')}`, `cd ${levels(20000)}/.git; rm ${words(4000)}`,
+    `cd ${R}/make-it-ship/${levels(20000)}; rm ${words(4000).replace(/ /g, '.git ')}.git`]) {
+    for (const c of [ctx, noRun]) {
+      const r = classifyAt({ tool_name: 'Bash', tool_input: { command: pre + tail }, cwd: R }, { ...c, repoRoot: R });
+      if (!isDeepStrictEqual(r, MANAGED)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${pre.slice(-40)} → ${JSON.stringify(r).slice(0, 120)}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+// R3 r11 (run 20261207-1645-6974, review round 11): Before, names() normalized each word it read past the work budget, and Node's normalize
+// reads the text again for each leading .. segment, so after a blowup cd ../ repeated 350,000 times took past 10 s in classify() (500,000: no
+// decision within 15 s in the hook) where 035b9ee denied the force push after it in 0.2-0.8 s; now a word longer than LONG is read as written,
+// which can only make names() hold more
+test('R3 r11: a blowup, cd ../ repeated 350,000 times and a force push are decided within 10 s with the deny, with and without a run', (t) => {
+  const cmd = `${BOMB}; f; cd ${'../'.repeat(350000)}; ${PUSH_MAIN}`;
+  for (const c of [ctx, noRun]) assert.deepEqual(timed(t, 'a blowup, cd ../ 350,000 times, a force push', cmd, c), FP);
+});
+
+// S2 r11 (run 20261207-1645-6974, review round 11, the first reading): Before, every relative cd target was appended to the shell's directory
+// as written, so after cd ./ repeated 500,000 times each later path was resolved against a 1 MB directory, while its lookup was charged for
+// the short path it resolves to: 20,000 paths took 16 s in classify() where 035b9ee denied the force push after them in 0.4 s; now a target
+// that is not plain names is resolved as 035b9ee resolved every cd target
+test('S2 r11: cd ./ repeated 500,000 times, rm of 20,000 paths and a force push are decided within 10 s with the deny, with and without a run', (t) => {
+  const cmd = `cd ${'./'.repeat(500000)}; rm ${words(20000, 'a')}; ${PUSH_MAIN}`;
+  for (const c of [ctx, noRun]) assert.deepEqual(timed(t, 'cd ./ 500,000 times, rm of 20,000 paths, a force push', cmd, c), FP);
+});
+
+// JOINS r11 (run 20261207-1645-6974, review round 11): JOINS bounds the paths a copy into a folder joins (S6 r10): without it, or with the folder
+// joined before it is checked, 2,000 scp of 100 sources into a folder of 400 KB that a variable names took 26-34 s in classify() (each copy
+// joined anew; memory stays at a copy's joins), where now the joins stop at JOINS and the force push after them is denied at once
+test('JOINS r11: 2,000 scp of 100 sources into a 400 KB folder a variable names, then a force push, are decided within 10 s with the deny', (t) => {
+  const cmd = `D=${'x/'.repeat(200000)}; ${`scp ${'a '.repeat(100)}$D; `.repeat(2000)}${PUSH_MAIN}`;
+  for (const c of [ctx, noRun]) assert.deepEqual(timed(t, '2,000 scp of 100 sources into a 400 KB folder, a force push', cmd, c), FP);
+});
+
+// r14 (run 20261207-1645-6974, the session after review round 13): Before, a find script whose parse threw spent nothing (the parse throws
+// before commandsOf charges MORE), so the same script, read again in each of 26 calls of a function (findRuns, then the .git rules), threw 26
+// times and more: the force push after them took 14.3-16.2 s in the hook (past its 15 s in 3 of 4 runs) where 035b9ee denied it in 0.15 s;
+// now a throw spends what is left of MORE, so the scripts after it in that pass are left unread at once
+test('r14: 26 calls of a function whose find script throws on parse, then a force push, are decided within 10 s with the deny', (t) => {
+  const cmd = `f(){ find . -exec find . -exec sh -c 'echo $(${':;'.repeat(150000)})' ';x' ';'; }; ${'f; '.repeat(26)}${PUSH_MAIN}`;
+  for (const c of [ctx, noRun]) assert.deepEqual(timed(t, '26 calls of a throwing find script, a force push', cmd, c), FP);
+});
+
+// r14: a find script that throws on parse is left unread as past MORE, so its words named .git or commondir count as writes (execTargets'
+// catch; without it, the throw there is an ask of that command alone: 035b9ee, which never read find scripts, allowed this form)
+test('r14: a find script that throws on parse and copies x/.git into a folder is denied as a .git write', () => {
+  const r = classifyAt(bash(`find . -exec sh -c 'echo $(${':;'.repeat(150000)}); cp -r x/.git realdir' ';'`), noRun);
+  assert.deepEqual(r, GIT_FILE);
 });

@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs';
+import { readFileSync, mkdtempSync, symlinkSync, writeFileSync, chmodSync, existsSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { makeRepo, write, git, mis, gitShim, GUARD, ROOT } from '../helpers.mjs';
 import { createRun } from '../../scripts/lib/state.mjs';
 import { classify } from '../../scripts/lib/policy.mjs';
@@ -591,7 +591,8 @@ test('G22: in a run with plan approval on, a classification cut short on text ho
 // shown with it off)
 test('run L Q21: a write of a file named .git or commondir is denied with the guard off and on; writes to .git/config and hooks and git config core.fsmonitor ask only with it on', () => {
   const dir = makeRepo(), file = (tool_name, p) => ({ hook_event_name: 'PreToolUse', tool_name, tool_input: { file_path: join(dir, p), content: 'x' }, cwd: dir });
-  const GIT_FILE = "make-it-ship: writing a file named .git or commondir is not allowed: it points git and mis at another git directory, so mis would write that repository's run state";
+  // qN2 (run 20261207-1645-6974): the message names a file or folder and says to run it yourself if you meant it
+  const GIT_FILE = "make-it-ship: writing a file or folder named .git or commondir is not allowed: it points git and mis at another git directory, so mis would write that repository's run state; if you meant it, run it yourself";
   for (const [state, h] of offOn()) {
     for (const input of [file('Write', 'sub/.git'), bash(dir, "printf 'gitdir: ../victim/.git\\n' > sub/.git"), bash(dir, 'ln -s ../victim/.git sub/.git'),
       file('Write', '.git/commondir'), file('Write', 'sub2/commondir'), bash(dir, "printf '../victim/.git\\n' > sub/.git/commondir")]) {
@@ -606,4 +607,121 @@ test('run L Q21: a write of a file named .git or commondir is denied with the gu
     }
     if (state === 'off') assert.deepEqual(traced(h).filter((e) => e.decision === 'ask').map((e) => e.shown), [false, false, false, false]);
   }
+});
+
+// L8, m9 (run 20261207-1645-6974): Before, a freeze or a debug scope set in a repository held only while the session's repository was that
+// one, so a session whose cwd was a repository nested in it had neither, and session start named neither; now each holds, with the guard
+// off and on, while the session cwd's real path is the root it was set in or inside it, and a repository outside it stays unaffected
+test('L8, m9: a freeze and a debug scope hold in a session whose cwd is a repository nested in the one they were set in, not in a repository outside it; session start agrees', () => {
+  const dir = makeRepo({ 'src/a.js': '' }), nested = join(dir, 'vendor', 'lib'), other = makeRepo({ 'b.js': '' });
+  assert.equal(spawnSync('git', ['init', '-q', nested]).status, 0);
+  write(nested, { 'src/x.js': '' });
+  const alias = join(mkdtempSync(join(tmpdir(), 'mis-alias-')), 'lib');
+  symlinkSync(nested, alias);
+  const edit = (h, cwd, p) => run({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: p }, cwd }, { MIS_STATE_HOME: h }).out;
+  const start = (h, cwd) => {
+    const env = { ...process.env, MIS_STATE_HOME: h, CLAUDE_CONFIG_DIR: newHome(), MIS_CLAUDE_MEM_DB: join(h, 'none.db') };
+    for (const k of ['NODE_TEST_CONTEXT', 'MIS_TEAM_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PROJECT_DIR', 'CLAUDE_PLUGIN_ROOT', 'MIS_UPDATE_SOURCE']) delete env[k];
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'hooks.mjs'), 'SessionStart'], { input: JSON.stringify({ source: 'startup', cwd }), encoding: 'utf8', env });
+    return JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+  };
+  const target = join(nested, 'src', 'x.js'), FROZEN = `Edits are frozen to ${dir}/src: Write/Edit outside it are denied`;
+  for (const [state, h] of offOn()) {
+    assert.equal(mis(dir, ['freeze', 'src'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    for (const cwd of [dir, nested, join(nested, 'src'), alias]) assert.equal(edit(h, cwd, target)?.permissionDecision, 'deny', `guard ${state}, cwd ${cwd}`);
+    for (const cwd of [nested, alias]) assert.ok(start(h, cwd).includes(FROZEN), `guard ${state}: session start in ${cwd}`);
+    assert.equal(edit(h, other, join(other, 'b.js')), null, `guard ${state}: a repository outside it is not frozen`);
+    assert.ok(!start(h, other).includes('Edits are frozen'), `guard ${state}: no freeze line outside it`);
+    assert.equal(mis(dir, ['unfreeze'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    assert.equal(mis(dir, ['debug', 'scope', 'src'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    for (const cwd of [nested, alias]) {
+      const out = edit(h, cwd, target), last = traced(h).at(-1);
+      // with the guard off the ask is not shown, only traced
+      assert.deepEqual([out?.permissionDecision ?? null, last.decision, last.shown ?? true, /outside the debug scope/.test(last.reason)], [state === 'on' ? 'ask' : null, 'ask', state === 'on', true], `guard ${state}, cwd ${cwd}`);
+    }
+    assert.match(start(h, nested), new RegExp(`A debug scope is set \\(${dir}/src\\): the guard ${state === 'on' ? 'asks' : 'is off, so nothing asks'} before Write/Edit outside it`));
+    assert.equal(edit(h, other, join(other, 'b.js')), null, `guard ${state}: a repository outside it gets no debug scope`);
+    assert.notEqual(traced(h).at(-1).decision, 'ask', `guard ${state}: not even an unshown ask outside it`);
+    assert.ok(!start(h, other).includes('debug scope is set'), `guard ${state}: no debug-scope line outside it`);
+  }
+});
+
+// L8 r1 (run 20261207-1645-6974, review round 1): Before, the guard compared the session cwd's real path in the case it was written in with
+// the root a freeze or a debug scope was set in, so on a volume that ignores case (macOS by default) a cwd naming that repository in another
+// case had neither and a write outside the freeze passed; now both sides are compared in the case the volume keeps. Skipped where the volume
+// keeps case apart (Linux CI): the path in another case does not exist there. L8 r2 (run 20261207-1645-6974, review round 2): Before, the
+// written path kept that case too, so in such a cwd a write inside the frozen folder was denied and one inside the debug scope asked; now
+// policy.mjs compares the written path and the folder in the case the volume keeps, so neither does (the trace shows no ask with the guard off)
+test('L8 r1: a freeze and a debug scope hold, with the guard off and on, in a session whose cwd names their repository in another case; session start agrees', (t) => {
+  const dir = makeRepo({ 'src/a.js': '' }), flipped = join(dirname(dir), basename(dir).replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())));
+  if (!existsSync(flipped)) return t.skip('the volume keeps case apart: the repository path in another case does not exist');
+  const edit = (h, cwd, f = 'outside.js') => run({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(cwd, f) }, cwd }, { MIS_STATE_HOME: h }).out;
+  const inside = (h, cwd) => { const out = edit(h, cwd, join('src', 'a.js')); return [out, traced(h).at(-1).decision]; };
+  const start = (h, cwd) => {
+    const env = { ...process.env, MIS_STATE_HOME: h, CLAUDE_CONFIG_DIR: newHome(), MIS_CLAUDE_MEM_DB: join(h, 'none.db') };
+    for (const k of ['NODE_TEST_CONTEXT', 'MIS_TEAM_ID', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PROJECT_DIR', 'CLAUDE_PLUGIN_ROOT', 'MIS_UPDATE_SOURCE']) delete env[k];
+    const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'hooks.mjs'), 'SessionStart'], { input: JSON.stringify({ source: 'startup', cwd }), encoding: 'utf8', env });
+    return JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+  };
+  for (const [state, h] of offOn()) {
+    assert.equal(mis(dir, ['freeze', 'src'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    for (const cwd of [dir, flipped]) {
+      const out = edit(h, cwd);
+      assert.deepEqual([out?.permissionDecision, /edits are frozen/.test(out?.permissionDecisionReason)], ['deny', true], `guard ${state}, cwd ${cwd}`);
+      assert.deepEqual(inside(h, cwd), [null, 'allow'], `guard ${state}, cwd ${cwd}: a write inside the frozen folder`);
+      assert.ok(start(h, cwd).includes('Edits are frozen to'), `guard ${state}: session start in ${cwd}`);
+    }
+    assert.equal(mis(dir, ['unfreeze'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    assert.equal(mis(dir, ['debug', 'scope', 'src'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    for (const cwd of [dir, flipped]) {
+      const out = edit(h, cwd), last = traced(h).at(-1);
+      // with the guard off the ask is not shown, only traced
+      assert.deepEqual([out?.permissionDecision ?? null, last.decision, last.shown ?? true, /outside the debug scope/.test(last.reason)], [state === 'on' ? 'ask' : null, 'ask', state === 'on', true], `guard ${state}, cwd ${cwd}`);
+      assert.deepEqual(inside(h, cwd), [null, 'allow'], `guard ${state}, cwd ${cwd}: a write inside the debug scope`);
+      assert.match(start(h, cwd), /A debug scope is set/, `guard ${state}: session start in ${cwd}`);
+    }
+  }
+});
+
+// L8 r2 (run 20261207-1645-6974, review round 2, the session): the frozen folder and a debug-scope entry are compared in the case the volume
+// keeps, but never through a link made after they were set: when src is later replaced by a link to another folder, a write through it
+// lands outside the folder that was frozen or scoped, so it is still denied (freeze) and still asked (debug scope), with the guard off and on
+test('L8 r2: a frozen folder or a debug-scope entry later replaced by a link to another folder: a write through the link is still denied or asked', () => {
+  const dir = makeRepo({ 'src/a.js': '' }), other = mkdtempSync(join(tmpdir(), 'mis-elsewhere-')), src = join(dir, 'src'), kept = join(dir, 'src-kept');
+  const edit = (h) => run({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(src, 'x.js') }, cwd: dir }, { MIS_STATE_HOME: h }).out;
+  const swap = () => { renameSync(src, kept); symlinkSync(other, src); };
+  const back = () => { rmSync(src); renameSync(kept, src); };
+  for (const [state, h] of offOn()) {
+    assert.equal(mis(dir, ['freeze', 'src'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    swap();
+    try {
+      const out = edit(h);
+      assert.deepEqual([out?.permissionDecision, /edits are frozen/.test(out?.permissionDecisionReason)], ['deny', true], `guard ${state}: a write through the link`);
+    } finally { back(); }
+    assert.equal(mis(dir, ['unfreeze'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    assert.equal(mis(dir, ['debug', 'scope', 'src'], { env: { MIS_STATE_HOME: h } }).code, 0);
+    swap();
+    try {
+      const out = edit(h), last = traced(h).at(-1);
+      assert.deepEqual([out?.permissionDecision ?? null, last.decision, /outside the debug scope/.test(last.reason)], [state === 'on' ? 'ask' : null, 'ask', true], `guard ${state}: a write through the link`);
+    } finally { back(); }
+    assert.equal(mis(dir, ['debug', 'scope', '--clear'], { env: { MIS_STATE_HOME: h } }).code, 0);
+  }
+});
+
+// B2 (run 20261207-1645-6974): Before, a run state the guard could not read made context() "not a git repository": no branch, no run and no
+// push scan. Since O1 another repository's state root is such a case, so with the guard off a force push to main from a repository whose
+// .git/commondir names another repository's git directory would pass; now the guard reads the branch and the repository on its own and
+// counts the run state it cannot read as an active run (fail closed)
+test('B2: on main in a repository whose commondir is another repository\'s, the force pushes that need the branch stay denied with the guard off and on, and with it on a push asks with its secret scan', () => {
+  const victim = makeRepo(), dir = makeRepo();
+  write(victim, { 'k.txt': `${FAKE.gh}\n` });
+  git(victim, 'add', '-A'); git(victim, 'commit', '-qm', 'add');
+  writeFileSync(join(dir, '.git', 'commondir'), `${join(victim, '.git')}\n`);
+  for (const [state, h] of offOn()) {
+    for (const c of ['git push --force', 'git push -f origin HEAD']) assert.equal(run(bash(dir, c), { MIS_STATE_HOME: h }).out?.permissionDecision, 'deny', `guard ${state}: ${c}`);
+  }
+  const push = run(bash(dir, 'git push origin feature')).out;
+  assert.equal(push?.permissionDecision, 'ask');
+  assert.match(push.permissionDecisionReason, /SECRET SCAN.*k\.txt:1/, 'the scan read the commits the push would send');
 });

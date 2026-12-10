@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { arEntries, inspectGltf } from '../../scripts/lib/model3d.mjs';
+import { arEntries, inspectGltf, uriFile } from '../../scripts/lib/model3d.mjs';
 import { encodePng } from '../../scripts/lib/png.mjs';
 
 const JSON_T = 0x4e4f534a, BIN_T = 0x004e4942;
@@ -213,6 +213,33 @@ test('review F3: a shape the checks miss (a uri that is an object with its own t
   assert.match(r.errors[0], /^the glTF JSON does not have the expected shape: \S/);
 });
 
+// X4 (run 20261207-1645-6974): Before, every exception the checks threw was reported under the expected-shape prefix, a buffer file that
+// cannot be read too; now only a TypeError (what the JSON's shape trips) gets it, and any other error is reported as itself
+test('X4: a relative buffer file that cannot be read (mode 000) is reported as its own error, not as an unexpected shape', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, () => {
+  const bin = join(dir, 'x4', 'locked.bin');
+  mkdirSync(dirname(bin), { recursive: true });
+  writeFileSync(bin, POS);
+  chmodSync(bin, 0o000);
+  let r;
+  try { r = inspect('x4/locked.gltf', edit((j) => { j.buffers[0].uri = 'locked.bin'; })); } finally { chmodSync(bin, 0o644); }
+  assert.deepEqual([Object.keys(r), r.ok, r.errors], [['ok', 'errors', 'bytes'], false, [`EACCES: permission denied, open '${bin}'`]]);
+});
+
+// G39 (run 20261207-1645-6974): the rule load() reads a uri that is no data: URI by, exported so that the glTF-Validator's child reads
+// the same files: a relative path, percent-decoded and resolved from the file's folder (../ included), never another scheme or an absolute path
+test('G39 uriFile: a relative uri is percent-decoded and resolved from the file\'s folder (../ too) and says whether a regular file is there; another scheme or an absolute path is not read; a bad % is bad', () => {
+  const gltf = join(dir, 'g39', 'scene', 'a.gltf');
+  mkdirSync(join(dir, 'g39', 'bin'), { recursive: true });
+  writeFileSync(join(dir, 'g39', 'bin', 'tri data.bin'), POS);
+  assert.deepEqual(uriFile(gltf, '../bin/tri%20data.bin'), { abs: join(dir, 'g39', 'bin', 'tri data.bin'), file: true });
+  assert.deepEqual(uriFile(gltf, '../bin'), { abs: join(dir, 'g39', 'bin'), file: false }, 'a folder is no file');
+  assert.deepEqual(uriFile(gltf, 'none.bin'), { abs: join(dir, 'g39', 'scene', 'none.bin'), file: false });
+  for (const uri of ['https://example.invalid/a.bin', `file://${join(dir, 'g39', 'bin', 'tri data.bin')}`, join(dir, 'g39', 'bin', 'tri data.bin'), 'data:,x', 'https://x/%zz']) {
+    assert.deepEqual(uriFile(gltf, uri), { notRead: true }, uri);
+  }
+  assert.deepEqual(uriFile(gltf, 'bin/50%gray.bin'), { bad: true });
+});
+
 // G4 (run 20261202-1705-e7f4): arEntries, the AR entry points mis 3d ar finds in a file's text (a model-viewer with ar, a Quick Look
 // link, a Scene Viewer URL) and the rules decidable from that text alone. Pure: every case is a string here.
 const ar = (text, file = 'page.html') => arEntries(text, file);
@@ -336,6 +363,16 @@ test('G4 arEntries: a Quick Look link needs a single img or picture child (WebKi
   for (const [content, file] of [['<Image src={poster} />', 'Ar.jsx'], ['{poster}', 'Ar.jsx'], ['<nuxt-img src="t.jpg" />', 'Ar.vue'], ['{{ thumb|safe }}', 'ar.html']]) {
     const r = link(content, file);
     assert.deepEqual([r.errors, messages(r.warnings)], [[], ['1: Quick Look link content has a component or an expression; it must render a single img or picture child element (WebKit)']], content);
+  }
+});
+
+// M1 (run 20261207-1645-6974): Before, PHP between a Quick Look link's children (<?php if … ?> choosing one of two images, or <?= $thumb ?>)
+// was read as text, so the two images or none gave a false single-child error; now <? makes the content an expression (a warning), as <% does
+test('M1 arEntries: a Quick Look link in an HTML page whose content holds PHP (<?php if … ?> choosing an image, or <?= $thumb ?>) only warns, as a template does', () => {
+  const warning = '1: Quick Look link content has a component or an expression; it must render a single img or picture child element (WebKit)';
+  for (const content of ['<?php if ($dark): ?><img src="d.jpg"><?php else: ?><img src="l.jpg"><?php endif; ?>', '\n  <?= $thumb ?>\n']) {
+    const r = ar(`<a rel="ar" href="m.usdz">${content}</a>`, 'ar.html');
+    assert.deepEqual([r.errors, messages(r.warnings)], [[], [warning]], content);
   }
 });
 

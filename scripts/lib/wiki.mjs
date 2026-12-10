@@ -44,7 +44,9 @@ const linksIn = (text) => [...new Set([...text.matchAll(/\[\[([^\]]+)\]\]/g)].ma
 function parse(raw) {
   const m = raw.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
   if (!m) return null;
-  const fm = {};
+  // X14 (run 20261207-1645-6974): Before, a __proto__: line with an object value became this object's prototype, and the page read its
+  // title and fields from it; now no prototype, so __proto__ is a key that nothing reads
+  const fm = { __proto__: null };
   for (const line of m[1].split('\n')) {
     const i = line.indexOf(':');
     if (i < 1) continue;

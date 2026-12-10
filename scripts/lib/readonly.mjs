@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { parseShell } from './shell.mjs';
 import { classify, realish } from './policy.mjs';
 import { guardOn, planApprovalOn } from './home.mjs';
-import { loadRun, TERMINAL } from './state.mjs';
+import { loadRun, TERMINAL, RUN_ID } from './state.mjs'; // RUN_ID: newRunId's form, as mis resume checks it
 import { loadConfig } from './config.mjs';
 
 // Any shell metacharacter (pipes, lists, redirects, substitutions, variables, escapes, groups, newlines) → no decision.
@@ -20,7 +20,9 @@ const META = /[;&|<>`$\\\n\r(){}]/;
 const PLAIN = new Set(['ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'stat', 'which', 'grep', 'rg', 'find', 'du', 'df', 'whoami', 'uname', 'echo', 'basename', 'dirname', 'realpath', 'readlink']);
 const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'blame', 'branch']);
 const GIT_BRANCH_FLAGS = new Set(['-a', '-r', '-v', '-vv', '--list', '--show-current', '--all', '--remotes', '--verbose']);
-const FIND_ACTIONS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls']);
+// B1 r5 (run 20261207-1645-6974, review round 5): Before, -rm was missing, so find . -rm was approved with no dialog; now it is here, since
+// bfs (the Bash tool's find) takes it as -delete
+const FIND_ACTIONS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-rm', '-fprint', '-fprint0', '-fprintf', '-fls']);
 
 /** One read-only command with no shell metacharacters, wrappers, assignments, redirects or heredocs. */
 export function readOnlyCommand(cmd) {
@@ -96,6 +98,19 @@ export function settingsFiles(cwd, root, managed = MANAGED_SETTINGS[process.plat
     ...project(cwd), ...(cwd === root ? [] : project(root)), ...(started && started !== cwd && started !== root ? project(started) : [])];
 }
 
+/** X11 (run 20261207-1645-6974): Before, a rule was read only up to a final * or :*, so one with a * in the middle such as
+ *  Bash(node * check *) matched nothing; now each * stands for any text (a final :* as a final *). Matched part by part, leftmost first,
+ *  never by a regular expression: a project's settings file is repository content, and a rule of many *s must not make the hook hang. */
+function ruleMatches(rule, cmd) {
+  const [first, ...rest] = rule.replace(/:\*$/, '*').split('*');
+  if (!rest.length) return cmd === first;
+  const last = rest.pop();
+  let at = first.length;
+  if (!cmd.startsWith(first)) return false;
+  for (const part of rest) { const i = cmd.indexOf(part, at); if (i < 0) return false; at = i + part.length; }
+  return cmd.length - last.length >= at && cmd.endsWith(last);
+}
+
 /** User `permissions.ask` rules for Bash in `files`. A matching rule keeps the prompt; with strict (a mis command, G41) so does a file
  *  that exists but cannot be read or parsed. */
 export function askedByUser(cmd, files, strict = false) {
@@ -108,9 +123,7 @@ export function askedByUser(cmd, files, strict = false) {
     for (const r of rules) {
       if (r === 'Bash') return true;
       const m = String(r).match(/^Bash\((.*)\)$/);
-      if (!m) continue;
-      const p = m[1].replace(/:\*$|\*$/, '');
-      if (m[1] === cmd || (p !== m[1] && cmd.startsWith(p))) return true;
+      if (m && ruleMatches(m[1], cmd)) return true;
     }
   }
   return false;
@@ -132,7 +145,6 @@ const READS = new Set(['plan set', 'plan check', 'interview add', 'decision add'
 const UNSAFE = /[;&|<>`$\\\n\r(){}~*?[\]#^]|(?:^|[ \t=])=/;
 const HEREDOC = /[ \t]<<'([A-Za-z_][A-Za-z0-9_]*)'[ \t]*$/;
 const MODES = [undefined, null, 'default', 'acceptEdits', 'bypassPermissions'];
-const RUN_ID = /^\d{8}-\d{4}-[0-9a-f]{4}$/; // newRunId's form (state.mjs), as mis resume checks it
 const OWN_MIS = fileURLToPath(new URL('../mis.mjs', import.meta.url));
 const switchOn = (read) => { try { return read(); } catch { return true; } };
 

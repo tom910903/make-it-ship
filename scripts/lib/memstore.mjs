@@ -10,14 +10,17 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { homeDir } from './home.mjs';
+import { FOREIGN_ROOT, stateRoot } from './state.mjs';
 
 export const memoryRoot = () => join(homeDir(), 'memory');
 const FILES = ['observations.jsonl', 'memories.jsonl', 'summaries.jsonl', 'memory-cursor.json'];
 const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 // git prints the common dir relative to the real directory, as stateRoot resolves it: from a link of another depth the
-// cwd's own path names another folder (G20, run 20261126-1302-1a3c)
-const commonDir = (cwd) => resolve(real(cwd), git(cwd, ['rev-parse', '--git-common-dir']));
+// cwd's own path names another folder (G20, run 20261126-1302-1a3c). O1 (run 20261207-1645-6974): Before, read on its own, so session
+// start moved the legacy files out of another repository's state root and memory went into that repository's project; now through
+// stateRoot's check, which stops at another repository's common dir (projectKey passes that error on)
+const commonDir = (cwd) => dirname(stateRoot(cwd));
 // The repository's folder: above the common dir, but in a bare repository (git prints ".") the repository itself, or
 // projectDir moves in and deletes the parent folder's own store (G28, run 20261126-1452-c604). Bare is the cwd's answer from
 // the same git call: a linked worktree of a bare repository keeps the folder above, so with a remote its first projectDir
@@ -36,12 +39,18 @@ const commonDir = (cwd) => resolve(real(cwd), git(cwd, ['rev-parse', '--git-comm
 // container worktree and a linked worktree of a bare repository read true and keep the folder above. shortcut: a git dir named
 // .git elsewhere, one under a modules folder, core.bare unset (also in a linked worktree of a bare repository whose core.bare moved
 // to config.worktree) and a session inside the git dir keep the folder above, as before; tell them apart if such layouts turn up.
+// X1 (run 20261207-1645-6974): Before, core.bare came from every config file, so a global core.bare false (~/.gitconfig) gave a linked
+// worktree of a bare repository whose core.bare moved to config.worktree its own key; now only the repository's own setting counts,
+// the local or worktree scope.
+// shortcut: a git before 2.26 has no --show-scope (a separate-git-dir repository there keeps the folder above, as before G34),
+// read git config --local and --worktree one by one if such a git matters.
 const repoRoot = (cwd) => {
+  commonDir(cwd); // O1: the state root's check
   const out = git(cwd, ['rev-parse', '--git-common-dir', '--is-bare-repository']), nl = out.lastIndexOf('\n'), common = resolve(real(cwd), out.slice(0, nl));
   if (out.slice(nl + 1) === 'true') return real(common);
   let wt = '';
   if (common.split(sep).includes('modules')) { try { wt = git(cwd, ['config', '--get', 'core.worktree']); } catch { /* unset */ } }
-  else if (basename(common) !== '.git') { try { if (git(cwd, ['config', '--get', 'core.bare']) === 'false') wt = git(cwd, ['rev-parse', '--show-toplevel']); } catch { /* core.bare unset, or inside the git dir: as before */ } }
+  else if (basename(common) !== '.git') { try { if (/^(local|worktree)\tfalse$/.test(git(cwd, ['config', '--show-scope', '--get', 'core.bare']))) wt = git(cwd, ['rev-parse', '--show-toplevel']); } catch { /* core.bare unset, or inside the git dir: as before */ } }
   return real(wt ? resolve(common, wt) : dirname(common));
 };
 
@@ -63,7 +72,7 @@ export function folderNames(cwd) {
 
 export function projectKey(cwd) {
   let root;
-  try { root = repoRoot(cwd); } catch { const p = real(cwd); return { key: p, name: basename(p) || 'root' }; }
+  try { root = repoRoot(cwd); } catch (e) { if (e.code === FOREIGN_ROOT) throw e; const p = real(cwd); return { key: p, name: basename(p) || 'root' }; }
   let remotes = [];
   try { remotes = git(cwd, ['config', '--get-regexp', '^remote\\..*\\.url$']).split('\n').filter(Boolean).map((l) => l.split(/\s+/)); } catch { /* no remote */ }
   const url = (remotes.find(([k]) => k === 'remote.origin.url') ?? remotes[0])?.[1];

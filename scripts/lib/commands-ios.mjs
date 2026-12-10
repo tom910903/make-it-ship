@@ -13,9 +13,10 @@ const TEMPLATE = fileURLToPath(new URL('../../templates/ios-debug-bridge', impor
 const RELAY = fileURLToPath(new URL('./ios-relay.mjs', import.meta.url));
 const files = (dir, base = dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name), base) : [relative(base, join(dir, e.name))]));
 
-/** The project's copy of the bridge: the directory holding Sources/DebugBridge/DebugBridge.swift. */
+/** The project's copy of the bridge: the directory holding Sources/DebugBridge/DebugBridge.swift.
+ *  sm8 (run 20261207-1645-6974): Before, mis ios sync ran an agent-written core.fsmonitor here; now off (the empty value, O5) */
 function bridgeCopy(root) {
-  const r = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '*Sources/DebugBridge/DebugBridge.swift'], { cwd: root, encoding: 'utf8' });
+  const r = spawnSync('git', ['-c', 'core.fsmonitor=', 'ls-files', '--cached', '--others', '--exclude-standard', '*Sources/DebugBridge/DebugBridge.swift'], { cwd: root, encoding: 'utf8' });
   return r.stdout.split('\n').filter(Boolean).map((f) => resolve(root, f, '../../..')).find((d) => d !== TEMPLATE) ?? null;
 }
 
@@ -77,7 +78,13 @@ function shot(args, cwd) {
 
 // on saves what it replaces once per simulator as { value, type } (value null: no key; type null: read-type failed), only after its
 // write worked; off writes it back with its type (defaults read prints a boolean as 1 or 0, and write -bool takes only true, false,
-// yes or no) or deletes the key if it is still there (delete of a key gone, say on an erased simulator, exits 1), then forgets it.
+// yes or no) or deletes the key, then forgets it. A delete exits 1 when the key is gone (say on an erased simulator): that is no error
+// once a read finds no key; with the key still there, change runs it once more and, if it fails again, stops with its error and keeps
+// the entry.
+// X3 (run 20261207-1645-6974): Before, off read first and deleted only a key that read found, so a failed read left Reduce Motion on
+// and still forgot the entry; now it deletes first and reads back afterwards.
+// shortcut: a delete and the read after it that both fail for another reason (the simulator shut down between them) count as a key gone,
+// tell the read's not-found error apart if that turns up.
 // shortcut: a value of another type (float, string) would go back as -bool; add its write flag if a runtime ever stores one.
 const typed = ({ value, type }) => (type === 'integer' ? ['-int', value] : ['-bool', value === '1' ? 'true' : 'false']);
 function reducedMotion(args) {
@@ -98,7 +105,7 @@ function reducedMotion(args) {
     return result({ saved: keep, next: relaunch(udid) });
   }
   if (!saved) return result({ restored: null, note: 'nothing saved for this simulator, so nothing changed (on saves the value it replaces)' });
-  if (saved.value === null) { if (read() !== null) change('delete'); } else change('write', ...typed(saved));
+  if (saved.value === null) { if (defaults('delete').status !== 0 && read() !== null) change('delete'); } else change('write', ...typed(saved));
   const { [udid]: _, ...rest } = all;
   writeHome('ios-motion.json', rest);
   const unread = saved.value !== null && saved.type === null;

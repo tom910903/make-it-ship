@@ -1,11 +1,12 @@
 // CLI side of the built-in browser: find or start the workspace daemon and send it commands over HTTP.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeDir } from '../home.mjs';
 import { CHECK_NAME } from '../config.mjs';
+import { stateRootOr } from '../state.mjs';
 import { findChrome, chromeArgs, NO_CHROME, OWNER_MARK } from './chrome.mjs';
 
 const DAEMON = fileURLToPath(new URL('./daemon.mjs', import.meta.url));
@@ -15,14 +16,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  A check script (MIS_CLI, MIS_CHECK set by mis check) gets its own beside it, <dir>-check-<name>: never the session's
  *  cookies, tabs or daemon. Pass env {} for the session's dir. */
 export function browseDir(cwd, env = process.env) {
-  let dir;
-  try {
-    const git = (a) => execFileSync('git', ['rev-parse', a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    // git prints the common dir relative to the real directory, as stateRoot resolves it (G20, run 20261126-1302-1a3c)
-    const top = git('--show-toplevel'), common = resolve(realpathSync(cwd), git('--git-common-dir'));
-    dir = join(common, 'make-it-ship', 'browse', createHash('sha256').update(top).digest('hex').slice(0, 12));
-  } catch {
-    dir = join(homeDir(), 'browse');
+  // O1 (run 20261207-1645-6974): Before, this read the common dir itself, so another repository's (a commondir or .git file pointing there)
+  // held this worktree's browser: uninstall and mis browse stop deleted its state there, an upload's local-only lookup read it; now
+  // stateRoot's check throws there, outside the catch below (B2: no per-user fallback then)
+  const sr = stateRootOr(cwd, null);
+  let dir = join(homeDir(), 'browse');
+  if (sr) {
+    try {
+      const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      dir = join(sr, 'browse', createHash('sha256').update(top).digest('hex').slice(0, 12));
+    } catch { /* no work tree (a bare repository): one per user, as outside a repository */ }
   }
   if (!env.MIS_CLI) return dir;
   const name = env.MIS_CHECK;

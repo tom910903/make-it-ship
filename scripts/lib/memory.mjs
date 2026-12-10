@@ -3,15 +3,16 @@
 // Outside a git repo it falls back to the per-user home, like the loop state.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { stateRoot, loadRun, TERMINAL } from './state.mjs';
+import { stateRoot, stateRootOr, loadRun, TERMINAL } from './state.mjs';
 import { homeDir, readHome } from './home.mjs';
 import { readLoop } from './loop.mjs';
 import { currentStyle } from './style.mjs';
 import { envSession } from './home.mjs';
 import { detectConfig } from './setup.mjs';
 
+// B2 (run 20261207-1645-6974): Before, every stateRoot error fell back to the home folder; now another repository's state root (O1) throws
 export function memoryDir(cwd) {
-  try { return join(stateRoot(cwd), 'memory'); } catch { return join(homeDir(), 'memory'); }
+  return join(stateRootOr(cwd, homeDir()), 'memory');
 }
 
 // Names become path segments: no separators, no dot-dot, no leading dot.

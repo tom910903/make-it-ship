@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
-import { fail, flag, bool, projectDir, rootOf, readJson, writeJson, stamp, slug, duration, MIS_CLI_ENV } from './cli-util.mjs';
+import { fail, flag, bool, projectDir, rootOf, readJson, writeJson, stamp, slug, duration, which, MIS_CLI_ENV } from './cli-util.mjs';
 import { browseDir, send } from './browse/client.mjs';
 import { stateRoot, loadRun } from './state.mjs';
 import { loadRuns } from './retro.mjs';
@@ -12,7 +12,9 @@ import { readLoop } from './loop.mjs';
 import { homeDir } from './home.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+// sm8 (run 20261207-1645-6974): Before, mis deploy and mis mission-board (git status) ran an agent-written core.fsmonitor; now off (the
+// empty value, O5), also in revertDeploy's git revert
+const git = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8' });
 const gitOut = (cwd, ...a) => { const r = git(cwd, ...a); return r.status === 0 ? r.stdout.trim() : null; };
 
 // ---------------------------------------------------------------- canary
@@ -159,7 +161,9 @@ function deploy([sub, ...argv], cwd) {
 
 // MIS_CLI (M9 r2 N2): a mis command a deploy/CI/rollback step calls that the guard would ask about is refused there
 const sh = (cmd, cwd) => { const t0 = Date.now(), r = spawnSync('sh', ['-c', cmd], { cwd, encoding: 'utf8', timeout: 30 * 60000, env: MIS_CLI_ENV() }); return { exit: r.status, ms: Date.now() - t0, output: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().slice(-2000) }; };
-const onPath = (bin) => spawnSync('sh', ['-c', `command -v ${bin}`], { encoding: 'utf8' }).status === 0;
+// X12 (run 20261207-1645-6974): Before, sh's command -v took relative PATH entries, so a repository's own bin/gh proposed gh pr checks; now
+// which() (absolute entries only), also for caffeinate below
+const onPath = (bin) => which(bin) !== null;
 const cmpV = (a, b) => a.localeCompare(b, undefined, { numeric: true });
 
 /** VERSION drift (gstack land-and-deploy step 3.4): the branch must carry a VERSION above the base's, or another
@@ -196,7 +200,7 @@ function revertDeploy(c, root, before) {
   const head = gitOut(root, 'rev-parse', 'HEAD');
   if (!before || head === before) return { how: 'none', exit: null, reason: 'this run merged nothing and no --rollback-cmd is configured' };
   const merge = (gitOut(root, 'rev-list', '--parents', '-n', '1', head) ?? '').split(' ').length > 2;
-  const r = sh(`git revert --no-edit ${merge ? `-m 1 ${head}` : `${before}..${head}`}`, root);
+  const r = sh(`git -c core.fsmonitor= revert --no-edit ${merge ? `-m 1 ${head}` : `${before}..${head}`}`, root);
   if (r.exit !== 0) { git(root, 'revert', '--abort'); return { how: 'git-revert', reverted: head, ...r, reason: 'git revert failed (conflict?); resolve it by hand' }; }
   const redeploy = c.deployCmd ? sh(c.deployCmd, root) : null;
   return { how: 'git-revert', reverted: head, revertCommit: gitOut(root, 'rev-parse', 'HEAD'), exit: redeploy ? redeploy.exit : 0, redeploy };
@@ -466,7 +470,7 @@ c.on('error', (e) => { fs.appendFileSync(log, '\\n' + e.message + '\\n### mis-de
 c.on('exit', (code, sig) => { if (t) clearTimeout(t); release(); fs.appendFileSync(log, '\\n### mis-detach EXIT=' + (code ?? sig) + ' ###\\n'); process.exit(0); });
 `;
 /** caffeinate on PATH (macOS): keeps the machine from idle-sleeping while the job runs. */
-const caffeinate = () => (process.env.PATH ?? '').split(':').map((d) => join(d || '.', 'caffeinate')).find((p) => existsSync(p)) ?? null;
+const caffeinate = () => which('caffeinate');
 
 function detach(argv, cwd) {
   const args = [...argv], i = args.indexOf('--');

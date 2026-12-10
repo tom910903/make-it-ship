@@ -1,5 +1,6 @@
 // mis 3d (G3, run 20261130-1619-aa53): tools for 3D work. inspect checks the structure of a GLB or glTF file and prints its statistics
 // (model3d.mjs), and hands a USD file to usdchecker from PATH (macOS has it in /usr/bin); without usdchecker a USD file is BLOCKED.
+// G39 (run 20261207-1645-6974): inspect also runs the vendored Khronos glTF-Validator on a GLB or glTF file, in a node child of its own.
 // assets checks that every 3D and sound file in the repository has a source and license row in design/assets.md.
 // blender runs a repository script in a windowless Blender (from PATH or /Applications/Blender.app, no environment variable picks another;
 // without one BLOCKED with an install suggestion) and inspects the files it writes under --out.
@@ -9,8 +10,9 @@
 // with godot from PATH or /Applications/Godot.app (without either BLOCKED with an install suggestion), for a project, script and scene
 // inside the repository only.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { bool, fail, flag, which } from './cli-util.mjs';
 import { ASSET_KINDS, arEntries, checkAssets, extOf, inspectGltf } from './model3d.mjs';
 import { runTree } from './proc.mjs';
@@ -18,8 +20,10 @@ import { repoRoot } from './tree-hash.mjs';
 
 const USAGE = 'usage: mis 3d inspect <file> [--arkit] | ar [<path>…] | assets | blender <script.py> --out <dir> [--timeout <s>] [-- <args>]'
   + ' | godot test <project> --script <file> [--timeout <s>] [-- <args>] | godot movie <project> --out <dir> [--scene <file>] [--frames <n>] [--timeout <s>] [-- <args>]';
-const NOTE = 'A structural check written in Make It Ship (GLB header and chunks, buffer, bufferView and accessor ranges, primitive accessor indices), '
-  + 'not the Khronos glTF-Validator: a file that passes can still be invalid.';
+// G39 (run 20261207-1645-6974): Before, the note said this was not the Khronos glTF-Validator, so a file that passed could still be invalid
+const NOTE = 'errors: a structural check written in Make It Ship (GLB header and chunks, buffer, bufferView and accessor ranges, primitive accessor indices); '
+  + 'validator: the Khronos glTF-Validator 2.0.0-dev.3.10 (vendored, a prerelease). An error from either, or a validator that could not finish, makes ok false; '
+  + 'its warnings, infos and hints never do.';
 const GLTF = /\.(glb|gltf)$/i, USD = /\.usd[acz]?$/i;
 const NO_USD = "usdchecker is not on PATH (macOS has it in /usr/bin; elsewhere it comes with Pixar's OpenUSD)";
 
@@ -32,8 +36,27 @@ function inspect(argv, cwd) {
   const abs = resolve(cwd, file);
   if (!existsSync(abs) || !statSync(abs).isFile()) fail(`no such file: ${file}`);
   const r = gltf ? { file: abs, note: NOTE, ...inspectGltf(abs) } : usdcheck(abs, arkit);
+  if (gltf) { r.validator = validate(abs); r.ok &&= r.validator.errors === 0; } // a validator that could not finish has no errors count
   if (!r.ok) process.exitCode = 1;
   return r;
+}
+
+// G39 (run 20261207-1645-6974): the vendored validator runs only in a node child of its own (gltf-validate.mjs): it changes
+// Function.prototype, so it never loads into mis, its hooks, the status line or the MCP server. The child prints at most MAX_ISSUES
+// messages, each under 8 KB (it cuts a pointer at 1,000 characters, which JSON escapes to 6 bytes each at most), so maxBuffer fits them.
+// MIS_GLTF_VALIDATOR_SCRIPT and MIS_GLTF_VALIDATOR_TIMEOUT_MS are test-only overrides (a child that hangs or crashes), never config keys.
+const VALIDATOR = fileURLToPath(new URL('gltf-validate.mjs', import.meta.url)), MAX_ISSUES = 100;
+
+/** The glTF-Validator's findings on file, { errors, warnings, infos, hints, truncated, messages } as gltf-validate.mjs prints them, or
+ *  { reason } when it timed out (10 minutes, as usdchecker's), failed or printed no report, so a model is never passed unchecked. */
+function validate(file) {
+  const timeout = Number(process.env.MIS_GLTF_VALIDATOR_TIMEOUT_MS) || 10 * 60000;
+  const r = spawnSync(process.execPath, [process.env.MIS_GLTF_VALIDATOR_SCRIPT || VALIDATOR, file, String(MAX_ISSUES)],
+    { encoding: 'utf8', timeout, maxBuffer: 64 * 1024 + MAX_ISSUES * 8192 });
+  if (r.error?.code === 'ETIMEDOUT') return { reason: `timed out after ${timeout / 1000} s` };
+  if (r.error) return { reason: `failed: ${r.error.message}` };
+  if (r.status !== 0) return { reason: `exited with ${r.status ?? r.signal}${r.stderr.trim() ? `: ${r.stderr.trim().split('\n')[0]}` : ''}` };
+  try { return JSON.parse(r.stdout); } catch { return { reason: 'printed no report' }; }
 }
 
 /** usdchecker's verdict on a USD file, with arkit usdchecker --arkit (ARKit's rules too, which AR Quick Look needs): the absolute path is
@@ -49,7 +72,7 @@ function usdcheck(file, arkit) {
 /** The files git ls-files -co --exclude-standard lists at root (untracked ones too, gitignored ones not), each once. -z: else git quotes
  *  a non-ASCII name ("assets/\353\252\250…"); a Set: a path in a merge conflict is listed once per stage. fsmonitor off (run L r4 §2 (c),
  *  run 20261203-2004-2df0): an agent-written core.fsmonitor must not run under mis 3d, which a qa-3d-model check runs through mis check. */
-const gitFiles = (root) => [...new Set(execFileSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\0'))];
+const gitFiles = (root) => [...new Set(execFileSync('git', ['-c', 'core.fsmonitor=', 'ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\0'))];
 
 /** The 3D and sound files listed at the repository root (untracked ones too; gitignored ones and deleted tracked ones not) against design/assets.md. */
 function assets(args, cwd) {
@@ -73,23 +96,34 @@ const NO_ENTRY = 'no AR entry point: no <model-viewer> with ar, no AR Quick Look
 
 /** What ar does with repository file f: null when it is gone, { reason } not read, { skip, marked } only counted, or { text, disk } to
  *  parse, disk being f as spelled on disk (review F3: git keeps a directory's old spelling after a case-only rename without git mv).
- *  lstat first, so a symbolic link (a tracked one to /dev/zero would be read forever) or a device is never followed; then its native real
- *  path must lie inside the real root (a directory above it may be a link). A file over 1 MB is counted unread; a test or *.min.* file
- *  is read only to name it when it holds a marker. */
+ *  The native real path of its folder must lie inside the real root (a directory above it may be a link); then the file is opened once,
+ *  so a symbolic link (a tracked one to /dev/zero would be read forever) is never followed (O_NOFOLLOW) and a FIFO never blocks
+ *  (O_NONBLOCK), and only a regular file of at most 1 MB on that descriptor (fstat) is read from it; a bigger one is counted unread.
+ *  M8 (run 20261207-1645-6974): Before, lstat, the real path and the read were separate steps on the path, so a file swapped in between
+ *  was read anyway. A test or *.min.* file is read only to name it when it holds a marker. */
 function scan(root, f) {
   const abs = join(root, f);
+  let dir, fd;
   try {
-    const st = lstatSync(abs, { throwIfNoEntry: false });
-    if (!st) return null; // a tracked file deleted from the working tree
-    if (!st.isFile()) return { reason: st.isSymbolicLink() ? 'a symbolic link: never followed' : 'not a regular file' };
-    const real = realpathSync.native(abs);
-    if (!real.startsWith(root + sep)) return { reason: 'its real path is outside the repository' };
+    dir = realpathSync.native(dirname(abs));
+    if (dir !== root && !dir.startsWith(root + sep)) return { reason: 'its real path is outside the repository' };
+    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { reason: 'not a regular file' };
     if (st.size > MB) return { skip: 'over 1 MB' };
-    const buf = readFileSync(abs), dirs = f.split('/'), name = dirs.pop();
+    const buf = readFileSync(fd), dirs = f.split('/'), name = dirs.pop();
     if (buf.includes(0)) return { skip: 'binary' };
-    const skip = dirs.some((d) => TEST_DIRS.has(d)) || /\.(?:test|spec|cy)\./.test(name) ? 'test file' : /\.min\./.test(name) ? 'minified' : null;
-    return skip ? { skip, marked: MARKERS.test(buf.toString('utf8')) } : { text: buf.toString('utf8'), disk: relative(root, real) };
-  } catch (e) { return { reason: `could not be read: ${e.message}` }; }
+    // M5 (run 20261207-1645-6974): Before, any name holding .cy. was a Cypress test, index.cy.html (a page in Welsh) too; now only a
+    // .cy.js, .jsx, .mjs, .ts or .tsx file is
+    const skip = dirs.some((d) => TEST_DIRS.has(d)) || /\.(?:test|spec)\.|\.cy\.[cm]?[jt]sx?$/.test(name) ? 'test file' : /\.min\./.test(name) ? 'minified' : null;
+    return skip ? { skip, marked: MARKERS.test(buf.toString('utf8')) } : { text: buf.toString('utf8'), disk: relative(root, join(dir, basename(abs))) };
+  } catch (e) {
+    if (e.code === 'ENOENT') return null; // a tracked file (or its folder) deleted from the working tree
+    // ELOOP from the open: O_NOFOLLOW met a link (also a dangling one)
+    return { reason: dir !== undefined && fd === undefined && e.code === 'ELOOP' ? 'a symbolic link: never followed' : `could not be read: ${e.message}` };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Where path p of a link in repository file f (spelled as on disk, so only p can differ in case) lies: { match, real, warn } (match
@@ -150,14 +184,18 @@ function ar(args, cwd) {
   });
   // quality review r2 N3: git keeps a directory's old spelling after a case-only rename without git mv, so a file is under a path when
   // its directory as spelled on disk is: its native real path, looked up once per directory, where that differs only in case (a linked
-  // directory keeps git's path, so its files still reach scan and its notRead)
+  // directory keeps git's path, so its files still reach scan and its notRead). M4 (run 20261207-1645-6974): Before, only the directory's
+  // spelling came from the disk, so a page renamed only in case without git mv was outside a path argument naming its new spelling; now
+  // the file's own native real path is tried first, where that differs only in case
+  const caseOnly = (p) => {
+    let real = p;
+    try { real = relative(root, realpathSync.native(join(root, p))); } catch { /* not on disk */ }
+    return real.toLowerCase() === p.toLowerCase() ? real : p;
+  };
   const spelled = new Map(), onDisk = (f) => {
-    const d = dirname(f);
-    if (!spelled.has(d)) {
-      let real = d;
-      try { real = relative(root, realpathSync.native(join(root, d))); } catch { /* not on disk */ }
-      spelled.set(d, real.toLowerCase() === d.toLowerCase() ? real : d);
-    }
+    const own = caseOnly(f), d = dirname(f);
+    if (own !== f) return own;
+    if (!spelled.has(d)) spelled.set(d, caseOnly(d));
     return join(spelled.get(d), basename(f));
   };
   // quality review r3 O3: and in NFC, since git lists a name composed (core.precomposeunicode) that macOS tools may store decomposed
@@ -208,6 +246,21 @@ function ar(args, cwd) {
   return { ok, entries, notRead, skipped, warnings, errors };
 }
 
+/** N1 (run 20261207-1645-6974): whether st, the lstat of an existing --out (a link judged as itself, never followed), belongs to another
+ *  user than uid; never without a stat (no --out yet) or a uid (Windows). Exported for its unit test, which stubs the stat. */
+export const ownedByOther = (st, uid = process.getuid?.()) => !!st && uid !== undefined && st.uid !== uid;
+
+/** blender's and godot movie's --out, made absolute and created when missing. N1: Before, an existing one was used whoever owned it, so on
+ *  a shared /tmp the links another account left in a folder it made were followed when Blender or Godot wrote there; now one another
+ *  user owns is refused, as one that is not a directory is (review F6: before, Node's EEXIST from mkdir). */
+function outDir(cwd, out) {
+  const dir = resolve(cwd, out), st = lstatSync(dir, { throwIfNoEntry: false });
+  if (ownedByOther(st)) fail(`--out ${out} is owned by another user (uid ${st.uid}): a link they put in it would be followed; use a new folder of your own, such as one mktemp -d makes`);
+  if (existsSync(dir) && !statSync(dir).isDirectory()) fail(`--out ${out} is not a directory`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 const BLENDER_APP = '/Applications/Blender.app/Contents/MacOS/Blender';
 
 /** path → {mtimeMs, size} of every file under dir. A symlink is not followed: Node 22's recursive readdir follows links, cycles too. */
@@ -218,6 +271,12 @@ function snapshot(dir, files = new Map()) {
     else if (e.isFile()) { const s = statSync(p); files.set(p, { mtimeMs: s.mtimeMs, size: s.size }); }
   }
   return files;
+}
+
+/** The files under --out after a run, { after }, or with no files the error listing it, { after, unlisted } (the run removed it or put a
+ *  file there). X5 (run 20261207-1645-6974): Before, that error was swallowed as no outputs; now blender and godot movie report it. */
+function listOut(dir) {
+  try { return { after: snapshot(dir) }; } catch (e) { return { after: new Map(), unlisted: `could not list the outputs: ${e.message}` }; }
 }
 
 /** The script runs only from inside the repository: its real path (symlinks resolved, a dangling one refused, as inRepo in
@@ -240,21 +299,17 @@ async function blender(argv, cwd) {
   if (!real.startsWith(root + sep)) fail(`${script} resolves outside the repository (${real}); mis 3d blender runs only scripts inside it`);
   const exe = which('blender') ?? (existsSync(BLENDER_APP) ? BLENDER_APP : null);
   if (!exe) fail(`BLOCKED: Blender is not installed (no blender on PATH, no ${BLENDER_APP}). Suggest installing it: brew install --cask blender, or the download from blender.org; the user decides through Claude Code's permissions. If they decline, build with code and CC0 assets and say so in the report`);
-  const dir = resolve(cwd, out);
-  if (existsSync(dir) && !statSync(dir).isDirectory()) fail(`--out ${out} is not a directory`); // review F6: before, Node's EEXIST from mkdir
-  mkdirSync(dir, { recursive: true });
-  const before = snapshot(dir);
+  const dir = outDir(cwd, out), before = snapshot(dir);
   // review F2: setTimeout holds at most 2^31-1 ms (about 24.8 days); a longer --timeout, Infinity too, fired after 1 ms
   const r = await runTree([exe, '--background', '--factory-startup', '--python-exit-code', '1', '--python', real, '--', '--out', dir, ...pass], { cwd, timeoutMs: Math.min(secs * 1000, 2 ** 31 - 1) });
-  let after = new Map();
-  try { after = snapshot(dir); } catch { /* the script removed --out or put a file there: no outputs */ }
+  const { after, unlisted } = listOut(dir);
   const outputs = [...after].filter(([f, s]) => before.get(f)?.mtimeMs !== s.mtimeMs || before.get(f)?.size !== s.size).map(([f]) => f).sort();
   const usd = which('usdchecker'), inspected = outputs.filter((f) => GLTF.test(f) || (usd && USD.test(f))).map((f) => {
     try { return inspect([f], cwd); } catch (e) { return { file: f, ok: false, errors: [e.message] }; } // usdcheck's fail() too
   });
   const reason = r.error?.code === 'ETIMEDOUT' ? `timed out after ${secs} s` : r.error ? `could not run ${exe}: ${r.error.message}`
-    : r.status !== 0 ? `Blender exited with ${r.status ?? r.signal}` : !outputs.length ? `nothing new or changed under ${dir}`
-      : inspected.some((i) => !i.ok) ? 'an output failed mis 3d inspect' : null;
+    : r.status !== 0 ? `Blender exited with ${r.status ?? r.signal}` : unlisted ?? (!outputs.length ? `nothing new or changed under ${dir}`
+      : inspected.some((i) => !i.ok) ? 'an output failed mis 3d inspect' : null);
   if (reason) process.exitCode = 1;
   return { ok: !reason, reason, exitCode: r.status, outputs, inspected, stdout: r.stdout, stderr: r.stderr };
 }
@@ -296,21 +351,16 @@ async function godot(argv, cwd) {
   const resScript = !movie && res('--script', script), resScene = scene !== undefined && res('--scene', scene);
   const exe = which('godot') ?? (existsSync(GODOT_APP) ? GODOT_APP : null);
   if (!exe) fail(`BLOCKED: Godot is not installed (no godot on PATH, no ${GODOT_APP}). Suggest installing it: brew install --cask godot, or the download from godotengine.org; the user decides through Claude Code's permissions. If they decline, the plan marks the Godot checks blocked: Godot not installed and the report says so`);
-  let dir, before, after = new Map();
-  if (movie) {
-    dir = resolve(cwd, out);
-    if (existsSync(dir) && !statSync(dir).isDirectory()) fail(`--out ${out} is not a directory`);
-    mkdirSync(dir, { recursive: true });
-    before = snapshot(dir);
-  }
+  let dir, before, listed = { after: new Map() };
+  if (movie) { dir = outDir(cwd, out); before = snapshot(dir); }
   const user = pass.length ? ['--', ...pass] : [];
   const cmd = movie ? [exe, '--path', proj, '--write-movie', join(dir, 'frame.png'), '--quit-after', String(frames), ...(resScene ? ['--scene', resScene] : []), ...user]
     : [exe, '--headless', '--path', proj, '--script', resScript, ...user];
   const r = await runTree(cmd, { cwd, timeoutMs: Math.min(secs * 1000, 2 ** 31 - 1) }); // blender's review F2: setTimeout's ceiling
-  if (movie) { try { after = snapshot(dir); } catch { /* the game removed --out or put a file there: no outputs */ } }
-  const outputs = [...after].filter(([f, s]) => before.get(f)?.mtimeMs !== s.mtimeMs || before.get(f)?.size !== s.size).map(([f]) => f).sort();
+  if (movie) listed = listOut(dir);
+  const outputs = [...listed.after].filter(([f, s]) => before.get(f)?.mtimeMs !== s.mtimeMs || before.get(f)?.size !== s.size).map(([f]) => f).sort();
   const reason = r.error?.code === 'ETIMEDOUT' ? `timed out after ${secs} s` : r.error ? `could not run ${exe}: ${r.error.message}`
-    : r.status !== 0 ? `Godot exited with ${r.status ?? r.signal}` : movie && !outputs.some((f) => /\.png$/i.test(f)) ? `no new or changed .png under ${dir}` : null;
+    : r.status !== 0 ? `Godot exited with ${r.status ?? r.signal}` : listed.unlisted ?? (movie && !outputs.some((f) => /\.png$/i.test(f)) ? `no new or changed .png under ${dir}` : null);
   if (reason) process.exitCode = 1;
   return { ok: !reason, reason, exitCode: r.status, ...(movie && { outputs }), stdout: r.stdout, stderr: r.stderr };
 }

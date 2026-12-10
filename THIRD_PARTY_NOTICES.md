@@ -38,6 +38,13 @@ third-party notices in `vendor/axe-core/LICENSE-3RD-PARTY.txt`; its source is at
 `scripts/lib/copy-lint.mjs` takes its word and phrase lists from taste-skill (https://github.com/Leonxlnx/taste-skill,
 scripts/copy-lint.mjs). MIT license, Copyright (c) 2026 Leonxlnx.
 
+`vendor/gltf-validator/` is the Khronos glTF-Validator 2.0.0-dev.3.10 (https://github.com/KhronosGroup/glTF-Validator, npm
+gltf-validator@2.0.0-dev.3.10, a prerelease): `gltf_validator.dart.js` and its `package.json`, with `LICENSE` and `NOTICES`,
+342,256 bytes in all, copied unmodified from the npm tarball, whose address and sha512 and each file's sha256 are in
+`vendor/gltf-validator/SOURCE`. `mis 3d inspect` runs it on GLB and glTF files, in a separate node process. It is licensed under
+the Apache License 2.0 (Apache-2.0), in `vendor/gltf-validator/LICENSE`, with the notices of the Dart SDK and the packages
+compiled into it in `vendor/gltf-validator/NOTICES`.
+
 `vendor/marked/marked.esm.js` is marked 18.0.2 (https://github.com/markedjs/marked), copied unmodified except for the
 removed `sourceMappingURL` line. It is used by `mis pdf`. Its license (MIT, plus the original Markdown BSD-style notice
 by John Gruber) is in `vendor/marked/LICENSE.md`:

@@ -3,13 +3,13 @@
 // (see loopDecision), the iteration limit is hit, or the user cancels. Ending is evidence-based, never self-declared.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { stateRoot } from './state.mjs';
+import { stateRootOr } from './state.mjs';
 import { guardOn, homeDir, planApprovalOn } from './home.mjs';
 
+// B2 (run 20261207-1645-6974): Before, every stateRoot error fell back to the home folder; now another repository's state root (O1) throws,
+// so readLoop reads no loop and writeLoop writes none there
 function loopPath(cwd) {
-  let dir;
-  try { dir = stateRoot(cwd); } catch { dir = homeDir(); }
-  return join(dir, 'loop.json');
+  return join(stateRootOr(cwd, homeDir()), 'loop.json');
 }
 
 export function readLoop(cwd) {
@@ -30,8 +30,7 @@ export function startLoop(cwd, task, max = 20, session = null, stallLimit = STAL
   if (!task) throw new Error('usage: mis loop start [--max N] <task>');
   if (!Number.isInteger(max) || max < 1) throw new Error('--max must be a positive integer');
   if (readLoop(cwd).active) throw new Error('a loop is already active (mis loop status / mis loop cancel)');
-  let inRepo = true; try { stateRoot(cwd); } catch { inRepo = false; }
-  if (!inRepo && !session) throw new Error('outside a git repository a loop must be started from a Claude Code session');
+  if (stateRootOr(cwd, null) === null && !session) throw new Error('outside a git repository a loop must be started from a Claude Code session');
   return writeLoop(cwd, { active: true, task, iteration: 0, max, stallLimit, startedAt: new Date().toISOString(), session });
 }
 

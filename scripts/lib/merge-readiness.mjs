@@ -44,7 +44,9 @@ function save(cwd, sessionId, s) {
   return s;
 }
 
-const git = (cwd, args) => { try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim(); } catch { return ''; } };
+// sm8 (run 20261207-1645-6974): Before, the merge readiness evidence (git status, diff) ran an agent-written core.fsmonitor; now off (the
+// empty value, O5)
+const git = (cwd, args) => { try { return execFileSync('git', ['-c', 'core.fsmonitor=', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim(); } catch { return ''; } };
 const lines = (t) => t.split('\n').map((l) => l.trim()).filter(Boolean);
 
 /** The current run's verdict, computed without touching run state (no event, no transition). */

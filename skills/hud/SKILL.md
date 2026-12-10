@@ -4,7 +4,7 @@ description: Set up the Make It Ship status line (HUD) - pick a preset (minimal,
 argument-hint: "[preset <minimal|focused|full> | add|remove <part...> | set <part...> | reset]"
 ---
 
-Where `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }`.
+Where `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }`. Prefer the full form: this plugin's PermissionRequest hook approves its own mis commands without a dialog only as one full `node "<absolute path>/scripts/mis.mjs" <args>` command, so the function form brings the dialog each time.
 
 **With an argument** (`preset full`, `add git cost`, `remove style`, `set …`, `reset`): run `mis hud <argument>`, show its `preview` in a code block and say in one line what changed.
 

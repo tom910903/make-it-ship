@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { CONFIG_FILE, loadConfig, validateConfig } from './config.mjs';
 import { claudeDir } from './home.mjs';
 import { detectQa } from './qa.mjs';
+import { stateRootOr } from './state.mjs';
 
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 const has = (root, f) => existsSync(join(root, f));
@@ -73,7 +74,10 @@ export function doctor(cwd) {
   checks.push({ name: 'node', status: major >= 22 ? 'ok' : 'error', detail: `node ${process.versions.node} (need >= 22)` });
   let root = null;
   try { root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not a repo */ }
-  checks.push({ name: 'git', status: root ? 'ok' : 'error', detail: root ?? 'not inside a git repository' });
+  // O1 (run 20261207-1645-6974, D-20261207-8819): Before, a repository whose state root is another repository's read as git ok, or as no
+  // repository where there is no work tree; now this check names why mis refuses its state root
+  let refused = null; try { stateRootOr(cwd, null); } catch (e) { refused = e.message; }
+  checks.push({ name: 'git', status: root && !refused ? 'ok' : 'error', detail: refused ?? root ?? 'not inside a git repository' });
   if (root) {
     const c = loadConfig(root);
     checks.push({ name: 'config', status: !c.exists ? 'warn' : c.errors.length ? 'error' : 'ok',

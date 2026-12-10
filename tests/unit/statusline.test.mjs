@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { renderHud, renderExtras } from '../../scripts/statusline.mjs';
 import { ONE_ROW_ITEMS, PRESETS } from '../../scripts/lib/hud-items.mjs';
@@ -83,6 +83,53 @@ test('freeze shows in the line; statusLine.chain appends another status line com
   writeFileSync(join(home, 'config.json'), JSON.stringify({ statusLine: { ...ONE_ROW, chain: 'exit 3' } }));
   const bad = spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd: dir }), encoding: 'utf8', env });
   assert.match(bad.stdout, /^MIS ▸ idle/, 'a failing chained command is ignored');
+});
+
+// L8 scope (run 20261207-1645-6974, from T2): Before, the marker showed only while the session's repository was the one the freeze was set
+// in, so in a repository nested in it the line said nothing though the guard denies edits there; now as the guard reads it: while cwd's real
+// path is that root or inside it, through a link too, and not in another repository
+test('the frozen marker shows in a repository nested in the frozen one and through a link to it, not in another repository', () => {
+  const dir = makeRepo({ 'src/a.js': '' }), nested = join(dir, 'vendor', 'lib'), other = makeRepo();
+  mkdirSync(nested, { recursive: true });
+  spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: nested });
+  const alias = join(mkdtempSync(join(tmpdir(), 'mis-alias-')), 'lib');
+  symlinkSync(nested, alias);
+  const home = mkdtempSync(join(tmpdir(), 'mis-home-'));
+  const env = { ...process.env, MIS_STATE_HOME: home, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ statusLine: ONE_ROW }));
+  mis(dir, ['freeze', 'src'], { env });
+  const line = (cwd) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd }), encoding: 'utf8', env }).stdout;
+  for (const cwd of [dir, nested, alias]) assert.match(line(cwd), /· frozen src · /, cwd);
+  assert.doesNotMatch(line(other), /frozen/);
+});
+
+// L8 r1 (run 20261207-1645-6974, review round 1): Before, the marker compared cwd in the case it was written in, so on a volume that ignores
+// case (macOS by default) a cwd naming the frozen repository in another case showed no marker while the guard denied edits there; now both
+// sides are in the case the volume keeps, as the guard compares them. Skipped where the volume keeps case apart (Linux CI)
+test('the frozen marker shows in a session whose cwd names the frozen repository in another case', (t) => {
+  const dir = makeRepo({ 'src/a.js': '' }), flipped = join(dirname(dir), basename(dir).replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())));
+  if (!existsSync(flipped)) return t.skip('the volume keeps case apart: the repository path in another case does not exist');
+  const home = mkdtempSync(join(tmpdir(), 'mis-home-'));
+  const env = { ...process.env, MIS_STATE_HOME: home, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ statusLine: ONE_ROW }));
+  mis(dir, ['freeze', 'src'], { env });
+  const line = (cwd) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd }), encoding: 'utf8', env }).stdout;
+  for (const cwd of [dir, flipped]) assert.match(line(cwd), /· frozen src · /, cwd);
+});
+
+// O1 (run 20261207-1645-6974): Before, in a repository whose .git/commondir names another repository's git directory the line showed that
+// repository's run and loop; now the state root is refused, so the line is idle there (the error itself is for mis status and mis doctor)
+test("in a repository whose commondir is another repository's the line is idle: neither that repository's run nor its loop", () => {
+  const victim = makeRepo(), dir = makeRepo(), home = mkdtempSync(join(tmpdir(), 'mis-home-'));
+  const env = { ...process.env, MIS_STATE_HOME: home, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ statusLine: ONE_ROW }));
+  mis(victim, ['start', '--input', 'theirs'], { env });
+  mis(victim, ['loop', 'start', '--max', '7', 'theirs'], { env });
+  writeFileSync(join(dir, '.git', 'commondir'), `${join(victim, '.git')}\n`);
+  const line = (cwd) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd }), encoding: 'utf8', env }).stdout;
+  assert.match(line(victim), /^MIS ▸ PLANNING .*loop 0\/7/, 'the other repository shows its own run and loop');
+  assert.match(line(dir), /^MIS ▸ idle/);
+  assert.doesNotMatch(line(dir), /PLANNING|loop/);
 });
 
 test('a chain that points back at this status line does not recurse', () => {

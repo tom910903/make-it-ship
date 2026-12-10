@@ -1,10 +1,10 @@
 // mis subcommands. Every state change goes through mutate(): lock → change → atomic save + event.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
 import { loadConfig, requiredChecks, validateConfig, CONFIG_FILE, UI_CHECKS } from './config.mjs';
-import { createRun, loadRun, saveState, withLock, transition, setCurrent, pidAlive, TERMINAL } from './state.mjs';
+import { createRun, loadRun, saveState, withLock, transition, setCurrent, pidAlive, TERMINAL, RUN_ID } from './state.mjs';
 import { evidenceStatus, PLAN_REVIEWS } from './verdict.mjs';
 import { treeHash, repoRoot } from './tree-hash.mjs';
 import { validatePlan, hashPlan } from './plan.mjs';
@@ -12,7 +12,7 @@ import { planLayoutErrors, LAYOUT_FIX, proposeLayout, layoutCommand, layoutViola
 import { maskSecrets } from './mask.mjs';
 import { failingTests } from './test-names.mjs';
 import { verdict as judge } from './verdict.mjs';
-import { changedManifests, changed3d } from './deps.mjs';
+import { baseId, changedManifests, changed3d } from './deps.mjs';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync, rmSync, readdirSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +33,7 @@ import { stateRoot } from './state.mjs';
 import { alwaysCommands } from './commands-always.mjs';
 import { setupCommands, cancelAll } from './commands-setup.mjs';
 import { isOurStatusLine } from './install.mjs';
-import { readJson } from './cli-util.mjs';
+import { readJson, which } from './cli-util.mjs';
 import { claudeDir, guardOn, planApprovalOn } from './home.mjs';
 import { browseCommands } from './commands-browse.mjs';
 import { teamCommands, excludeWorktrees } from './commands-team.mjs';
@@ -66,16 +66,16 @@ const LEVEL_ORDER = { HIGH: 3, MED: 2, LOW: 1 };
 export const fail = (msg) => { throw new Error(msg); };
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 
-// G41 (run 20261202-0757-da3c): newRunId's form (state.mjs). Security review F4: Before, report, ship and worktree add put the runId read
-// from the run's state into the folders they write, so a state directory a .git file (gitdir:) moved out of .git could hold a state whose
-// runId ../.. led out of the repository; now such a run writes nothing (mis resume checks its argument the same way, F2)
-const RUN_ID = /^\d{8}-\d{4}-[0-9a-f]{4}$/;
+// G41 (run 20261202-0757-da3c): RUN_ID is newRunId's form (state.mjs). Security review F4: Before, report, ship and worktree add put the
+// runId read from the run's state into the folders they write, so a state directory a .git file (gitdir:) moved out of .git could hold a
+// state whose runId ../.. led out of the repository; now such a run writes nothing (mis resume checks its argument the same way, F2)
 const runFolder = (s) => (RUN_ID.test(s.runId) ? s.runId : fail('the run state names no run id of the form 20261202-0757-da3c, so nothing is written'));
 // Security review F6: Before, a current file naming another folder (../ to another repository's run) made every recording command write
-// that run; now a run counts only in its own run id's folder under the state directory
+// that run; now a run counts only in its own run id's folder under the state directory. L4 (run 20261207-1645-6974): Before, compared as
+// written, so runs/<id> as a link to a folder elsewhere passed; now by real path
 const ownFolder = (run) => {
   runFolder(run.state);
-  if (run.dir !== join(run.root, 'runs', run.state.runId)) fail('the run state is not the run its folder names, so nothing is written');
+  if (realpathSync(run.dir) !== join(realpathSync(run.root), 'runs', run.state.runId)) fail('the run state is not the run its folder names, so nothing is written');
   return run;
 };
 
@@ -188,7 +188,7 @@ function beginExecution(run, cwd) {
     if (needsApproval(s) && (!s.unattended || s.planAmended)) fail(`plan approval required before execution (mode ${s.mode ?? 'unset'}${s.riskFlags.length ? ', risk flags' : ''}): mis approve plan`);
     executionGates(s, cwd);
     if (needsApproval(s)) {
-      s.approvals.push({ action: 'plan', auto: true, ...hashes(cwd), planHash: s.planHash, at: new Date().toISOString() });
+      s.approvals.push({ action: 'plan', auto: true, ...hashes(cwd), planHash: s.planHash, mode: s.mode, at: new Date().toISOString() }); // X7: mode
       run.auto = { ...run.auto, autoApproval: 'plan' };
     }
     transition(s, 'EXECUTING');
@@ -259,7 +259,11 @@ function carryTasks(s, tasks) {
   const old = new Map((s.plan?.tasks ?? []).map((t) => [t.id, t]));
   const kept = (t) => old.has(t.id) && taskKey(old.get(t.id)) === taskKey(t);
   for (const [id, w] of Object.entries(s.worktrees ?? {})) {
-    if (!w.merged && !tasks.some((t) => t.id === id && kept(t))) fail(`task ${id} has an unmerged worktree (${w.branch}): a plan that drops or changes it is refused; keep the task as it is, or finish and merge it first (mis worktree merge ${id})`);
+    if (tasks.some((t) => t.id === id && kept(t))) continue;
+    if (!w.merged) fail(`task ${id} has an unmerged worktree (${w.branch}): a plan that drops or changes it is refused; keep the task as it is, or finish and merge it first (mis worktree merge ${id})`);
+    // X6 (run 20261207-1645-6974): Before, a task the new plan restarts kept its merged worktree's record, so mis worktree add refused it
+    // (already has a worktree); now the record goes with the task as it was
+    delete s.worktrees[id];
   }
   return tasks.map((t) => {
     if (!kept(t)) return { ...t, status: 'TODO', attempts: 0 };
@@ -317,6 +321,11 @@ function mode([sub, m, ...rest], cwd) {
     if (m === 'quick' && s.plan?.['3d'] === true) fail('a 3D plan ("3d": true) requires standard or full'); // G3 (run 20261201-1556-f925)
     // G3: an approved run is back here only by an amend; quick would drop the spec review and the qa-* checks it was approved with
     if (m === 'quick' && s.mode !== 'quick' && (s.planAmended || s.approvals.some((a) => a.action === 'plan'))) fail('an approved run cannot be lowered to quick');
+    // X7 (run 20261207-1645-6974): Before, only quick was refused, so a run approved in full could go to standard and drop the product
+    // review; now no mode below the highest one a plan approval recorded (an approval recorded before this change names none: the current
+    // mode counts for it)
+    const approved = Math.max(-1, ...s.approvals.filter((a) => a.action === 'plan').map((a) => MODES.indexOf(a.mode ?? s.mode)));
+    if (MODES.indexOf(m) < approved) fail(`an approved run cannot be lowered below ${MODES[approved]}`);
     s.mode = m;
     s.modeReasons = [reason];
     settle(s);
@@ -377,7 +386,7 @@ function approve([what, id, ...rest], cwd) {
     executionGates(s, cwd);
     // G21: with plan approval on the guard shows this question even when it is off, so guardOff only when both are off
     const h = hashes(cwd), g = planApprovalOn() ? {} : guardMark();
-    s.approvals.push({ action: 'plan', ...h, planHash: s.planHash, at: new Date().toISOString(), ...g });
+    s.approvals.push({ action: 'plan', ...h, planHash: s.planHash, mode: s.mode, at: new Date().toISOString(), ...g }); // X7: the mode set may not go below
     delete s.approvalPending; // review F8: the amend's mark (setPlan)
     transition(s, 'EXECUTING');
     return { event: { type: 'approve', action: 'plan', ...h, ...g }, result: { state: s.state } };
@@ -640,7 +649,7 @@ function status(args, cwd) {
 
 function changedFiles(root, base, tree) {
   // quotePath off: git quotes non-ASCII paths ("app/\353…") by default; a large change outgrows the default 1 MiB buffer
-  const out = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-status', base ?? '4b825dc642cb6eb9a060e54bf8d69288fbee4904', tree], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  const out = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-status', baseId(base), tree], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   return out.split('\n').filter(Boolean).map((l) => { const [st, ...p] = l.split('\t'); return { status: st, path: p.join(' → ') }; });
 }
 
@@ -803,8 +812,8 @@ function resume([runId, ...more], cwd) {
 
 // fsmonitor off (run L r4 §2 (c), run 20261203-2004-2df0): mis worktree add|merge run with no prompt, so an agent-written core.fsmonitor
 // must not run under them (the git they start inherits it)
-const gitOut = (cwd, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const gitTry = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=false', ...a], { cwd, encoding: 'utf8' });
+const gitOut = (cwd, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitTry = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8' });
 
 function parallel([sub], cwd) {
   if (sub !== 'plan') fail('usage: mis parallel plan');
@@ -925,13 +934,9 @@ const OTHER_MODEL_CLIS = ['codex', 'gemini'];
 function secondOpinion([sub], cwd) {
   if (sub === 'probe') return probeModels();
   if (sub !== 'detect') fail('usage: mis second-opinion detect|probe');
-  const available = [];
-  for (const name of OTHER_MODEL_CLIS) {
-    for (const d of (process.env.PATH ?? '').split(':')) {
-      const p = join(d, name);
-      if (d && existsSync(p)) { available.push({ name, path: p }); break; }
-    }
-  }
+  // X12 (run 20261207-1645-6974): Before, a CLI under a relative PATH entry (a repository's own bin/codex) was listed; now which():
+  // absolute entries only
+  const available = OTHER_MODEL_CLIS.map((name) => ({ name, path: which(name) })).filter((a) => a.path);
   return { available, note: 'Optional. Running another model sends repository content to an external service: ask the user first (when the guard is on it also asks while a Make It Ship run is active; when it is off nothing else asks). Record the result with mis note second-opinion - (it does not change the verdict).' };
 }
 

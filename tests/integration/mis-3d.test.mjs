@@ -1,13 +1,17 @@
 // G3 (run 20261130-1619-aa53): mis 3d inspect. GLB and glTF files get the structural check and statistics (exit 1 on an error), USD files
 // go to usdchecker from PATH (a fake one first on PATH here; without one BLOCKED), other kinds are unsupported, and subcommands are own keys.
 // The GLB builder repeats the unit test's on purpose (importing a .test.mjs registers its tests again); every file is made in a temp dir.
+// G39 (run 20261207-1645-6974): inspect also runs the vendored Khronos glTF-Validator in a child process, so the models built here are
+// valid for it too (POSITION min and max, declared extensions, a complete PNG); its error fails inspect, its other findings do not.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { mis, fakeHome, git, makeRepo, write } from '../helpers.mjs';
+import { mis, fakeHome, git, makeRepo, write, MIS } from '../helpers.mjs';
+import { ownedByOther } from '../../scripts/lib/commands-3d.mjs';
+import { encodePng } from '../../scripts/lib/png.mjs';
 
 const chunk = (type, data) => { const h = Buffer.alloc(8); h.writeUInt32LE(data.length); h.writeUInt32LE(type, 4); return Buffer.concat([h, data]); };
 const pad = (b, fill) => Buffer.concat([b, Buffer.alloc(-b.length & 3, fill)]);
@@ -17,8 +21,9 @@ function glb(json, bin) {
   return Buffer.concat([h, body]);
 }
 const POS = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
+// G39: the glTF-Validator wants a POSITION accessor's min and max (MESH_PRIMITIVE_POSITION_ACCESSOR_WITHOUT_BOUNDS is an error)
 const tri = () => ({ asset: { version: '2.0' }, buffers: [{ byteLength: 36 }], bufferViews: [{ buffer: 0, byteLength: 36 }],
-  accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }] });
+  accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }] });
 const edit = (f) => { const j = tri(); f(j); return j; };
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), 'mis-3d-'))); // the real path: mis resolves the file from its own cwd
 
@@ -35,6 +40,7 @@ test('mis 3d inspect: a valid GLB or glTF prints its statistics with the structu
   writeFileSync(join(dir, 'scene', 'ext.gltf'), JSON.stringify(edit((j) => { j.buffers[0].uri = 'bin/tri%20data.bin'; })));
   writeFileSync(join(dir, 'data.gltf'), JSON.stringify(edit((j) => { j.buffers[0].uri = `data:application/octet-stream;base64,${POS.toString('base64')}`; })));
   writeFileSync(join(dir, 'meshopt.glb'), glb(edit((j) => {
+    j.extensionsUsed = ['EXT_meshopt_compression']; // G39: else the validator's UNDECLARED_EXTENSION error
     j.buffers.push({ byteLength: 1200, extensions: { EXT_meshopt_compression: { fallback: true } } });
     j.bufferViews.push({ buffer: 1, byteLength: 1200 });
     j.accessors.push({ bufferView: 1, componentType: 5126, count: 100, type: 'VEC3' }, { componentType: 5126, count: 3, type: 'VEC3' });
@@ -64,7 +70,8 @@ test('mis 3d inspect: a length mismatch exits 1; a GLB with a PNG in a bufferVie
   const h = fakeHome(), dir = tmp(), run = (f) => mis(dir, ['3d', 'inspect', f], { env: h.env });
   const good = glb(tri(), POS), long = Buffer.from(good);
   long.writeUInt32LE(good.length + 4, 8);
-  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2]), bin = Buffer.concat([POS, png]); // a PNG signature and IHDR: 3 x 2
+  // G39: a whole PNG of 3 x 2, since the validator reads the image (a signature and IHDR alone is its IMAGE_UNEXPECTED_EOS error)
+  const png = encodePng({ width: 3, height: 2, data: new Uint8Array(3 * 2 * 4) }), bin = Buffer.concat([POS, png]);
   const exts = { extensionsUsed: ['KHR_materials_unlit', 'KHR_mesh_quantization'], extensionsRequired: ['KHR_mesh_quantization'] };
   const seg = (m, body) => Buffer.concat([Buffer.from([0xff, m, 0, body.length + 2]), body]); // a JPEG segment under 254 bytes
   const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), seg(0xe0, Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'latin1')), seg(0xc0, Buffer.from([8, 0, 4, 0, 5, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]))]); // SOF0: 5 x 4
@@ -83,6 +90,74 @@ test('mis 3d inspect: a length mismatch exits 1; a GLB with a PNG in a bufferVie
   const i = run('images.gltf');
   assert.equal(i.code, 0, i.err + i.out);
   assert.deepEqual(i.json.images, [{ mimeType: 'image/jpeg', bytes: jpeg.length, width: 5, height: 4 }, { mimeType: 'image/ktx2', bytes: 28, width: 8, height: 6 }]);
+});
+
+// G39 (run 20261207-1645-6974): Before, inspect ran only the structural check, whose note said a file that passes can still be invalid; now
+// the vendored Khronos glTF-Validator also checks each GLB and glTF file, in a child process: its counts and messages (code, severity,
+// pointer; errors first) are the JSON's validator, an Error-severity message makes ok false (exit 1), and warnings, infos and hints never do.
+const issue = (code, severity, pointer) => ({ code, severity, pointer }), POSITION = '/meshes/0/primitives/0/attributes/POSITION';
+const UNUSED = issue('UNUSED_OBJECT', 2, '/meshes/0'), TARGET = issue('BUFFER_VIEW_TARGET_MISSING', 3, POSITION); // no node uses the mesh; no bufferView target
+test('G39 mis 3d inspect: a valid GLB passes with zero validator errors, its counts and messages in validator; a GLB whose POSITION accessor has no min and max passes the structural check but fails with the validator\'s code (exit 1); a model with only a validator warning passes', () => {
+  const h = fakeHome(), dir = tmp(), run = (f) => mis(dir, ['3d', 'inspect', f], { env: h.env });
+  writeFileSync(join(dir, 'valid.glb'), glb(tri(), POS));
+  writeFileSync(join(dir, 'unbounded.glb'), glb(edit((j) => { delete j.accessors[0].min; delete j.accessors[0].max; }), POS));
+  writeFileSync(join(dir, 'lines.glb'), glb(edit((j) => { j.meshes[0].primitives[0].mode = 1; }), POS)); // 3 vertices make no lines: a warning
+  const valid = run('valid.glb');
+  assert.deepEqual([valid.code, valid.json?.ok, valid.json?.errors, valid.json?.validator], [0, true, [], { errors: 0, warnings: 0, infos: 1, hints: 1, truncated: false, messages: [UNUSED, TARGET] }], valid.err);
+  assert.match(valid.json.note, /structural check[\s\S]*Khronos glTF-Validator 2\.0\.0-dev\.3\.10/);
+  const unbounded = run('unbounded.glb');
+  assert.deepEqual([unbounded.code, unbounded.json?.ok, unbounded.json?.errors, unbounded.json?.validator], [1, false, [], { errors: 1, warnings: 0, infos: 1, hints: 1, truncated: false,
+    messages: [issue('MESH_PRIMITIVE_POSITION_ACCESSOR_WITHOUT_BOUNDS', 0, POSITION), UNUSED, TARGET] }], unbounded.err);
+  const lines = run('lines.glb');
+  assert.deepEqual([lines.code, lines.json?.ok, lines.json?.validator], [0, true, { errors: 0, warnings: 1, infos: 1, hints: 1, truncated: false,
+    messages: [issue('MESH_PRIMITIVE_INCOMPATIBLE_MODE', 1, '/meshes/0/primitives/0'), UNUSED, TARGET] }], lines.err);
+});
+
+test('G39 mis 3d inspect: for a .gltf the validator reads a relative uri (../ too) as the structural check does, and never a uri with another scheme or an absolute path: that one is its IO_ERROR (exit 1), while the structural check lists it in notRead', () => {
+  const h = fakeHome(), dir = tmp(), run = (f) => mis(dir, ['3d', 'inspect', f], { env: h.env }), bin = join(dir, 'bin', 'tri.bin');
+  mkdirSync(join(dir, 'bin')); mkdirSync(join(dir, 'scene'));
+  writeFileSync(bin, POS); writeFileSync(join(dir, 'bin', 'tri data.bin'), POS); // had the absolute or file: uri been read, it would pass
+  const scene = (name, uri) => writeFileSync(join(dir, 'scene', name), JSON.stringify(edit((j) => { j.buffers[0].uri = uri; })));
+  scene('up.gltf', '../bin/tri%20data.bin'); scene('abs.gltf', bin); scene('file.gltf', `file://${bin}`); scene('https.gltf', 'https://example.invalid/tri.bin');
+  const up = run('scene/up.gltf');
+  assert.deepEqual([up.code, up.json?.ok, up.json?.notRead, up.json?.validator?.errors], [0, true, [], 0], up.err);
+  for (const [f, uri] of [['abs.gltf', bin], ['file.gltf', `file://${bin}`], ['https.gltf', 'https://example.invalid/tri.bin']]) {
+    const r = run(`scene/${f}`);
+    assert.deepEqual([r.code, r.json?.ok, r.json?.errors, r.json?.notRead, r.json?.validator?.errors], [1, false, [], [uri], 1], `${f}: ${r.err}`);
+    assert.deepEqual(r.json.validator.messages.filter((m) => m.severity === 0), [issue('IO_ERROR', 0, '/buffers/0/uri')], f);
+  }
+});
+
+// G39, interview item Q22: the validator's own maxIssues stops at that many issues and leaves an Error found after them uncounted, so the
+// child runs it without one: the counts are exact, and it prints at most 100 messages, errors first (truncated true when there were
+// more), each pointer cut at 1,000 characters, so the output fits the maxBuffer of commands-3d.mjs
+test('G39 mis 3d inspect: a GLB with over 130 issues before its one error counts them all and fails on it; the 100 messages printed start with that error (truncated true), and a pointer is cut at 1,000 characters', () => {
+  const h = fakeHome(), dir = tmp(), long = 'x'.repeat(2000);
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 3, 0, 0, 0, 2]), bin = Buffer.concat([POS, png]); // cut short: IMAGE_UNEXPECTED_EOS
+  writeFileSync(join(dir, 'many.glb'), glb(edit((j) => {
+    j.buffers[0].byteLength = bin.length;
+    j.bufferViews.push({ buffer: 0, byteOffset: 36, byteLength: png.length });
+    j.images = [{ bufferView: 1, mimeType: 'image/png' }];
+    for (let k = 0; k < 130; k++) j.accessors.push({ ...j.accessors[0] }); // each unused: UNUSED_OBJECT, information
+    j[long] = 1; // UNEXPECTED_PROPERTY, a warning whose pointer holds the name
+  }), bin));
+  const r = mis(dir, ['3d', 'inspect', 'many.glb'], { env: h.env }), v = r.json?.validator;
+  assert.deepEqual([r.code, r.json?.ok, r.json?.errors, v?.errors, v?.truncated, v?.messages.length, v?.messages[0]], [1, false, [], 1, true, 100, issue('IMAGE_UNEXPECTED_EOS', 0, '/images/0')], r.err);
+  assert.ok(v.errors + v.warnings + v.infos + v.hints > 130, `every issue counted: ${JSON.stringify({ ...v, messages: undefined })}`);
+  assert.equal(v.messages.find((m) => m.code === 'UNEXPECTED_PROPERTY')?.pointer, `/${'x'.repeat(999)}…`);
+});
+
+// G39: a validator that hangs, crashes or prints no report fails inspect with that reason, so a model is never passed unchecked; the
+// tests reach these through the test-only overrides of the child script and its timeout
+test('G39 mis 3d inspect: a validator that times out, exits non-zero or prints no report makes ok false with that reason (exit 1), the structural check still in the JSON', () => {
+  const h = fakeHome(), dir = tmp(), script = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
+  writeFileSync(join(dir, 'valid.glb'), glb(tri(), POS));
+  const hang = script('hang.mjs', 'setInterval(() => {}, 1000);\n'), crash = script('crash.mjs', "process.stderr.write('validator broke\\nat line 2\\n'); process.exit(3);\n");
+  const junk = script('junk.mjs', "process.stdout.write('not json');\n");
+  for (const [child, ms, reason] of [[hang, '500', 'timed out after 0.5 s'], [crash, '', 'exited with 3: validator broke'], [junk, '', 'printed no report']]) {
+    const r = mis(dir, ['3d', 'inspect', 'valid.glb'], { env: { ...h.env, MIS_GLTF_VALIDATOR_SCRIPT: child, MIS_GLTF_VALIDATOR_TIMEOUT_MS: ms } });
+    assert.deepEqual([r.code, r.json?.ok, r.json?.errors, r.json?.triangles, r.json?.validator], [1, false, [], 1, { reason }], `${reason}: ${r.err}`);
+  }
 });
 
 test('mis 3d inspect: a USD file (.usdz, .usd, .usda, .usdc in any case) goes to usdchecker from PATH with its absolute path; its exit code and output are reported', () => {
@@ -329,7 +404,7 @@ function fsmonitorHook(dir) {
   rmSync(ran);
   return ran;
 }
-// mis 3d's git ls-files (gitFiles, for assets and ar) passes -c core.fsmonitor=false: an agent-written hook never runs under it
+// mis 3d's git ls-files (gitFiles, for assets and ar) passes -c core.fsmonitor= (the empty value): an agent-written hook never runs under it
 test('mis 3d assets runs no core.fsmonitor hook from .git/config (a plain git status does), and still lists the file', () => {
   const h = fakeHome(), dir = makeRepo({ 'assets/lamp.glb': 'x' }), ran = fsmonitorHook(dir), r = assets(dir, h);
   assert.deepEqual([r.code, r.json, existsSync(ran)], [1, { ...passing, ok: false, unrecorded: ['assets/lamp.glb'] }, false]);
@@ -530,11 +605,28 @@ test('mis 3d blender: an exit-0 run that leaves a .gltf whose buffers is an obje
   assert.deepEqual([r.json?.reason, r.json?.stdout, r.json?.outputs, r.json?.inspected.map((i) => [i.file, i.ok])], ['an output failed mis 3d inspect', LOG, [gltf], [[gltf, false]]]);
 });
 
+// G39 (run 20261207-1645-6974): blender judges an output by inspect's ok, so an error only the glTF-Validator finds fails the run
+test('mis 3d blender: an output only the glTF-Validator fails (a POSITION accessor without min and max) is an output that failed mis 3d inspect (exit 1)', () => {
+  const h = fakeHome(); fakeBlender(h);
+  const repo = makeRepo({ 'tools/lamp.py': py({ write: { 'lamp.glb': b64(glb(edit((j) => { delete j.accessors[0].min; delete j.accessors[0].max; }), POS)) } }) });
+  const r = blender(repo, h, 'tools/lamp.py', '--out', 'out');
+  assert.deepEqual([r.code, r.json?.reason, r.json?.inspected.map((i) => [i.ok, i.errors, i.validator?.errors])], [1, 'an output failed mis 3d inspect', [[false, [], 1]]], r.err);
+});
+
+// X5 (run 20261207-1645-6974): Before, an error listing --out after the run was swallowed (no outputs, so "nothing new or changed"); now
+// it is the reason, after a timeout, a start failure and a non-zero exit, which come first as before
+test('mis 3d blender: an exit-0 run whose script removed --out reports the error listing --out (exit 1)', () => {
+  const h = fakeHome(); fakeBlender(h);
+  const repo = makeRepo({ 'tools/rm.py': py({ stdout: LOG, rmOut: true }) }), out = join(repo, 'out');
+  const r = blender(repo, h, 'tools/rm.py', '--out', 'out');
+  assert.deepEqual([r.code, r.json], [1, { ok: false, reason: `could not list the outputs: ENOENT: no such file or directory, scandir '${out}'`, exitCode: 0, outputs: [], inspected: [], stdout: LOG, stderr: '' }], r.err);
+});
+
 // G5 (run 20261203-1246-c1a3): mis 3d godot. The godot is a stub, a node script first on PATH, never a real Godot: it records its argv
 // and does what a JSON file asks, the one --script names (res:// under --path) in test mode, --scene's in movie mode or movie.json in the
 // project without one: print stdout and stderr (and its cwd if asked), start a child that sleeps (both pids to a file), wait, then write
-// that many frames (frame00000000.png on, any bytes) and frame.wav, and any other files, next to --write-movie's path, and exit with a
-// code. Repositories and outputs are temp ones; the no-Godot PATH holds only git.
+// that many frames (frame00000000.png on, any bytes) and frame.wav, and any other files, next to --write-movie's path, remove that
+// folder if asked (X5), and exit with a code. Repositories and outputs are temp ones; the no-Godot PATH holds only git.
 const gd = py; // a stub script or scene is JSON, as fakeBlender's .py files are
 function fakeGodot(h) {
   const log = join(h.home, 'godot.log');
@@ -548,6 +640,7 @@ setTimeout(() => {
   for (let i = 0; i < (s.frames ?? 0); i++) fs.writeFileSync(movie.replace(/\\.png$/, String(i).padStart(8, '0') + '.png'), 'png');
   if (s.frames) fs.writeFileSync(movie.replace(/\\.png$/, '.wav'), 'wav');
   for (const [f, c] of Object.entries(s.write ?? {})) fs.writeFileSync(join(dirname(movie), f), c);
+  if (s.rmOut) fs.rmSync(dirname(movie), { recursive: true, force: true });
   process.exitCode = s.exit ?? 0;
 }, s.wait ?? 0);
 `, { mode: 0o755 });
@@ -615,6 +708,37 @@ test('mis 3d godot: a non-zero exit (stdout and stderr as they came, a movie\'s 
   });
   for (const pid of alive) process.kill(pid, 'SIGKILL');
   assert.deepEqual(alive, [], 'the stub and its child were ended');
+});
+
+// X5 (run 20261207-1645-6974): as blender's, an error listing --out after an exit-0 run is the reason, no longer "no new or changed .png"
+test('mis 3d godot movie: an exit-0 run whose game removed --out reports the error listing --out (exit 1)', () => {
+  const h = fakeHome(); fakeGodot(h);
+  const repo = makeRepo({ 'game/project.godot': '', 'game/movie.json': gd({ frames: 1, rmOut: true }) }), out = join(tmp(), 'frames');
+  const r = godot(repo, h, 'movie', 'game', '--out', out);
+  assert.deepEqual([r.code, r.json], [1, { ok: false, reason: `could not list the outputs: ENOENT: no such file or directory, scandir '${out}'`, exitCode: 0, outputs: [], stdout: '', stderr: '' }], r.err);
+});
+
+// N1 (run 20261207-1645-6974): Before, an existing --out was used whoever owned it, so on a shared /tmp the links another account left in
+// a folder it made there were followed when Blender or Godot wrote into it; now an --out another user owns is refused before either runs.
+// The owner check reads the stat of --out without following a link (lstat); its unit test stubs that stat, and a small folder root owns
+// stands for another user's in the command test (as root it would be the user's own).
+test('N1 ownedByOther: a stubbed stat with another uid belongs to another user; the own uid, no stat (no --out yet) and no process.getuid (Windows) do not', () => {
+  assert.deepEqual([ownedByOther({ uid: 501 }, 502), ownedByOther({ uid: 502 }, 502), ownedByOther(undefined, 502)], [true, false, false]);
+  const me = process.getuid?.() ?? 0, getuid = process.getuid;
+  assert.deepEqual([ownedByOther({ uid: me + 1 }), ownedByOther({ uid: me })], [true, false], 'the uid defaults to the process\'s');
+  process.getuid = undefined;
+  try { assert.equal(ownedByOther({ uid: me + 1 }), false); } finally { process.getuid = getuid; }
+});
+
+const ROOT_OWNED = ['/var/empty', '/srv', '/mnt'].find((d) => { try { const s = lstatSync(d); return s.isDirectory() && s.uid === 0; } catch { return false; } });
+test('N1 mis 3d blender and mis 3d godot movie refuse an existing --out another user owns (a small folder root owns) before they run', { skip: (process.getuid?.() === 0 && 'root owns it') || (!ROOT_OWNED && 'no /var/empty, /srv or /mnt owned by root') }, () => {
+  const h = fakeHome(), blenderCalls = fakeBlender(h), godotCalls = fakeGodot(h), repo = makeRepo({ 'tools/lamp.py': py({}), 'game/project.godot': '' });
+  for (const a of [['blender', 'tools/lamp.py', '--out', ROOT_OWNED], ['godot', 'movie', 'game', '--out', ROOT_OWNED]]) {
+    const r = mis(repo, ['3d', ...a], { env: h.env });
+    assert.equal(r.code, 1, a.join(' '));
+    assert.match(r.err, new RegExp(`^mis 3d: --out ${ROOT_OWNED} is owned by another user \\(uid 0\\)`), a.join(' '));
+  }
+  assert.deepEqual([blenderCalls(), godotCalls()], [[], []], 'neither ran');
 });
 
 test('mis 3d godot refuses before godot runs, making nothing under --out (exit 1): a project outside the repository (a sibling folder named like it and a link in it to a project outside too) or without a project.godot regular file, and a --script or --scene outside the project (a link in it to a file elsewhere in the repository too), not a file, a dangling link, a res:// path or a path typed from the project instead of the caller\'s directory', () => {
@@ -838,6 +962,19 @@ test('mis 3d ar: a page whose directory differs only in case from git\'s spellin
   }
 });
 
+// M4 (run 20261207-1645-6974): Before, only a directory's spelling came from the disk, so a page renamed only in case without git mv
+// (Index.html to index.html; git still lists Index.html on a case-insensitive volume) was outside a path argument naming its new
+// spelling, and that run found no entry; now the file's own spelling on disk is taken first
+test('mis 3d ar <path>: a page renamed only in case without git mv (Index.html to index.html) is found under a path argument naming its new spelling', () => {
+  const h = fakeHome(), repo = makeRepo({ 'site/Index.html': '<model-viewer src="a.glb" ar></model-viewer>\n' });
+  put(repo, { 'site/a.glb': GOOD });
+  git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'model');
+  renameSync(join(repo, 'site', 'Index.html'), join(repo, 'site', 'index.tmp')); renameSync(join(repo, 'site', 'index.tmp'), join(repo, 'site', 'index.html'));
+  const caseless = existsSync(join(repo, 'site', 'Index.html')), x = ar3d(repo, h, 'site/index.html'); // on a case-sensitive volume git lists site/index.html as untracked
+  assert.deepEqual([x.code, x.json?.errors, x.json?.entries.map((e) => [e.file, e.links.map((l) => [l.match, l.result])])],
+    [0, [], [[caseless ? 'site/Index.html' : 'site/index.html', [['site/a.glb', 'passed']]]]], x.err + x.out);
+});
+
 // only a spelling that differs in case is taken from the disk: a directory replaced by a link keeps git's path under a path argument
 test('mis 3d ar <path>: a page under a tracked directory since replaced by a link outside the repository is listed as not read, as without a path', () => {
   const h = fakeHome(), out = tmp(), repo = makeRepo({ 'site/sub/page.html': 'a page' });
@@ -894,7 +1031,10 @@ test('mis 3d ar never reads outside the repository: links leaving it through ../
   assert.deepEqual([r.json.ok, r.json.errors], [true, []]);
 });
 
-test('mis 3d ar skips test files, *.min.* files, files over 1 MB and binary files (counts per reason, naming only the skipped test and *.min.* files holding a marker), reads only its extensions, matches the skipped names within the repository-relative path only (this repository lies under a folder named tests), and takes paths inside the repository; the file over 1 MB is unreadable', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, (t) => {
+// M8 (run 20261207-1645-6974): Before, big.js was mode 000, as lstat and the size check came before any open; now the size check reads
+// the opened file's fstat, so a mode-000 file is one that could not be read, and big.js shows it is never read by its entry after the
+// first megabyte, which read would be an error (no models/a.glb at the root)
+test('mis 3d ar skips test files, *.min.* files, files over 1 MB and binary files (counts per reason, naming only the skipped test and *.min.* files holding a marker), reads only its extensions, matches the skipped names within the repository-relative path only (this repository lies under a folder named tests), and takes paths inside the repository; the file over 1 MB is never read', () => {
   const h = fakeHome(), repo = join(tmp(), 'tests', 'app'), entry = '<model-viewer src="models/a.glb" ar></model-viewer>\n';
   mkdirSync(repo, { recursive: true }); git(repo, 'init', '-q');
   put(repo, { 'site/index.html': entry, 'site/models/a.glb': GOOD, 'docs/plain.html': '<p>no AR here</p>\n', 'notes.md': entry, 'tool.py': entry,
@@ -903,9 +1043,6 @@ test('mis 3d ar skips test files, *.min.* files, files over 1 MB and binary file
     'big.js': `// ${'x'.repeat(1024 * 1024)}\n${entry}`, 'blob.js': Buffer.concat([Buffer.from(entry), Buffer.from([0])]),
     // Q13 (7): an Android instrumented test and a Cypress test, each a fixture that would be an error if read
     'android/app/src/androidTest/java/x/ArTest.kt': 'val bad = Uri.parse("https://arvr.google.com/scene-viewer/1.0?file=chair.glb")\n', 'cypress/e2e/ar.cy.ts': "cy.mount('<model-viewer ar></model-viewer>');\n" });
-  // review F4: lstat and the size check work on a mode-000 file, and reading it would be EACCES (could not be read: …)
-  chmodSync(join(repo, 'big.js'), 0o000);
-  t.after(() => chmodSync(join(repo, 'big.js'), 0o644)); // so the temp folder can be removed
   const r = ar3d(repo, h);
   assert.equal(r.code, 0, r.err + r.out);
   assert.deepEqual(r.json.entries.map((e) => [e.file, e.links.map((l) => [l.match, l.result])]), [['site/index.html', [['site/models/a.glb', 'passed']]]]);
@@ -923,6 +1060,32 @@ test('mis 3d ar skips test files, *.min.* files, files over 1 MB and binary file
     assert.equal(x.code, 1, p);
     assert.match(x.err, error, p);
   }
+});
+
+// M5 (run 20261207-1645-6974): Before, any name with .cy. in it was a Cypress test, so index.cy.html (a page in Welsh) was skipped; now
+// only a Cypress test file is, its name ending in .cy.js, .cy.jsx, .cy.mjs, .cy.ts or .cy.tsx
+test('mis 3d ar reads index.cy.html (a Welsh page) as a page, while *.cy.js, *.cy.jsx, *.cy.mjs, *.cy.ts and *.cy.tsx stay skipped as Cypress tests', () => {
+  const h = fakeHome(), entry = '<model-viewer src="a.glb" ar></model-viewer>', tests = ['e2e/ar.cy.js', 'e2e/ar.cy.jsx', 'e2e/ar.cy.mjs', 'e2e/ar.cy.ts', 'e2e/ar.cy.tsx'];
+  const repo = makeRepo({ 'cy/index.cy.html': `${entry}\n`, ...Object.fromEntries(tests.map((f) => [f, `cy.mount('${entry}');\n`])) }); // each would be an error if read
+  put(repo, { 'cy/a.glb': GOOD });
+  const r = ar3d(repo, h);
+  assert.deepEqual([r.code, r.json?.errors, r.json?.entries.map((e) => [e.file, e.links.map((l) => [l.match, l.result])]), r.json?.skipped],
+    [0, [], [['cy/index.cy.html', [['cy/a.glb', 'passed']]]], { counts: { ...NO_SKIPS.counts, 'test file': 5 }, named: tests.map((file) => ({ file, reason: 'test file' })) }], r.err + r.out);
+});
+
+// M8 (run 20261207-1645-6974): Before, scan() took lstat, the real path and readFileSync as separate steps on the path, so a file swapped
+// for a link or a FIFO between them was still read (a FIFO's read blocks); now each file is opened once, never following a link nor
+// blocking (O_NOFOLLOW, O_NONBLOCK), and that descriptor is checked (fstat) and read. No test can stage the swap (a race), so this pins a
+// FIFO under a tracked page's name, as the old lstat also listed it; a run that blocked would end in spawnSync's timeout here.
+test('mis 3d ar: a tracked page replaced by a FIFO is listed as not a regular file, without blocking', () => {
+  const h = fakeHome(), page = '<model-viewer src="a.glb" ar></model-viewer>\n', repo = makeRepo({ 'index.html': page, 'pipe.html': page });
+  put(repo, { 'a.glb': GOOD });
+  rmSync(join(repo, 'pipe.html'));
+  assert.equal(spawnSync('mkfifo', [join(repo, 'pipe.html')]).status, 0);
+  const env = { ...process.env, ...h.env };
+  delete env.CLAUDE_CODE_SESSION_ID; delete env.NODE_TEST_CONTEXT; // as mis() in helpers.mjs, which takes no timeout
+  const r = spawnSync(process.execPath, [MIS, '3d', 'ar'], { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
+  assert.deepEqual([r.error?.code, r.status, JSON.parse(r.stdout || '{}').notRead], [undefined, 0, [{ file: 'pipe.html', reason: 'not a regular file' }]], r.stderr);
 });
 
 test('mis 3d ar without usdchecker on PATH (a temp dir holding only a link to git): each USDZ link is blocked inside the JSON while the GLB is still checked (ok false, exit 1); a usdchecker that cannot run fails its links and keeps the JSON', () => {

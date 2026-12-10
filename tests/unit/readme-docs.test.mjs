@@ -93,6 +93,18 @@ test('README and docs/reference (en, ko): freeze names the tools it checks', () 
   assert.match(refKo, /^- \*\*동결:\*\* `mis freeze <dir>`은 현재 저장소에서 한 디렉터리 밖을 Write, Edit, MultiEdit, NotebookEdit나 플러그인 자체의 재작성 도구로 고치는 것을 막습니다\(셸 명령과 다른 MCP 도구는 검사하지 않음,/m);
 });
 
+// L8, m9 (run 20261207-1645-6974): Before, a freeze or a debug scope held only while the session's repository was the one it was set in, and
+// the freeze line said other repositories were not affected; now both lines say each holds in every session whose working directory, by
+// its real path, is that repository's root or inside it, a nested repository included, and not in a repository outside it
+test('docs/reference (en, ko): a freeze and a debug scope hold in the sessions in the repository they were set in, a nested repository included', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  assert.ok(ref.includes("(shell commands and other MCP tools are not checked; symlinks are followed). It holds in every session whose working directory, by its real path, is that repository's root or inside it, a repository nested in it included; sessions in a repository outside it are not affected. `mis unfreeze` lifts it.\n"), 'en: freeze');
+  assert.ok(refKo.includes('(셸 명령과 다른 MCP 도구는 검사하지 않음, 심볼릭 링크는 따라감). 작업 디렉터리의 실제 경로가 그 저장소의 루트이거나 그 안인 세션 모두에 적용되며, 그 안에 중첩된 저장소도 포함됩니다. 그 밖의 저장소에 있는 세션은 영향을 받지 않습니다. `mis unfreeze`로 풉니다.\n'), 'ko: freeze');
+  assert.ok(ref.includes('the debug phase sets it once the root cause is located. Like a freeze, it holds in every session whose working directory, by its real path, is the root of the repository it was set in or inside it, a repository nested in it included.\n'), 'en: debug scope');
+  assert.ok(refKo.includes('debug 단계는 근본 원인을 찾으면 이 범위를 설정합니다. 동결처럼, 작업 디렉터리의 실제 경로가 범위를 설정한 저장소의 루트이거나 그 안인 세션 모두에 적용되며, 그 안에 중첩된 저장소도 포함됩니다.\n'), 'ko: debug scope');
+  assert.ok(!ref.includes('other repositories are not affected') && !refKo.includes('다른 저장소는 영향 없음'), 'the old wording is gone');
+});
+
 // G13, G21: the guard is off by default and plan approval on; G11 and G14 in the reference. Approvals with the guard off are
 // "recorded with no guard question", never "without a person" (a person may have approved in the conversation).
 // G41 (run 20261202-0757-da3c): Before, plan approval was the second setting, on by default; now it is questions, off by default.
@@ -300,11 +312,13 @@ test('docs/reference (en, ko): mis 3d inspect, assets and blender with what each
   assert.ok(spans(en).length, 'en: the 3D bullet'); assert.deepEqual(spans(ko), spans(en), 'the same code spans in both languages');
   const keys = (ks) => ks.split(' ').map((k) => `\`${k}\``);
   const lists = {
-    'mis 3d inspect <file>': keys('.glb .gltf file ok errors bytes meshes primitives triangles otherModes materials images mimeType width height animations extensionsUsed extensionsRequired notRead note data: .usdz .usd .usda .usdc usdchecker /usr/bin exitCode output fbx obj blend'),
+    'mis 3d inspect <file>': [...keys('.glb .gltf file ok errors bytes meshes primitives triangles otherModes materials images mimeType width height animations extensionsUsed extensionsRequired notRead note data: .usdz .usd .usda .usdc usdchecker /usr/bin exitCode output fbx obj blend'),
+      // G39 (run 20261207-1645-6974): the validator's part of the JSON
+      ...keys('THIRD_PARTY_NOTICES.md node validator warnings infos hints messages severity truncated IO_ERROR'), '`{ code, severity, pointer }`', '`{ reason }`', '`timed out after 600 s`'],
     'mis 3d assets': [...keys('glb gltf usdz usd usda usdc fbx obj hdr exr ktx2 wav mp3 ogg oga flac m4a aac opus weba design/assets.md CC0 CC0-1.0 user-provided generated 생성 |---|'), '`CC0 1.0`', '`사용자 제공`',
       '`| path | source | license | author | date |`', '`| assets/lamp.glb | tools/lamp.py | generated | Kim | 2026-12-01 |`', '`{ ok, unrecorded, badLicense, badRows }`'],
     'mis 3d blender <script.py> --out <dir> [--timeout <s>] [-- <args>]': ['`/Applications/Blender.app/Contents/MacOS/Blender`', '`--background --factory-startup --python-exit-code 1 --python <script> -- --out <dir> <args>`', '`--timeout`', '`--out`',
-      '`usdchecker`', '`mis 3d inspect`', '`{ ok, reason, exitCode, outputs, inspected, stdout, stderr }`', '`reason`', '`--python-exit-code 1`', '`brew install --cask blender`'],
+      '`usdchecker`', '`mis 3d inspect`', '`{ ok, reason, exitCode, outputs, inspected, stdout, stderr }`', '`reason`', '`--python-exit-code 1`', '`brew install --cask blender`', '`mis 3d:`', '`could not list the outputs: <message>`'],
   };
   for (const [b, f] of [[en, 'en'], [ko, 'ko']]) for (const [cmd, ss] of Object.entries(lists)) for (const s of ss) assert.ok(sub(b, cmd).includes(s), `${f} ${cmd}: ${s}`);
   const [enI, koI, enA, koA, enB, koB] = [[en, 'mis 3d inspect'], [ko, 'mis 3d inspect'], [en, 'mis 3d assets'], [ko, 'mis 3d assets'], [en, 'mis 3d blender'], [ko, 'mis 3d blender']].map(([b, c]) => sub(b, c));
@@ -312,9 +326,21 @@ test('docs/reference (en, ko): mis 3d inspect, assets and blender with what each
   // repository with one too, but reports a missing usdchecker inside its JSON (each USDZ link blocked)
   assert.match(en.split('\n')[0], /Each prints JSON and exits 1 when its `ok` is false; a usage error, a file, path or script it refuses, and BLOCKED print a `mis 3d:` message instead, also with exit 1, but `mis 3d ar` reports a missing `usdchecker` inside its JSON instead\.$/);
   assert.match(ko.split('\n')[0], /결과는 JSON으로 출력하고 `ok`가 false이면 1로 종료합니다\. 사용법 오류, 거부한 파일·경로·스크립트, BLOCKED는 JSON 대신 `mis 3d:` 메시지를 내며 이때도 1로 종료합니다\. 다만 `mis 3d ar`는 `usdchecker`가 없으면 메시지 대신 JSON 안에 적습니다\.$/);
-  assert.match(enI, /and a `note` that this is a structural check written in Make It Ship, not the Khronos glTF-Validator, so a file that passes can still be invalid; `ok` is false when the check finds an error\./);
-  assert.match(koI, /`note`에는 이것이 Make It Ship이 직접 구현한 구조 검사이며 Khronos glTF-Validator가 아니므로 통과한 파일도 잘못되었을 수 있다고 적습니다\. 검사에서 오류가 나오면 `ok`는 false입니다\./);
-  assert.match(enI, /any other uri \(another scheme, an absolute path\) is listed in `notRead` and never fetched\./); assert.match(koI, /그 밖의 uri\(다른 스킴, 절대 경로\)는 `notRead`에 적을 뿐 가져오지 않습니다\./);
+  // G39 (run 20261207-1645-6974): Before, the note said the check was not the Khronos glTF-Validator, so a file that passed could still be
+  // invalid; now inspect runs the vendored validator too, in a separate process, and either check's error makes ok false
+  for (const [e, k] of [
+    ['`mis 3d inspect <file>` checks a `.glb` or `.gltf` file (the extension in any case) twice: a structural check written in Make It Ship (the GLB header and chunks, buffer, bufferView and accessor ranges, and primitive accessor indices), then the Khronos glTF-Validator 2.0.0-dev.3.10, a prerelease vendored with the plugin (`THIRD_PARTY_NOTICES.md`), which also checks what the data means and runs in a separate `node` process stopped after 10 minutes.',
+      '`mis 3d inspect <file>`은 `.glb`나 `.gltf` 파일(확장자는 대소문자 무관)을 두 번 검사합니다. 먼저 Make It Ship이 직접 구현한 구조 검사(GLB 헤더와 청크, buffer·bufferView·accessor의 범위, primitive가 가리키는 accessor 번호)를 하고, 그다음 플러그인에 함께 넣은 프리릴리스 Khronos glTF-Validator 2.0.0-dev.3.10(`THIRD_PARTY_NOTICES.md`)이 데이터의 뜻까지 검사합니다. 검증기는 별도의 `node` 프로세스에서 돌고 10분이 지나면 멈춥니다.'],
+    ['a `note` that names both checks, and `validator`: the validator\'s counts `errors`, `warnings`, `infos` and `hints`, and its `messages`, each `{ code, severity, pointer }` (`severity` 0 is an error, 1 a warning, 2 information and 3 a hint), errors first and at most 100 (`truncated` is true when it found more).',
+      '두 검사를 밝히는 `note`, 그리고 `validator`가 있습니다. 여기에는 검증기가 센 `errors`, `warnings`, `infos`, `hints`와 그 `messages`가 있고, 메시지는 각각 `{ code, severity, pointer }`입니다(`severity`는 0이 오류, 1이 경고, 2가 정보, 3이 힌트). 오류가 먼저 오고 최대 100개이며, 더 있었으면 `truncated`가 true입니다.'],
+    ['`ok` is false when either check finds an error, never for a warning, information or a hint; a validator that times out, fails or prints no report makes `validator` `{ reason }` (such as `timed out after 600 s`) and `ok` false, so no file passes unchecked.',
+      '어느 검사든 오류가 나오면 `ok`는 false이고, 경고·정보·힌트로는 false가 되지 않습니다. 검증기가 시간을 넘기거나 실패하거나 보고서를 내지 못하면 `validator`는 `{ reason }`(예: `timed out after 600 s`)이고 `ok`는 false이므로, 검사받지 않은 파일이 통과하는 일은 없습니다.'],
+    // X4 (run 20261207-1645-6974): an error that is no shape problem is reported as itself
+    ['When the glTF JSON does not parse (or a GLB holds none) or does not have the expected shape, the JSON has only `file`, `note`, `ok`, `errors`, `bytes` and `validator`; an error that is no shape problem, such as a buffer file that cannot be read, is reported as itself.',
+      'glTF JSON이 파싱되지 않거나(GLB에 JSON이 없을 때도) 예상한 형태가 아니면 JSON에는 `file`, `note`, `ok`, `errors`, `bytes`, `validator`만 있습니다. 형태 문제가 아닌 오류(예: 읽을 수 없는 buffer 파일)는 그 오류 그대로 적습니다.'],
+    ['is read, the same files by both checks, and any other uri (another scheme, an absolute path) is listed in `notRead` and never fetched or opened, which the validator reports as `IO_ERROR`, an error.',
+      '두 검사 모두 같은 파일을 읽고, 그 밖의 uri(다른 스킴, 절대 경로)는 `notRead`에 적을 뿐 가져오거나 열지 않으며, 검증기는 이를 오류인 `IO_ERROR`로 보고합니다.'],
+  ]) { assert.ok(enI.includes(e), `en inspect: ${e}`); assert.ok(koI.includes(k), `ko inspect: ${k}`); }
   assert.match(enI, /the JSON gives its `exitCode` and `output`, and `ok` is false when it fails; without `usdchecker` it is BLOCKED\./);
   assert.match(koI, /JSON에는 그 `exitCode`와 `output`이 담기고, 도구가 실패하면 `ok`는 false이며, `usdchecker`가 없으면 BLOCKED입니다\./);
   assert.match(enA, /The path cell is the repository-relative path, written bare and compared exactly \(one pair of backticks around it is unwrapped first\), with both sides in Unicode NFC, so a file name stored decomposed \(NFD\) still matches its row;/);
@@ -326,8 +352,11 @@ test('docs/reference (en, ko): mis 3d inspect, assets and blender with what each
   assert.match(enB, /stopped after `--timeout` seconds \(a number above 0; default 600\)\./); assert.match(koB, /`--timeout`초\(0보다 큰 수, 기본값 600\)가 지나면 멈춥니다\./);
   assert.match(enB, /The outputs are the files under `--out` that are new or whose mtime or size changed during the run, so a corrected script re-run into the same `--out` is checked again;/);
   assert.match(koB, /출력은 `--out` 아래에서 실행 중에 새로 생겼거나 수정 시각이나 크기가 바뀐 파일이므로, 고친 스크립트를 같은 `--out`으로 다시 실행해도 다시 검사됩니다\./);
-  assert.match(enB, /`ok` is false, with the `reason`, on a non-zero exit \(`--python-exit-code 1` makes a Python error exit 1\), a timeout, no output or a failed inspect\./);
-  assert.match(koB, /0이 아닌 종료\(`--python-exit-code 1` 덕분에 Python 오류도 1로 끝남\), 시간 초과, 출력 없음, inspect 실패이면 `ok`가 false이고 `reason`에 그 이유가 들어갑니다\./);
+  // X5 (run 20261207-1645-6974): an --out it cannot list after the run is a reason; N1: an --out another user owns is refused
+  assert.ok(enB.includes('`ok` is false, with the `reason`, on a non-zero exit (`--python-exit-code 1` makes a Python error exit 1), a timeout, an `--out` it cannot list after the run (`could not list the outputs: <message>`), no output or a failed inspect.'), 'en blender: ok false');
+  assert.ok(koB.includes('0이 아닌 종료(`--python-exit-code 1` 덕분에 Python 오류도 1로 끝남), 시간 초과, 실행 뒤 `--out`을 나열하지 못함(`could not list the outputs: <message>`), 출력 없음, inspect 실패이면 `ok`가 false이고 `reason`에 그 이유가 들어갑니다.'), 'ko blender: ok false');
+  assert.ok(enB.includes('`--out` is created when missing; an existing `--out` that another user owns (a link counts as itself, never followed) is refused with a `mis 3d:` message before Blender starts, since a link they put in it would be followed.'), 'en blender: another user\'s --out');
+  assert.ok(koB.includes('`--out`이 없으면 만들고, 이미 있는 `--out`을 다른 사용자가 소유하면(링크는 따라가지 않고 링크 자체로 판단) 그가 넣어 둔 링크를 따라 쓰게 되므로 Blender를 띄우기 전에 `mis 3d:` 메시지로 거부합니다.'), 'ko blender: another user\'s --out');
   assert.match(enB, /Without Blender it is BLOCKED with an install suggestion \(`brew install --cask blender`, or the download from blender\.org\): the user decides through Claude Code's permissions, and if they decline the agent builds with code and CC0 assets and says so in the report\. Check 12 of the \[manual checks\]\(manual-checks\.md\) runs a real Blender\.$/);
   assert.match(koB, /Blender가 없으면 설치 제안\(`brew install --cask blender`, 또는 blender\.org에서 내려받기\)과 함께 BLOCKED입니다\. 설치할지는 사용자가 Claude Code의 권한 확인에서 정하고, 거절하면 에이전트가 코드와 CC0 에셋으로 만들고 보고서에 그 사실을 적습니다\. 실제 Blender 실행은 \[수동 확인\]\(manual-checks\.ko\.md\)의 점검 12입니다\.$/);
 });
@@ -344,7 +373,7 @@ test('docs/reference (en, ko): mis 3d ar with the three entry kinds and their ru
   const [enAr, koAr, enI, koI] = [[en, 'mis 3d ar [<path>…]'], [ko, 'mis 3d ar [<path>…]'], [en, 'mis 3d inspect <file>'], [ko, 'mis 3d inspect <file>']].map(([b, c]) => sub(b, c));
   assert.ok(enAr && koAr, 'the mis 3d ar sub-bullet in both languages');
   const keys = (ks) => ks.split(' ').map((k) => `\`${k}\``);
-  const AR = [...keys('html htm js jsx mjs ts tsx vue svelte astro kt java test tests __tests__ fixtures __fixtures__ spec androidTest *.test.* *.spec.* *.cy.* *.min.* skipped counts minified binary named model-viewer quick-look scene-viewer'),
+  const AR = [...keys('html htm js jsx mjs ts tsx vue svelte astro kt java test tests __tests__ fixtures __fixtures__ spec androidTest *.test.* *.spec.* *.cy.js *.cy.jsx *.cy.mjs *.cy.ts *.cy.tsx index.cy.html *.min.* skipped counts minified binary named model-viewer quick-look scene-viewer'),
     ...keys('line kind <a> <area> ar ar-modes src ios-src href rel .glb .gltf .usdz .reality img picture webxr 1.2 &amp; .build() file= ;end; mode=ar_only package=com.google.android.googlequicksearchbox S.browser_fallback_url'),
     ...keys(':src v-bind:src [src] bind:src {…} {{ {% <% <? ${ %s $name https: data: blob: //… http(s): .concat( notRead ?query #fragment .html .htm ../ package.json public/ static/ src/ match passed failed blocked ok qa-3d-model site/ www/ // https:// //host'),
     '`git ls-files -co --exclude-standard`', '`mis 3d:`', '`test file`', '`over 1 MB`', '`a symbolic link: never followed`', '`its real path is outside the repository`', '`appendQueryParameter("file", "…")`',
@@ -360,6 +389,9 @@ test('docs/reference (en, ko): mis 3d ar with the three entry kinds and their ru
   }
   assert.deepEqual(spans(koAr).sort(), spans(enAr).sort(), 'mis 3d ar: the same code spans in both languages');
   for (const [e, k] of [
+    // M5 (run 20261207-1645-6974): Before, any *.cy.* name was a Cypress test, index.cy.html (a page in Welsh) too
+    ['or named `*.test.*` or `*.spec.*`, or a Cypress test named `*.cy.js`, `*.cy.jsx`, `*.cy.mjs`, `*.cy.ts` or `*.cy.tsx`, while a page such as `index.cy.html`, in Welsh, is read)',
+      '이름이 `*.test.*`나 `*.spec.*`인 파일, 또는 이름이 `*.cy.js`, `*.cy.jsx`, `*.cy.mjs`, `*.cy.ts`, `*.cy.tsx`인 Cypress 테스트. `index.cy.html` 같은 웨일스어 페이지는 읽음)'],
     // spec review F1: the symlink rule apart for the files scanned and the paths linked
     ['It never follows a symbolic link among the files it scans, and never reads a file whose real path lies outside the repository, scanned or linked (a linked path, its symbolic links included, is resolved to its real path, which must lie inside)',
       '스캔할 파일 중 심볼릭 링크는 따라가지 않고, 실제 경로가 저장소 밖인 파일은 스캔할 파일이든 연결된 파일이든 읽지 않으며(연결된 경로는 그 안의 심볼릭 링크까지 풀어 실제 경로로 보고, 그 경로가 저장소 안이어야 함)'],
@@ -425,7 +457,7 @@ test('docs/reference (en, ko): the 3D bullet names Godot, and mis 3d godot test 
     ...keys('<n> <out> --headless frame00000000.png frame00000001.png frame.wav editor/movie_writer/fps --write-movie outputs ok reason .png qa-3d-game'), '`mis 3d:`', '`--headless --path <project> --script res://<file> [-- <args>]`',
     '`mis 3d godot test game --script game/tests/test_rules.gd`', '`godot --headless --path <repo>/game --script res://tests/test_rules.gd`', '`--path <project> --write-movie <out>/frame.png --quit-after <n> [--scene res://<file>] [-- <args>]`',
     '`mis 3d assets`', '`{ ok, reason, exitCode, stdout, stderr }`', '`{ ok, reason, exitCode, outputs, stdout, stderr }`', '`mis 3d blender`', '`timed out after <s> s`', '`could not run <godot>: <message>`', '`Godot exited with <code>`',
-    '`no new or changed .png under <dir>`', '`GODOT TESTS PASSED`', '`godot --headless --path <project> --import`', '`mis 3d godot`'];
+    '`no new or changed .png under <dir>`', '`GODOT TESTS PASSED`', '`godot --headless --path <project> --import`', '`mis 3d godot`', '`could not list the outputs: <message>`'];
   const PAGES = ['https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html', 'https://docs.godotengine.org/en/stable/tutorials/animation/creating_movies.html',
     'https://docs.godotengine.org/en/stable/classes/class_moviewriter.html', 'https://docs.godotengine.org/en/stable/classes/class_os.html', 'Godot 4.7.2', '2026-12-03'];
   for (const [t, f] of [[enG, 'en'], [koG, 'ko']]) {
@@ -440,8 +472,9 @@ test('docs/reference (en, ko): the 3D bullet names Godot, and mis 3d godot test 
     // critic round 3 r3-1: --scene resolves from the caller's directory too; a res:// value is not taken (T1)
     ['`<project>`, `--script` and `--scene` are paths from the caller\'s directory, not `res://` paths (`mis` writes those), resolved to their real paths (symlinks resolved).',
       '`<project>`, `--script`, `--scene`은 호출한 디렉터리 기준의 경로이고 `res://` 경로가 아니며(그 경로는 `mis`가 씀), 실제 경로(심볼릭 링크 해석 후)로 풉니다.'],
-    ['Before Godot starts it refuses, with a `mis 3d:` message, a project whose real path lies outside the repository (the repository root itself is allowed) or that holds no `project.godot` that is a regular file, a `--script` or `--scene` that is not a regular file inside that project, a bad `--timeout` or `--frames`, and an `--out` that is a file; `test` takes none of `movie`\'s options, and `movie` no `--script` (a usage error).',
-      'Godot을 띄우기 전에, 실제 경로가 저장소 밖이거나(저장소 루트 자체는 허용) 일반 파일인 `project.godot`이 없는 프로젝트, 그 프로젝트 안의 일반 파일이 아닌 `--script`나 `--scene`, 잘못된 `--timeout`이나 `--frames`, 파일인 `--out`을 `mis 3d:` 메시지로 거부합니다. `test`는 `movie`의 옵션을 받지 않고 `movie`는 `--script`를 받지 않습니다(사용법 오류).'],
+    // N1 (run 20261207-1645-6974): an existing --out another user owns is refused too
+    ['Before Godot starts it refuses, with a `mis 3d:` message, a project whose real path lies outside the repository (the repository root itself is allowed) or that holds no `project.godot` that is a regular file, a `--script` or `--scene` that is not a regular file inside that project, a bad `--timeout` or `--frames`, an `--out` that is a file, and an existing `--out` that another user owns (a link counts as itself, never followed), since a link they put in it would be followed; `test` takes none of `movie`\'s options, and `movie` no `--script` (a usage error).',
+      'Godot을 띄우기 전에, 실제 경로가 저장소 밖이거나(저장소 루트 자체는 허용) 일반 파일인 `project.godot`이 없는 프로젝트, 그 프로젝트 안의 일반 파일이 아닌 `--script`나 `--scene`, 잘못된 `--timeout`이나 `--frames`, 파일인 `--out`, 다른 사용자가 소유한 기존 `--out`(링크는 따라가지 않고 링크 자체로 판단. 그가 넣어 둔 링크를 따라 쓰게 되므로)을 `mis 3d:` 메시지로 거부합니다. `test`는 `movie`의 옵션을 받지 않고 `movie`는 `--script`를 받지 않습니다(사용법 오류).'],
     ['Godot comes from PATH or `/Applications/Godot.app/Contents/MacOS/Godot` (no environment variable picks another) and starts in the caller\'s directory and its own process group, stopped after `--timeout` seconds (a number above 0; default 600).',
       'Godot은 PATH나 `/Applications/Godot.app/Contents/MacOS/Godot`에서 찾으며(다른 위치를 고르는 환경 변수는 없음), 호출한 디렉터리에서 자기 프로세스 그룹으로 시작하고 `--timeout`초(0보다 큰 수, 기본값 600)가 지나면 멈춥니다.'],
     ['`mis` builds the engine options itself and passes the arguments after `--` on unchanged, for the project to read with `OS.get_cmdline_user_args()`.',
@@ -463,8 +496,9 @@ test('docs/reference (en, ko): the 3D bullet names Godot, and mis 3d godot test 
     ['`--scene` needs Godot 4.5 or later, and its use with `--write-movie` is not documented.', '`--scene`은 Godot 4.5 이상이 필요하며, `--write-movie`와 함께 쓰는 것은 문서에 없습니다.'],
     ['Its JSON is `{ ok, reason, exitCode, stdout, stderr }` for `test` and `{ ok, reason, exitCode, outputs, stdout, stderr }` for `movie`, with Godot\'s stdout and stderr unchanged and the `outputs` collected as `mis 3d blender` collects them (the files under `--out` that are new or changed).',
       'JSON은 `test`가 `{ ok, reason, exitCode, stdout, stderr }`, `movie`가 `{ ok, reason, exitCode, outputs, stdout, stderr }`이고, Godot의 stdout과 stderr를 그대로 담으며, `outputs`는 `mis 3d blender`와 같은 방식으로 모읍니다(`--out` 아래에서 새로 생겼거나 바뀐 파일).'],
-    ['`ok` is false, with the `reason`, on a timeout (`timed out after <s> s`), a Godot that could not start (`could not run <godot>: <message>`), a non-zero exit (`Godot exited with <code>`) and, for `movie`, no new or changed `.png` (`no new or changed .png under <dir>`).',
-      '시간 초과(`timed out after <s> s`), Godot을 시작하지 못함(`could not run <godot>: <message>`), 0이 아닌 종료(`Godot exited with <code>`), 그리고 `movie`에서 새로 생겼거나 바뀐 `.png`가 없음(`no new or changed .png under <dir>`)이면 `ok`가 false이고 `reason`에 그 이유가 들어갑니다.'],
+    // X5 (run 20261207-1645-6974): an --out it cannot list after the run is a reason
+    ['`ok` is false, with the `reason`, on a timeout (`timed out after <s> s`), a Godot that could not start (`could not run <godot>: <message>`), a non-zero exit (`Godot exited with <code>`) and, for `movie`, an `--out` it cannot list after the run (`could not list the outputs: <message>`) or no new or changed `.png` (`no new or changed .png under <dir>`).',
+      '시간 초과(`timed out after <s> s`), Godot을 시작하지 못함(`could not run <godot>: <message>`), 0이 아닌 종료(`Godot exited with <code>`), 그리고 `movie`에서 실행 뒤 `--out`을 나열하지 못함(`could not list the outputs: <message>`)이나 새로 생겼거나 바뀐 `.png`가 없음(`no new or changed .png under <dir>`)이면 `ok`가 false이고 `reason`에 그 이유가 들어갑니다.'],
     // docs-check A5 (not documented), so qa-3d-game wants the marker line (T2)
     ['Which code Godot exits with after a script error is not documented, so `qa-3d-game` also wants the test script\'s `GODOT TESTS PASSED` line (**3D checks** above).',
       '스크립트 오류 뒤에 Godot이 어떤 코드로 끝나는지는 문서에 없으므로, `qa-3d-game`은 테스트 스크립트의 `GODOT TESTS PASSED` 줄도 요구합니다(위 **3D 검사** 참고).'],
@@ -498,16 +532,29 @@ test('docs/manual-checks (en, ko): check 12 runs mis 3d blender with a real Blen
   const SCRIPT = "\n```python\nimport sys\nimport bpy\n\nargs = sys.argv[sys.argv.index('--') + 1:]\nif '--fail' in args:\n    raise RuntimeError('export_cube failed on purpose')\nout = args[args.index('--out') + 1]\nbpy.ops.export_scene.gltf(filepath=out + '/cube.glb', export_format='GLB')\n```\n";
   for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const s of [SCRIPT, '`demo a /tmp/mc12 && cd /tmp/mc12`', '`tools/export_cube.py`', '`--factory-startup`']) assert.ok(sec(t).includes(s), `${f} 12: ${s}`);
   const spans = {
-    1: ['`mis 3d blender tools/export_cube.py --out out`', '`/Applications/Blender.app/Contents/MacOS/Blender`', '`<blender>`', '`--background --factory-startup --python-exit-code 1 --python <script> -- --out <dir>`', '`"ok": true`', '`out/cube.glb`', '`"meshes": 1`', '`"triangles": 12`'],
+    1: ['`mis 3d blender tools/export_cube.py --out out`', '`/Applications/Blender.app/Contents/MacOS/Blender`', '`<blender>`', '`--background --factory-startup --python-exit-code 1 --python <script> -- --out <dir>`', '`"ok": true`', '`out/cube.glb`', '`"meshes": 1`', '`"triangles": 12`',
+      '`validator`', '`"errors": 0`'],
     2: ['`out/cube.glb`', '`mis 3d blender tools/export_cube.py --out out -- --fail`', '`"ok": false`', '`"exitCode": 1`', '`"reason": "Blender exited with 1"`', '`RuntimeError: export_cube failed on purpose`', '`stderr`',
       '`<blender> --background --factory-startup --python tools/export_cube.py -- --fail`', '`--python-exit-code 1`'],
     3: ['`mis 3d inspect <file>.usdz`', '`"tool": "usdchecker"`', '`usdchecker <file>.usdz`', '`Success!`', '`head -c 4096 <file>.usdz > cut.usdz`', '`"ok": false`', '`"exitCode": 1`'],
-    4: ['`mis 3d inspect <file>.glb`', '`"ok": true`', '`"errors": []`', '`triangles`', '`images`', '`extensionsRequired`', '`KHR_draco_mesh_compression`', '`EXT_meshopt_compression`'],
+    4: ['`mis 3d inspect <file>.glb`', '`"ok": true`', '`"errors": []`', '`triangles`', '`images`', '`extensionsRequired`', '`KHR_draco_mesh_compression`', '`EXT_meshopt_compression`', '`validator`', '`"errors": 0`'],
     5: ['`cp "$MIS/templates/blender/stylized_character.py" tools/`', '`mis 3d blender tools/stylized_character.py --out out`', '`"ok": true`', '`outputs`', '`out/character.glb`', '`inspected`', '`"animations": 3`',
       '`mis 3d inspect`', '`check_glb.py`', '`python3 check_glb.py out/character.glb`', '`stdout`', '`mode_set`', '`mode_set cannot run here (its poll failed), so the bones cannot be made`', '`idle`', '`jump`', '`walk`',
       '`create_cube`', '`size`', '`PoseBone.location`'],
   };
   for (const [t, f] of [[en, 'en'], [ko, 'ko']]) for (const [n, ss] of Object.entries(spans)) for (const s of ss) assert.ok(step(t, n).includes(s), `${f} 12.${n}: ${s}`);
+  // G39 (run 20261207-1645-6974): the tests run the vendored glTF-Validator on the GLB and glTF files they build; a person compares its
+  // report on a real Blender export and on a third-party GLB
+  for (const [t, f, row, intro, one, four] of [[en, 'en', 'files they build, the GLB and glTF ones through the vendored glTF-Validator too (2026-12-08), the USDZ through',
+    'files they build, the GLB and glTF ones through the vendored Khronos glTF-Validator too.', 'and a `validator` with `"errors": 0`: Blender\'s glTF export passes the Khronos glTF-Validator.',
+    'For each model `validator` has `"errors": 0`, and its counts agree with the report of the Khronos glTF-Validator\'s web page (https://github.khronos.org/glTF-Validator/) for the same file, which may run a newer version.'],
+  [ko, 'ko', 'USDZ 파일로 실행하며, GLB와 glTF는 함께 넣은 glTF-Validator로도 검사하고(2026-12-08), USDZ는', 'USDZ 파일로 실행하며, GLB와 glTF는 함께 넣은 Khronos glTF-Validator로도 검사합니다.',
+    '`validator`는 `"errors": 0`입니다. Blender의 glTF 내보내기는 Khronos glTF-Validator를 통과합니다.',
+    '모델마다 `validator`는 `"errors": 0`이고, 그 개수는 같은 파일에 대한 Khronos glTF-Validator 웹 페이지(https://github.khronos.org/glTF-Validator/)의 보고와 맞습니다(웹 페이지는 더 새 버전일 수 있음).']]) {
+    assert.ok(t.split('\n').find((l) => l.startsWith('| 12 |'))?.includes(row), `${f} row 12: the validator`);
+    assert.ok(sec(t).split('\n')[3].includes(intro), `${f} 12: the intro names the validator`);
+    assert.ok(step(t, 1).includes(one), `${f} 12.1: the validator`); assert.ok(step(t, 4).includes(four), `${f} 12.4: the validator`);
+  }
   for (const [n, e, k] of [[1, 'Blender: ', 'Blender: '], [2, 'Again, and a Python error: ', '다시 실행과 Python 오류: '], [3, 'USDZ: ', 'USDZ: '], [4, 'GLB: ', 'GLB: '], [5, 'Character: ', '캐릭터: ']]) {
     assert.ok(step(en, n).startsWith(`${n}. ${e}`), `en 12.${n}`); assert.ok(step(ko, n).startsWith(`${n}. ${k}`), `ko 12.${n}`);
   }
@@ -797,7 +844,7 @@ test('docs/reference (en, ko): the 3D checks quote qa-3d-game\'s how with mis 3d
 test('docs/reference (en, ko): amending a running plan (back to approval, kept tasks, PARTIAL until mis approve plan, no lowering to quick, reviews under the amended plan, the guard-scope known limit) and the amended-plan exception after each no-waiting sentence', () => {
   assertContract(reference3d(), ['amend', 'approval', 'unattended', 'loop'], {
     amend: [...spansOf('id title acceptance files dependsOn'), '`mis plan set`', '`this is the current plan (same planHash): nothing changed`', '`amended: true`', '`mis approve plan`', '`mis mode set quick`',
-      '`plan changed after approval: mis approve plan`', '`an approved run cannot be lowered to quick`', '`이전 계획 기준(무효)`'],
+      '`plan changed after approval: mis approve plan`', '`an approved run cannot be lowered to quick`', '`an approved run cannot be lowered below full`', '`이전 계획 기준(무효)`'],
     unattended: ['`plan approval required before execution`', '`guardOff`', '`Unattended: the plan was amended during the run, so the approval is no longer recorded automatically (mis approve plan)`'],
   }, [
     ['amend', '`mis plan set` also works in EXECUTING and VERIFYING (REPORTED, BLOCKED and CANCELLED still refuse), where it amends the plan',
@@ -808,6 +855,9 @@ test('docs/reference (en, ko): amending a running plan (back to approval, kept t
       '`mis approve plan`이 고친 계획을 승인하기 전까지 `mis verdict`, `mis report`, `mis ship`은 PARTIAL입니다(`plan changed after approval: mis approve plan`). 고치기 전에 기록한 승인은 인정되지 않으며, 계획을 그 승인 때의 계획으로 되돌리거나 run을 취소해도 마찬가지입니다.'],
     ['amend', 'then counts only when it was recorded under the current plan, so the amended criteria get reviewed', '현재 계획에서 기록한 것만 인정되므로 고친 기준도 리뷰를 받습니다'],
     ['amend', '`mis mode set quick` is refused in a run that was approved or amended (`an approved run cannot be lowered to quick`)', '승인받았거나 고친 run에서는 `mis mode set quick`이 거부되고(`an approved run cannot be lowered to quick`)'],
+    // X7 (run 20261207-1645-6974): Before, only quick was refused; now no mode below the approved one, and going back to it stays allowed
+    ['amend', 'and no mode below the one the plan was approved in is accepted (`an approved run cannot be lowered below full`); raising the mode stays allowed, and so does going back to the approved mode.',
+      '계획을 승인받은 모드보다 낮은 모드도 받지 않습니다(`an approved run cannot be lowered below full`). 모드를 올리는 것과 승인받은 모드로 돌아가는 것은 여전히 허용됩니다.'],
     ['amend', 'Known limit: with the guard on, an amend widens the guard\'s file scope at once, because the guard reads the current plan, so edits to the amended plan\'s new files do not ask before the re-approval; the verdict stays PARTIAL until `mis approve plan`.',
       '알려진 한계: guard가 켜져 있으면 guard가 현재 계획을 읽기 때문에 고치는 즉시 guard의 파일 범위가 넓어지므로, 고친 계획에 새로 들어간 파일은 다시 승인받기 전에도 묻지 않고 고칠 수 있습니다. 판정은 `mis approve plan` 전까지 PARTIAL로 남습니다.'],
     ['approval', 'as before. The one exception is an amended plan (`mis plan set` during execution, see **Amending a running plan**), which goes back to approval once.',
@@ -902,9 +952,10 @@ test('docs/reference (en, ko): the questions setting with its old planApproval v
       '커밋된 `.make-it-ship.json`을 믿을 수 없는 저장소에서는 첫 `mis check`가 그 명령을 확인 창 없이 실행하며, guard는 `curl`, `wget`, `nc`처럼 데이터를 밖으로 보내는 명령을 모두 가려내지는 못합니다.'],
     ['mis', 'A permissions ask rule written for the command as typed, for example `Bash(node "<path>/mis.mjs" check:*)`, keeps the dialog.', '입력한 그대로의 명령에 맞춰 쓴 권한 ask 규칙, 예를 들어 `Bash(node "<path>/mis.mjs" check:*)`가 있으면 확인 창이 뜹니다.'],
     ['mis', 'Ask rules delivered another way (a macOS configuration profile, the Windows registry, server-managed settings) are not seen by the hook.', '다른 경로로 전달되는 ask 규칙(macOS 구성 프로필, Windows 레지스트리, 서버 관리 설정)은 훅이 보지 못합니다.'],
-    // G41 fix round (security open question 2): Bash(npm run *) ends in *, so the hook matches it; the example has a * in the middle only
-    ['mis', 'Nor are the rules in the `managed-settings.d` drop-in folder, or rules with a `*` in the middle such as `Bash(node * check *)`: the hook matches a rule naming the whole command, one ending in `*` or `:*`, and a bare `Bash`.',
-      '`managed-settings.d` 드롭인 폴더의 규칙과 `Bash(node * check *)`처럼 가운데에 `*`가 있는 규칙도 보지 못합니다. 훅이 맞춰 보는 것은 명령 전체를 적은 규칙, `*`나 `:*`로 끝나는 규칙, 그리고 `Bash` 하나뿐입니다.'],
+    // G41 fix round (security open question 2): Bash(npm run *) ends in *, so the hook matches it. X11 (run 20261207-1645-6974): Before, a
+    // rule with a * in the middle such as Bash(node * check *) was not read; now each * stands for any text, so that rule keeps the dialog
+    ['mis', 'Nor are the rules in the `managed-settings.d` drop-in folder. The hook matches a bare `Bash` and a rule naming the whole command, where each `*` stands for any text and a final `:*` counts as `*`, so `Bash(node * check *)` keeps the dialog for `mis check`.',
+      '`managed-settings.d` 드롭인 폴더의 규칙도 보지 못합니다. 훅은 `Bash` 하나와 명령 전체를 적은 규칙을 맞춰 보며, 규칙의 `*`는 어떤 글이든 대신하고 끝의 `:*`는 `*`로 읽으므로 `Bash(node * check *)`가 있으면 `mis check`에 확인 창이 뜹니다.'],
     // G41 fix round (security review F3): the project Claude Code was started in
     ['mis', 'the git top level\'s too when you work in a subdirectory, and those of the project Claude Code was started in, `CLAUDE_PROJECT_DIR`, when you work in another repository such as a submodule',
       '하위 디렉터리에서 작업하면 git 최상위의 것도, 서브모듈처럼 다른 저장소에서 작업하면 Claude Code를 시작한 프로젝트 `CLAUDE_PROJECT_DIR`의 것도'],
@@ -915,6 +966,9 @@ test('docs/reference (en, ko): the questions setting with its old planApproval v
     ['readonly', 'no `permissions.ask` rule covers it (yours, the repository root\'s when you work in a subdirectory, those of the project Claude Code was started in when you work in another repository, or the managed settings file\'s, as for the `mis` commands below)',
       '`permissions.ask` 규칙(사용자의 것, 하위 디렉터리에서 작업할 때 저장소 최상위의 것, 다른 저장소에서 작업할 때 Claude Code를 시작한 프로젝트의 것, 관리형 설정 파일의 것. 아래 `mis` 명령과 같음)에 걸리지 않으며'],
     ['readonly', 'and so do a request to leave the sandbox and the plan, auto and `dontAsk` modes.', '샌드박스를 벗어나려는 요청과 plan, auto, `dontAsk` 모드도 마찬가지입니다.'],
+    // B1 r5 (run 20261207-1645-6974, review round 5): Before, the line named find without -exec and -delete, while bfs (the Bash tool's find)
+    // also deletes with -rm, and find . -rm was approved; now -rm is named with them, as readonly.mjs reads it
+    ['readonly', '`find` without `-exec`/`-delete`/`-rm`', '`-exec`/`-delete`/`-rm` 없는 `find`'],
     ['mis', 'In `claude -p` no PermissionRequest runs, so nothing is auto-approved there. A Windows path gets the dialog. With `--plugin-dir` pointing at a working copy, the approved commands run that copy\'s code.',
       '`claude -p`에서는 PermissionRequest가 돌지 않으므로 아무것도 자동 허용되지 않습니다. Windows 경로에는 확인 창이 뜹니다. `--plugin-dir`이 작업 사본을 가리키면 허용된 명령은 그 사본의 코드를 실행합니다.'],
     // T3: the reminder waits for open tasks, and a TODO task waiting on a failed one keeps it quiet (critic round 1 minor 12)
@@ -932,11 +986,16 @@ test('docs/reference (en, ko): the questions setting with its old planApproval v
     ['asks', 'content sent to a service outside the ones your company allows (those the session\'s user and organization instructions name)', '회사가 허용한 서비스(세션의 사용자 지시와 조직 지시에 적힌 곳) 밖으로 내용 보내기'],
     ['asks', 'The agent asks before each, unless you directly asked for that action in this conversation; a goal that only implies it does not count.', '사용자가 이 대화에서 그 일을 직접 요청하지 않았다면 에이전트가 하나하나 먼저 묻습니다. 그 일을 함축하기만 하는 목표는 요청으로 치지 않습니다.'],
     ['asks', '- **Each phase\'s questions** (with questions on): ', '- **단계마다의 질문**(질문 설정이 켜져 있을 때): '],
+    // L6 (run 20261207-1645-6974): Before, the scope of a new skill /make-it-ship:skill adds was under Skill trust, asked always; now it is
+    // among each phase's questions, as skills/skill/SKILL.md says, and the Skill trust bullet keeps only the trust and the removal
+    ['asks', 'installs, the scope of a skill `/make-it-ship:skillify` saves and the scope of a new skill `/make-it-ship:skill` adds when it is not obvious, one question at a time;',
+      '설치, `/make-it-ship:skillify`가 저장할 스킬의 범위, 분명하지 않을 때 `/make-it-ship:skill`이 더하는 새 스킬의 범위를 한 번에 하나씩 묻습니다.'],
     ['asks', '- **The guard\'s questions** (with the guard on): ', '- **guard의 질문**(guard가 켜져 있을 때): '],
     ['asks', '- **Team workers** (always): ', '- **팀 작업자**(언제나): '],
     ['asks', '- **Claude Code\'s own permission prompts** (always): ', '- **Claude Code 자체 권한 프롬프트**(언제나): '],
     ['asks', '- **Setup, uninstall and the other commands that change files outside the repository** (always): ', '- **설정, 제거와 그 밖에 저장소 밖의 파일을 바꾸는 명령**(언제나): '],
-    ['asks', '- **Skill trust** (always): ', '- **스킬 신뢰**(언제나): '],
+    ['asks', '- **Skill trust** (always): `mis skill trust` before a project skill is offered as instructions, and removing a skill.\n',
+      '- **스킬 신뢰**(언제나): 프로젝트 스킬을 지시로 제안하기 전의 `mis skill trust`, 스킬 지우기.\n'],
     ['asks', '- **Self-improve proposals** (always): ', '- **자기 개선 제안**(언제나): '],
     ['asks', '- **Login, CAPTCHA or MFA** (always): ', '- **로그인, CAPTCHA, MFA**(언제나): '],
     ['asks', '- **Importing browser cookies** (always): on macOS `cookie-import-browser` brings up the Keychain dialog', '- **브라우저 쿠키 가져오기**(언제나): macOS에서 `cookie-import-browser`는 "Chrome Safe Storage" 항목에 대한 키체인 대화상자를 띄웁니다'],
@@ -988,13 +1047,17 @@ test('both READMEs: the old planApproval values, the amended-plan exception, wha
 // it for a guard error too), and a sentence of its own right after the lasting changes outside the repository names the git configuration
 // and hooks the guard asks about when it is on, and the risks left (the .git and commondir files git writes itself, a bare repository's
 // config, ~/.gitconfig); the same code spans in both languages. Security review r1 M1: the deny names commondir, git's common-directory
-// pointer, too
-test('docs/reference (en, ko): the .git and commondir file deny stays in both states; with the guard on writes to a .git directory\'s config and hooks and a git config of a key that runs commands ask; the risks left', () => {
+// pointer, too. O10, qO3 and sm4 (run 20261207-1645-6974): Before, ~/.gitconfig was listed as not checked and the keys that run commands
+// at signing, over ssh, for credentials, as an alias, in a submodule update, for a local remote or through ext:: were not named; now the
+// sentence names your ~/.gitconfig and $XDG_CONFIG_HOME/git/config as asked, refs/ and logs/ as not, those keys as asked, and core.editor
+// and core.pager as not asked. sm4 r1 (run 20261207-1645-6974, review round 1): Before, it left out refs/ and logs/ anywhere; now only the
+// .git's own and a worktree's, and it says a submodule's count, since a submodule's name can hold a /
+test('docs/reference (en, ko): the .git and commondir file deny stays in both states; with the guard on writes to a .git directory\'s config and hooks and your git config and a git config of a key that runs commands ask, core.editor and core.pager do not; the risks left', () => {
   const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
   const DENY = ['force push to `main`/`master`, and no file named `.git` or `commondir` is written (by a file tool, an MCP file tool or a shell command: such a file points git and `mis` at another git directory, so `mis` would write that repository\'s run state). They stop careless mistakes',
     '`main`/`master`로 force push, 그리고 이름이 `.git`이나 `commondir`인 파일은 쓰지 않음(파일 도구, MCP 파일 도구, 셸 명령 모두. 이런 파일은 git과 `mis`를 다른 git 디렉터리로 보내므로 `mis`가 그 저장소의 run 상태를 쓰게 됨). 이 규칙들은'];
-  const GIT = ['With the guard on it also asks, as a lasting change to git configuration or hooks, before writes to a `.git` directory\'s `config`, `config.worktree` and `hooks` (anywhere in it, `worktrees/` and `modules/` included, and replacing `hooks` itself) and before a `git config` that sets `core.fsmonitor`, `core.hooksPath`, `filter.*`, `diff.*.textconv`, `diff.external`, `diff.*.command`, `merge.*.driver`, `include.path` or `includeIf.*.path` (in any letter case; also through `set`, `--add` or `--replace-all`, not `--get`, `--list` or another read), since git runs the commands they name; with it off neither asks. Not checked: the `.git` and `commondir` files git writes itself (`git init --separate-git-dir`, `git clone --separate-git-dir`, `git worktree add`), and writes to a bare repository\'s `config` or to `~/.gitconfig`.',
-    'guard가 켜져 있으면 `.git` 디렉터리의 `config`, `config.worktree`, `hooks`에 쓰기 전(그 안 어디서든, `worktrees/`와 `modules/` 포함, `hooks` 자체를 바꾸는 것도)과 `core.fsmonitor`, `core.hooksPath`, `filter.*`, `diff.*.textconv`, `diff.external`, `diff.*.command`, `merge.*.driver`, `include.path`, `includeIf.*.path`를 설정하는 `git config` 전(대소문자 무관. `set`, `--add`, `--replace-all`로도. `--get`, `--list` 같은 읽기는 아님)에도 git 설정이나 훅의 지속적 변경으로 묻습니다. git이 거기 적힌 명령을 실행하기 때문이며, 꺼져 있으면 둘 다 묻지 않습니다. 검사하지 않는 것: git이 직접 쓰는 `.git` 파일과 `commondir` 파일(`git init --separate-git-dir`, `git clone --separate-git-dir`, `git worktree add`), bare 저장소의 `config`나 `~/.gitconfig`에 쓰는 일.'];
+  const GIT = ['With the guard on it also asks, as a lasting change to git configuration or hooks, before writes to a `.git` directory\'s `config`, `config.worktree` and `hooks` (anywhere in it, `worktrees/` and `modules/` included, and replacing `hooks` itself; not under the `refs/` and `logs/` of the `.git` itself or of a worktree, which hold branch names, but under a submodule\'s, whose name can hold a `/`) and to your `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config` (`~/.config/git/config` while `XDG_CONFIG_HOME` is unset or empty), and before a `git config` that sets `core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.askPass`, `filter.*`, `diff.*.textconv`, `diff.external`, `diff.*.command`, `merge.*.driver`, `include.path`, `includeIf.*.path`, `gpg.program`, `gpg.*.program`, `gpg.ssh.defaultKeyCommand`, `credential.helper`, `credential.*.helper`, `alias.*`, `submodule.*.update`, `remote.*.uploadpack`, `remote.*.receivepack`, `protocol.allow` or `protocol.*.allow` (in any letter case; also through `set`, `--add` or `--replace-all`, not `--get`, `--list` or another read), since git runs the commands they name (the `protocol` keys can allow the `ext::` transport, which runs one); with it off neither asks. It does not ask before `core.editor` and `core.pager`, which name the editor and pager you see. Not checked: the `.git` and `commondir` files git writes itself (`git init --separate-git-dir`, `git clone --separate-git-dir`, `git worktree add`), and writes to a bare repository\'s `config`.',
+    'guard가 켜져 있으면 `.git` 디렉터리의 `config`, `config.worktree`, `hooks`(그 안 어디서든, `worktrees/`와 `modules/` 포함, `hooks` 자체를 바꾸는 것도. 브랜치 이름이 담기는 `.git` 자체와 worktree의 `refs/`와 `logs/` 아래는 아니지만, 이름에 `/`가 들어갈 수 있는 서브모듈의 것 아래는 포함)와 사용자의 `~/.gitconfig`, `$XDG_CONFIG_HOME/git/config`(`XDG_CONFIG_HOME`이 없거나 비어 있으면 `~/.config/git/config`)에 쓰기 전과, `core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.askPass`, `filter.*`, `diff.*.textconv`, `diff.external`, `diff.*.command`, `merge.*.driver`, `include.path`, `includeIf.*.path`, `gpg.program`, `gpg.*.program`, `gpg.ssh.defaultKeyCommand`, `credential.helper`, `credential.*.helper`, `alias.*`, `submodule.*.update`, `remote.*.uploadpack`, `remote.*.receivepack`, `protocol.allow`, `protocol.*.allow`를 설정하는 `git config` 전(대소문자 무관. `set`, `--add`, `--replace-all`로도. `--get`, `--list` 같은 읽기는 아님)에도 git 설정이나 훅의 지속적 변경으로 묻습니다. git이 거기 적힌 명령을 실행하기 때문이며(`protocol` 키는 명령을 실행하는 `ext::` 전송을 허용할 수 있음), 꺼져 있으면 둘 다 묻지 않습니다. `core.editor`와 `core.pager`는 사용자가 보는 편집기와 페이저를 정하므로 묻지 않습니다. 검사하지 않는 것: git이 직접 쓰는 `.git` 파일과 `commondir` 파일(`git init --separate-git-dir`, `git clone --separate-git-dir`, `git worktree add`), bare 저장소의 `config`에 쓰는 일.'];
   assert.ok(ref.includes(DENY[0]), 'en: the .git file deny among the denies that stay'); assert.ok(refKo.includes(DENY[1]), 'ko: the .git file deny among the denies that stay');
   assert.ok(ref.includes(`with it off none of these asks. ${GIT[0]} \`mis version\``), 'en: the git sentence right after the lasting changes outside the repository');
   assert.ok(refKo.includes(`꺼져 있으면 이 중 아무것도 묻지 않습니다. ${GIT[1]} \`mis version\``), 'ko: the git sentence right after the lasting changes outside the repository');
@@ -1002,14 +1065,31 @@ test('docs/reference (en, ko): the .git and commondir file deny stays in both st
   assert.deepEqual(codeSpans(GIT[1]), codeSpans(GIT[0]), 'the git sentence: the same code spans in both languages');
 });
 
+// O1 and B2 (run 20261207-1645-6974): Before, the reference said only where run state lives; now, right after that, which readers stop at a
+// state folder git's records show is another repository's (the two forms), what the error says to do (git worktree repair only for a
+// checkout moved by hand), what doctor, status, memory, the timeline, the loop, session start and the guard do then, the layouts that keep
+// working, and the limit left (a .git file pointing straight at another repository's .git); the same code spans in both languages
+test('docs/reference (en, ko): mis and its readers stop at a state folder that is another repository\'s, the error says what to do, the layouts that keep working and the limit left', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const O1 = ["Run state lives in `.git/make-it-ship/`, so it is never committed and never affects the code hash. `mis`, its hooks, the guard, the status line and the MCP tools stop at a state folder that git's own records show is another repository's: a `commondir` file that points outside its repository's `worktrees` folder, or a `.git` file naming a worktree folder whose `gitdir` points back at another checkout. The error names that pointer, which belongs to another repository: remove or replace it; when the checkout it points back at no longer exists, it says to run `git worktree repair` if you moved the worktree yourself. `mis doctor` and `mis status` show the error, memory, the timeline and the loop do not fall back to `~/.make-it-ship` then, session start writes and deletes nothing in that folder, and the guard keeps its denies and, with it on, asks as in a run. Linked worktrees (with an absolute or a relative `gitdir`), submodules, `--separate-git-dir` and bare repositories with worktrees work as before. Known limit: a `.git` file that points straight at another repository's `.git` looks like `--separate-git-dir` (git records nothing that tells them apart), so it is not refused.\n",
+    'run 상태는 `.git/make-it-ship/`에 있으므로 커밋되지 않고 코드 해시에도 영향을 주지 않습니다. git 자체 기록으로 다른 저장소의 것임이 드러나는 상태 폴더에서는 `mis`, 그 훅, guard, 상태 표시줄, MCP 도구가 멈춥니다: 자기 저장소의 `worktrees` 폴더 밖을 가리키는 `commondir` 파일, 또는 `gitdir`가 다른 체크아웃을 되가리키는 worktree 폴더를 가리키는 `.git` 파일입니다. 오류는 그 포인터를 적으며, 포인터는 다른 저장소의 것이므로 지우거나 바꾸면 됩니다. 되가리키는 체크아웃이 더는 없으면 worktree를 직접 옮긴 경우 `git worktree repair`를 실행하라고 안내합니다. `mis doctor`와 `mis status`가 그 오류를 보여 주며, 이때 메모리, 타임라인, 루프는 `~/.make-it-ship`으로 대신 가지 않고, 세션 시작은 그 폴더에 아무것도 쓰거나 지우지 않으며, guard는 거부를 그대로 지키고 켜져 있으면 run 안에서처럼 묻습니다. 연결된 worktree(`gitdir`가 절대 경로든 상대 경로든), 서브모듈, `--separate-git-dir`, worktree가 있는 bare 저장소는 전과 같이 동작합니다. 알려진 한계: 다른 저장소의 `.git`을 바로 가리키는 `.git` 파일은 `--separate-git-dir`와 구별되지 않으므로(git에 둘을 가르는 기록이 없음) 거부하지 않습니다.\n'];
+  assert.ok(ref.includes(`\n\n${O1[0]}\n## `), 'en: its own paragraph before the next section');
+  assert.ok(refKo.includes(`\n\n${O1[1]}\n## `), 'ko: its own paragraph before the next section');
+  assert.deepEqual(codeSpans(O1[1]), codeSpans(O1[0]), 'the same code spans in both languages');
+});
+
 // run L r4 §2 (c) (run 20261203-2004-2df0): a sub-bullet of the mis commands without prompts, right after the one on the project's own code,
 // names the repository configuration the auto-approved git commands run (fsmonitor, the clean filter of a changed tracked file: security
 // review r1 open question 1, external diff drivers, textconv: git blame runs it too), the git calls of mis that turn fsmonitor off with the
-// slowdown, and the filter drivers and hooks that still run; the same code spans
-test('docs/reference (en, ko): what the auto-approved git commands run from the repository configuration, the git calls of mis that turn fsmonitor off and their slowdown, and the filter drivers and hooks that still run', () => {
+// slowdown, and the filter drivers and hooks that still run; the same code spans. O5, sm8 and O9 (run 20261207-1645-6974): Before, it named
+// neither the flag nor the ten helpers that had none; now -c core.fsmonitor= (why not false), every such command and --no-textconv. O9 r1
+// (run 20261207-1645-6974, review round 1): Before, the scans' sentence named only --no-textconv; now --no-show-signature too, and why: the
+// repository's log.showSignature would run its gpg.program. O9 r2 (run 20261207-1645-6974, review round 2): Before, it did not say that in a
+// partial clone the scans' lazy fetch of a missing object still runs what the remote's configuration names; now it does (remote.<name>.uploadpack)
+test('docs/reference (en, ko): what the auto-approved git commands run from the repository configuration, the git calls of mis that turn fsmonitor off with -c core.fsmonitor= and their slowdown, the scans with --no-textconv and --no-show-signature and their lazy fetch in a partial clone, and the filter drivers and hooks that still run', () => {
   const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
-  const FSM = ['Git also runs commands that the repository\'s configuration names: the auto-approved read-only `git status`, `git diff`, `git ls-files` and `git blame` run its `core.fsmonitor`, `git status` and `git diff` the clean filter of a changed tracked file (`filter.*.clean`, `filter.*.process`), `git diff` its external diff drivers (`diff.external`, `diff.*.command`), and `git diff`, `git show`, `git log -p` and `git blame` its diff textconv (`diff.*.textconv`). `mis` turns `core.fsmonitor` off in these git calls of its own, which read the working tree: the working-tree hash (taken by `mis check`, `mis verdict`, `mis status` and the status line), the status line\'s `git status`, `mis ship`, `mis worktree add|merge`, `mis 3d assets` and `mis 3d ar`, the codebase map at session start, and the layout `mis init` proposes. In a large repository that relies on fsmonitor this can make them slower. Filter drivers (`filter.*`) and hooks still run in the git calls of `mis`.',
-    'git은 저장소 설정에 적힌 명령도 실행합니다: 자동 허용되는 읽기 전용 `git status`, `git diff`, `git ls-files`, `git blame`은 그 `core.fsmonitor`를, `git status`와 `git diff`는 바뀐 추적 파일의 clean 필터(`filter.*.clean`, `filter.*.process`)를, `git diff`는 외부 diff 드라이버(`diff.external`, `diff.*.command`)를, `git diff`, `git show`, `git log -p`, `git blame`은 diff textconv(`diff.*.textconv`)를 실행합니다. `mis`는 작업 트리를 읽는 자신의 다음 git 호출에서 `core.fsmonitor`를 끕니다: 작업 트리 해시(`mis check`, `mis verdict`, `mis status`와 상태 표시줄이 씀), 상태 표시줄의 `git status`, `mis ship`, `mis worktree add|merge`, `mis 3d assets`와 `mis 3d ar`, 세션 시작 때의 코드베이스 맵, `mis init`이 제안하는 레이아웃. 그래서 fsmonitor에 기대는 큰 저장소에서는 이 호출들이 느려질 수 있습니다. 필터 드라이버(`filter.*`)와 훅은 `mis`의 git 호출에서 여전히 실행됩니다.'];
+  const FSM = ['Git also runs commands that the repository\'s configuration names: the auto-approved read-only `git status`, `git diff`, `git ls-files` and `git blame` run its `core.fsmonitor`, `git status` and `git diff` the clean filter of a changed tracked file (`filter.*.clean`, `filter.*.process`), `git diff` its external diff drivers (`diff.external`, `diff.*.command`), and `git diff`, `git show`, `git log -p` and `git blame` its diff textconv (`diff.*.textconv`). `mis` turns `core.fsmonitor` off with `-c core.fsmonitor=` (the empty value; a git before 2.36 reads `false` there as the name of a hook to run) in these git calls of its own, which read the working tree or the index: the working-tree hash (taken by `mis check`, `mis verdict`, `mis status` and the status line), the status line\'s `git status`, `mis ship`, `mis worktree add|merge`, `mis session` and `mis team`, `mis 3d assets` and `mis 3d ar`, `mis redact scan`, `mis layout`, `mis diff-scope`, `mis context save`, `mis deploy run`, `mis mission-board`, `mis self-improve tournament`, `mis gbrain sync` and `mis gbrain ingest` (in its brain repository), `mis ios sync`, the MCP tools `deepinit_manifest` and `merge_readiness_start`, the codebase map at session start, and the layout `mis init` proposes. In a large repository that relies on fsmonitor this can make them slower. `mis redact scan --history` and the guard\'s pre-push secret scan read `git log -p` with `--no-textconv` and `--no-show-signature` (the second so that the repository\'s `log.showSignature` does not run its `gpg.program`). In a partial clone, their lazy fetch of a missing object still runs what the remote\'s configuration names (`remote.<name>.uploadpack`). Filter drivers (`filter.*`) and hooks still run in the git calls of `mis`.',
+    'git은 저장소 설정에 적힌 명령도 실행합니다: 자동 허용되는 읽기 전용 `git status`, `git diff`, `git ls-files`, `git blame`은 그 `core.fsmonitor`를, `git status`와 `git diff`는 바뀐 추적 파일의 clean 필터(`filter.*.clean`, `filter.*.process`)를, `git diff`는 외부 diff 드라이버(`diff.external`, `diff.*.command`)를, `git diff`, `git show`, `git log -p`, `git blame`은 diff textconv(`diff.*.textconv`)를 실행합니다. `mis`는 작업 트리나 index를 읽는 자신의 다음 git 호출에서 `core.fsmonitor`를 `-c core.fsmonitor=`로 끕니다(빈 값입니다. git 2.36 전에는 그 자리의 `false`를 실행할 hook 이름으로 읽습니다): 작업 트리 해시(`mis check`, `mis verdict`, `mis status`와 상태 표시줄이 씀), 상태 표시줄의 `git status`, `mis ship`, `mis worktree add|merge`, `mis session`과 `mis team`, `mis 3d assets`와 `mis 3d ar`, `mis redact scan`, `mis layout`, `mis diff-scope`, `mis context save`, `mis deploy run`, `mis mission-board`, `mis self-improve tournament`, `mis gbrain sync`와 `mis gbrain ingest`(brain 저장소에서), `mis ios sync`, MCP 도구 `deepinit_manifest`와 `merge_readiness_start`, 세션 시작 때의 코드베이스 맵, `mis init`이 제안하는 레이아웃. 그래서 fsmonitor에 기대는 큰 저장소에서는 이 호출들이 느려질 수 있습니다. `mis redact scan --history`와 guard의 push 전 비밀값 검사는 `git log -p`를 `--no-textconv`와 `--no-show-signature`로 읽습니다(두 번째는 저장소의 `log.showSignature`가 그 `gpg.program`을 실행하지 않도록). partial clone에서는 이 검사들이 빠진 객체를 가져오는 lazy fetch가 remote 설정에 적힌 것(`remote.<name>.uploadpack`)을 여전히 실행합니다. 필터 드라이버(`filter.*`)와 훅은 `mis`의 git 호출에서 여전히 실행됩니다.'];
   assert.ok(ref.includes(`such as \`curl\`, \`wget\` or \`nc\`.\n  - ${FSM[0]}\n  - A permissions ask rule`), 'en: a sub-bullet of the mis commands without prompts, after the one on the project\'s own code');
   assert.ok(refKo.includes(`데이터를 밖으로 보내는 명령을 모두 가려내지는 못합니다.\n  - ${FSM[1]}\n  - 입력한 그대로의 명령에 맞춰 쓴 권한 ask 규칙`), 'ko: a sub-bullet of the mis commands without prompts, after the one on the project\'s own code');
   assert.deepEqual(codeSpans(FSM[1]), codeSpans(FSM[0]), 'the same code spans in both languages');

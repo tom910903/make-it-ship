@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, mis, ROOT } from '../helpers.mjs';
@@ -80,6 +80,39 @@ test('SessionStart: an active run is announced with the resume command', () => {
   const r = hook('SessionStart', { source: 'resume', cwd: dir }, { MIS_STATE_HOME: home() });
   assert.match(r.ctx, /active Make It Ship run .* PLANNING/i);
   assert.match(r.ctx, /make-it-ship:resume/);
+});
+
+// B2 (run 20261207-1645-6974): Before, session start in a repository whose .git/commondir names another repository's git directory pruned
+// that repository's finished runs, moved its legacy memory files away and wrote its timeline; and memory, the timeline and the loop, once O1
+// refuses such a state root, would have gone on in the home folder. Now none of them writes or deletes anything there or falls back.
+test('B2: in a repository whose commondir is another repository\'s, SessionStart writes and deletes nothing in that state root, and memory, the timeline and the loop do not fall back to the home folder', async () => {
+  const victim = makeRepo(), dir = makeRepo(), h = home(), sr = join(victim, '.git', 'make-it-ship');
+  const old = join(sr, 'runs', '20200101-0000-aaaa');
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, 'state.json'), JSON.stringify({ runId: '20200101-0000-aaaa', state: 'CANCELLED' }));
+  const then = new Date(Date.now() - 1000 * 864e5);
+  utimesSync(join(old, 'state.json'), then, then); // past the daily cleanup's 90 days
+  writeFileSync(join(sr, 'observations.jsonl'), '{"title":"a legacy memory file"}\n'); // what the memory store moves in from a state root
+  writeFileSync(join(dir, '.git', 'commondir'), `${join(victim, '.git')}\n`);
+  const tree = (d) => readdirSync(d, { recursive: true }).sort().map((f) => (statSync(join(d, f)).isDirectory() ? `${f}/` : `${f} ${readFileSync(join(d, f), 'utf8')}`));
+  const before = tree(sr);
+  assert.equal(hook('SessionStart', { source: 'startup', cwd: dir, session_id: 'S' }, { MIS_STATE_HOME: h }).code, 0);
+  assert.deepEqual(tree(sr), before, 'nothing written or deleted in the refused state root');
+  for (const f of ['timeline.jsonl', 'memory', 'loop.json']) assert.equal(existsSync(join(h, f)), false, `no ${f} in the home folder`);
+  const { memoryDir } = await import('../../scripts/lib/memory.mjs'), { timelineFile, timelineLog } = await import('../../scripts/lib/timeline.mjs');
+  const { readLoop, startLoop } = await import('../../scripts/lib/loop.mjs');
+  for (const f of [memoryDir, timelineFile, (cwd) => startLoop(cwd, 'go on', 20, 'S')]) assert.throws(() => f(dir), { code: 'MIS_FOREIGN_ROOT' });
+  const homeTimeline = join(process.env.MIS_STATE_HOME, 'timeline.jsonl'), was = existsSync(homeTimeline) ? readFileSync(homeTimeline, 'utf8') : null;
+  timelineLog(dir, { event: 'probe' });
+  assert.equal(existsSync(homeTimeline) ? readFileSync(homeTimeline, 'utf8') : null, was, 'the timeline writes nowhere');
+  assert.deepEqual(readLoop(dir), { active: false });
+  // the freeze the guard applies there (B2: it reads the repository on its own) is still announced
+  mkdirSync(join(dir, 'src'));
+  assert.equal(mis(dir, ['freeze', 'src'], { env: { MIS_STATE_HOME: h } }).code, 0);
+  assert.match(hook('SessionStart', { source: 'startup', cwd: dir }, { MIS_STATE_HOME: h }).ctx, new RegExp(`Edits are frozen to ${join(dir, 'src')}: Write/Edit outside it are denied`));
+  assert.deepEqual(tree(sr), before);
+  const outside = mkdtempSync(join(tmpdir(), 'mis-out-'));
+  assert.equal(memoryDir(outside), join(process.env.MIS_STATE_HOME, 'memory'), 'outside any repository the home folder, as before');
 });
 
 test('SubagentStart: style rules reach subagents; subagentMatcher limits them; off injects nothing', () => {

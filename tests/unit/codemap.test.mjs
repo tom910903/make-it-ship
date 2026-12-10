@@ -1,5 +1,5 @@
 // run L r4 §2 (c) (run 20261203-2004-2df0): SessionStart builds the codebase map by itself, so its git ls-files passes
-// -c core.fsmonitor=false: a core.fsmonitor hook an agent wrote into .git/config never runs.
+// -c core.fsmonitor= (the empty value): a core.fsmonitor hook an agent wrote into .git/config never runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

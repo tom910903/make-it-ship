@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, existsSync, readFileSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { makeRepo, write, git, mis } from '../helpers.mjs';
 import { mcpSession } from '../helpers-mcp.mjs';
 import { tools } from '../../scripts/mcp/tools/knowledge.mjs';
@@ -144,6 +144,43 @@ test('memory_search: observations of this project, type filter, empty query refu
     assert.equal((await s.call('memory_search', { query: ' ' })).isError, true);
     assert.deepEqual((await s.call('memory_search', { query: 'webhook', project: 'all' })).json.map((r) => r.project).filter(Boolean).length, 2, 'all projects carry their name');
   } finally { s.close(); }
+});
+
+// L1 (run 20261207-1645-6974): Before, trace_timeline joined its runId to runs/ as given, so a relative path read another repository's run
+// state and events; now loadRun takes only an id of newRunId's form whose state names that id
+test('trace_timeline reads no run outside runs/<id> through its runId', async () => {
+  const dir = makeRepo(), other = makeRepo();
+  assert.equal(mis(other, ['start', '--input', 'theirs']).code, 0);
+  const id = readFileSync(join(stateRoot(other), 'current'), 'utf8').trim();
+  const s = await session(dir);
+  try {
+    for (const runId of [relative(join(stateRoot(dir), 'runs'), join(stateRoot(other), 'runs', id)), join(stateRoot(other), 'runs', id)]) {
+      const r = await s.call('trace_timeline', { runId });
+      assert.deepEqual([r.isError, r.text.includes(`no run ${runId}`), r.text.includes(id)], [true, true, runId.includes(id)], runId);
+      assert.doesNotMatch(r.text, /RUN|start/, 'none of its events');
+    }
+  } finally { s.close(); }
+});
+
+// O1 (run 20261207-1645-6974): Before, in a repository whose .git/commondir names another repository's git directory trace_timeline read that
+// repository's run and session_search counted its folder as this project's; now the trace tool stops with the error naming the pointer and the
+// session search keeps to this repository's own folder
+test("in a repository whose commondir is another repository's, trace_timeline stops naming the pointer and session_search reads none of that repository's sessions", async () => {
+  const victim = makeRepo(), dir = makeRepo(), cfg = tmp('mis-claude-'), common = join(victim, '.git');
+  assert.equal(mis(victim, ['start', '--input', 'theirs']).code, 0);
+  const proj = join(cfg, 'projects', victim.replace(/[^a-zA-Z0-9]/g, '-'));
+  mkdirSync(proj, { recursive: true });
+  writeFileSync(join(proj, 'v.jsonl'), JSON.stringify({ type: 'user', sessionId: 'v', timestamp: '2026-01-01T00:00:00Z', cwd: victim, message: { role: 'user', content: 'the victim payment webhook' } }) + '\n');
+  writeFileSync(join(dir, '.git', 'commondir'), `${common}\n`);
+  const s = await session(dir, { CLAUDE_CONFIG_DIR: cfg, MIS_CLAUDE_PROJECTS_DIR: '' });
+  try {
+    const t = await s.call('trace_timeline');
+    assert.equal(t.isError, true);
+    assert.ok(t.text.includes(`${join(dir, '.git', 'commondir')} points at ${common}, another repository's git directory`), t.text);
+    assert.equal((await s.call('session_search', { query: 'payment webhook' })).json.totalMatches, 0);
+  } finally { s.close(); }
+  const v = await session(victim, { CLAUDE_CONFIG_DIR: cfg, MIS_CLAUDE_PROJECTS_DIR: '' });
+  try { assert.equal((await v.call('session_search', { query: 'payment webhook' })).json.totalMatches, 1, 'the other repository finds its own'); } finally { v.close(); }
 });
 
 test('trace: appendTrace writes to home; timeline/summary merge run events with hook traces', async () => {

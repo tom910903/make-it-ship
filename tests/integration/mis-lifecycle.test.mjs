@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { makeRepo, mis, ROOT, fakeHome } from '../helpers.mjs';
 import { loadTools } from '../../scripts/mcp/registry.mjs';
 import { browseDir } from '../../scripts/lib/browse/client.mjs';
@@ -218,6 +219,24 @@ setTimeout(() => process.exit(0), 120000);
   assert.deepEqual(pids.filter(alive), pids, 'the dry run stops nothing');
   ok(mis(dir, ['uninstall', '--yes'], { env: h.env }));
   assert.deepEqual(pids.filter(alive), [], 'both stopped');
+});
+
+// O1 (run 20261207-1645-6974): Before, browseDir read the common dir itself, so in a repository whose .git/commondir names another
+// repository's git directory uninstall listed that repository's browser as this checkout's and --yes deleted its state, as mis browse stop
+// did; now uninstall reads, stops and deletes nothing there (it still removes its own state) and mis browse stops at the pointer
+test("in a repository whose commondir is another repository's, uninstall and mis browse stop leave that repository's browser state alone", () => {
+  const h = fakeHome(), victim = makeRepo(), dir = makeRepo(), common = join(victim, '.git');
+  const sd = join(common, 'make-it-ship', 'browse', createHash('sha256').update(dir).digest('hex').slice(0, 12)), st = JSON.stringify({ pid: process.pid, port: 1, token: 't' });
+  mkdirSync(sd, { recursive: true }); writeFileSync(join(sd, 'state.json'), st); mkdirSync(h.state, { recursive: true });
+  writeFileSync(join(dir, '.git', 'commondir'), `${common}\n`);
+  const dry = ok(mis(dir, ['uninstall', '--dry-run'], { env: h.env }));
+  assert.deepEqual([dry.processes, dry.remove, dry.keep], [[], [h.state], []]);
+  ok(mis(dir, ['uninstall', '--yes'], { env: h.env }));
+  assert.equal(existsSync(h.state), false, 'its own state is removed');
+  const tail = "so the run state there is not this checkout's: the pointer belongs to another repository; remove or replace it";
+  const r = mis(dir, ['browse', 'stop'], { env: h.env });
+  assert.deepEqual([r.code, r.err], [1, `mis browse: ${join(dir, '.git', 'commondir')} points at ${common}, another repository's git directory, ${tail}\n`]);
+  assert.equal(readFileSync(join(sd, 'state.json'), 'utf8'), st, "that repository's browser state is unchanged");
 });
 
 test('setup -> uninstall round trip restores a status line the user already had, whatever the checkout directory is called', () => {

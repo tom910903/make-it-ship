@@ -4,7 +4,7 @@
 // (guard.mjs is the separate fail-closed PreToolUse hook.)
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleRules, currentStyle } from './lib/style.mjs';
 import { globalConfig, guardOn, planApprovalOn } from './lib/home.mjs';
@@ -63,18 +63,26 @@ const handlers = {
     const parts = [disciplineText(ROOT, { proactive: globalConfig().proactive !== false, questions }), styleRules(currentStyle(input.session_id))];
     if (input.cwd) timelineLog(cwd, { event: 'session-start', session: input.session_id, kind: sessionKind(), source: input.source });
     try {
-      const { loadRun, TERMINAL } = await import('./lib/state.mjs');
-      const run = loadRun(cwd);
+      const { loadRun, TERMINAL, FOREIGN_ROOT } = await import('./lib/state.mjs');
+      // B2 (run 20261207-1645-6974): another repository's state root (O1) has no run here, but the freeze and debug scope the guard applies
+      // in this repository are still named (before, the error skipped them); outside a repository, the catch below as before
+      let run = null; try { run = loadRun(cwd); } catch (e) { if (e.code !== FOREIGN_ROOT) throw e; }
       if (run && !TERMINAL.includes(run.state.state)) {
         parts.push(`There is an active Make It Ship run ${run.state.runId} (state ${run.state.state}). To continue it, invoke /make-it-ship:resume; to drop it, run mis cancel.`);
       }
       const f = (await import('./lib/home.mjs')).readHome('freeze.json');
       const { realpathSync } = await import('node:fs');
-      const frozen = f?.dir && f.root && f.root === realpathSync((await import('./lib/tree-hash.mjs')).repoRoot(cwd)) ? f.dir : null;
+      // L8, m9 (run 20261207-1645-6974): as guard.mjs applies them, while the session cwd's real path is the root they were set in or inside
+      // it (before, only while the session's repository was that one); one set outside any repository is named in the catch below
+      // L8 r1 (run 20261207-1645-6974, review round 1): Before, cwd kept the case it was written in, so on a volume that ignores case a cwd
+      // naming the root in another case got no line while the guard applied them; now both sides in the case the volume keeps, as the guard
+      const native = (p) => { try { return realpathSync.native(p); } catch { return p; } };
+      const here = realpathSync.native(cwd), holds = (r) => !!r && (here + sep).startsWith(native(r) + sep);
+      const frozen = f?.dir && holds(f.root) ? f.dir : null;
       if (frozen) parts.push(`Edits are frozen to ${frozen}: Write/Edit outside it are denied until the user runs mis unfreeze.`);
       const ds = (await import('./lib/home.mjs')).readHome('debug-scope.json');
       // G13: asks show as in guard.mjs: with the guard on, and always to a team worker (MIS_TEAM_ID)
-      if (ds?.paths?.length && ds.root === realpathSync((await import('./lib/tree-hash.mjs')).repoRoot(cwd))) parts.push(`A debug scope is set (${ds.paths.join(', ')}): ${process.env.MIS_TEAM_ID || guardOn() ? 'the guard asks' : 'the guard is off, so nothing asks'} before Write/Edit outside it. Clear it with mis debug scope --clear when the fix is done.`);
+      if (ds?.paths?.length && holds(ds.root)) parts.push(`A debug scope is set (${ds.paths.join(', ')}): ${process.env.MIS_TEAM_ID || guardOn() ? 'the guard asks' : 'the guard is off, so nothing asks'} before Write/Edit outside it. Clear it with mis debug scope --clear when the fix is done.`);
       const loop = (await import('./lib/loop.mjs')).readLoop(cwd);
       // G41: before, it always said to ask the user; with questions off the agent keeps going and cancels only when the user asks
       if (loop.active && (!loop.session || loop.session === input.session_id)) parts.push(`There is an active Make It Ship loop: "${loop.task}" (${loop.iteration}/${loop.max} continues used). Keep working toward a REPORTED, VERIFIED run${questions ? ', or ask the user and run mis loop cancel.' : '; run mis loop cancel only when the user asks to stop.'}`);

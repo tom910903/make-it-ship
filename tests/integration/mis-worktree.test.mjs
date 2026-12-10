@@ -54,7 +54,7 @@ function fsmonitorHook(dir) {
   rmSync(ran);
   return ran;
 }
-// mis worktree add|merge run with no prompt, so gitOut and gitTry (with the git they start) pass -c core.fsmonitor=false
+// mis worktree add|merge run with no prompt, so gitOut and gitTry (with the git they start) pass -c core.fsmonitor= (the empty value)
 test('worktree add and merge run no core.fsmonitor hook from .git/config (a plain git status does)', () => {
   const dir = setup([{ id: 'T1', title: 'a', acceptance: ['a'], files: ['a.txt'] }]);
   let ran = fsmonitorHook(dir);

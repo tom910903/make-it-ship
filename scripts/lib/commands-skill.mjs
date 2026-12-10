@@ -106,7 +106,10 @@ function testSkill(args, cwd) {
     const cmd = process.env.MIS_SKILL_TEST_CMD;
     const argv = cmd ? ['sh', '-c', cmd] : skillTestArgv();
     const r = spawnSync(argv[0], argv.slice(1), { cwd: sandbox, env, input: prompt, encoding: 'utf8', timeout: 600_000, maxBuffer: 16 * 1024 * 1024 });
-    if (r.error || r.status !== 0) fail(`agent command failed (${r.error?.message ?? `exit ${r.status}`}): ${String(r.stderr).slice(-500)}`);
+    // X13 (run 20261207-1645-6974): Before, an agent command that exited 0 without reading its whole prompt (EPIPE, always past its stdin
+    // buffer) failed the test; now its exit status decides, as for the status line's chain
+    const error = r.error?.code === 'EPIPE' ? null : r.error;
+    if (error || r.status !== 0) fail(`agent command failed (${error?.message ?? `exit ${r.status}`}): ${String(r.stderr).slice(-500)}`);
     const output = r.stdout;
     const pass = (s.expect ?? []).every((re) => new RegExp(re, 'i').test(output)) && !(s.forbid ?? []).some((re) => new RegExp(re, 'i').test(output));
     return { pass, output: output.slice(-2000) };

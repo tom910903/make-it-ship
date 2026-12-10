@@ -13,7 +13,9 @@ export const INPUT_DIRS = ['plans', 'specs'].map((d) => `${REPORT_DIR}/${d}`);
 // run L r4 §2 (c) (run 20261203-2004-2df0): fsmonitor off in every call that reads the index here: the tree hash runs with no prompt
 // (mis check, verdict, status) and by itself (the status line), so a core.fsmonitor hook an agent wrote into .git/config must not run
 // under it. repoRoot's rev-parse reads no index, so it keeps its plain form and git's error message (mis qa and others quote it).
-const git = (args, opts) => execFileSync('git', ['-c', 'core.fsmonitor=false', ...args], opts);
+// O5 (run 20261207-1645-6974): Before, the value false, which a git before 2.36 reads as the name of a hook to run; now the empty value, off
+// in every git, here and in each git call of mis that reads the working tree or the index
+const git = (args, opts) => execFileSync('git', ['-c', 'core.fsmonitor=', ...args], opts);
 
 // stderr is captured (kept in the error), never inherited: hooks outside a repository must not print git's fatal line.
 export const repoRoot = (cwd) => execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();

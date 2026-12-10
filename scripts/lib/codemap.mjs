@@ -30,7 +30,7 @@ function names(file, text) {
 export function buildCodeMap(root, budget = 2000) {
   let files;
   // fsmonitor off (run L r4 §2 (c), run 20261203-2004-2df0): SessionStart runs this by itself, so an agent-written core.fsmonitor must not run
-  try { files = execFileSync('git', ['-c', 'core.fsmonitor=false', 'ls-files'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).split('\n'); }
+  try { files = execFileSync('git', ['-c', 'core.fsmonitor=', 'ls-files'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).split('\n'); }
   catch { return ''; }
   files = files.filter((f) => SRC.test(f) && !SKIP.test(f)).slice(0, 4000)
     .sort((a, b) => (SHARED.test(dirname(b)) - SHARED.test(dirname(a))) || a.localeCompare(b));

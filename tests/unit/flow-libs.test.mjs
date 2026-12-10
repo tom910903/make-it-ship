@@ -1,9 +1,11 @@
 // Pure helpers of the flow commands: secret scan, release, plan documents, plan-tune, diagrams, JSONL merge, decisions, keyword gates.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { scanText, scanPatch, describeFindings, prePushScan } from '../../scripts/lib/redact.mjs';
+import { scanText, scanPatch, describeFindings, prePushScan, scanHistory, scanTree } from '../../scripts/lib/redact.mjs';
 import { nextVersion, changelogRelease, classifyPath, diffScope, prTitle } from '../../scripts/lib/release.mjs';
 import { parsePlanDoc } from '../../scripts/lib/plandoc.mjs';
 import { validatePlan } from '../../scripts/lib/plan.mjs';
@@ -13,7 +15,7 @@ import { mergeJsonl, activeDecisions } from '../../scripts/lib/commands-flow.mjs
 import { detectKeywords } from '../../scripts/lib/keywords.mjs';
 import { classify } from '../../scripts/lib/policy.mjs';
 import { FAKE } from '../fixtures/fake-secrets.mjs';
-import { makeRepo, gitShim, ROOT } from '../helpers.mjs';
+import { makeRepo, git, gitShim, ROOT } from '../helpers.mjs';
 
 
 test('secret scan: finds kinds with file:line and never echoes the value', () => {
@@ -48,6 +50,51 @@ test('pre-push secret scan: one deadline covers git and the patch scan; past it 
   const patch = ['commit 0123456789abcdef', '+++ b/x', '@@ -0,0 +1,20000 @@', ...Array(20000).fill(`+k ${FAKE.aws}`)].join('\n');
   assert.equal(scanPatch(patch, Date.now() - 1), null, 'past the deadline');
   assert.equal(scanPatch(patch).length, 20000, 'no deadline: as before');
+});
+
+// O9 (run 20261207-1645-6974): Before, the guard's pre-push scan and mis redact scan --history read git log -p with the diff textconv the
+// repository's configuration names, so it ran under them; now both pass --no-textconv and read the added lines as they are.
+// O9 r1 (run 20261207-1645-6974, review round 1): Before, with the repository's log.showSignature true, both ran the gpg.program it names
+// on a commit with a gpgsig header; now both pass --no-show-signature and check no signature
+test('the pre-push and history secret scans run no diff textconv and no signature program from the repository configuration (a plain git log -p runs both), and still find the key', () => {
+  const dir = makeRepo({ '.gitattributes': '*.txt diff=conv\n', 'k.txt': `k ${FAKE.aws}\n` });
+  const d = mkdtempSync(join(tmpdir(), 'mis-textconv-')), conv = join(d, 'conv'), ran = join(d, 'ran'), gpg = join(d, 'gpg'), verified = join(d, 'verified');
+  writeFileSync(conv, `#!/bin/sh\necho "$@" >> '${ran}'\ncat "$1"\n`, { mode: 0o755 });
+  writeFileSync(gpg, `#!/bin/sh\necho "$@" >> '${verified}'\nexit 1\n`, { mode: 0o755 });
+  git(dir, 'config', 'diff.conv.textconv', conv);
+  // on top, a commit with a gpgsig header (git checks no signature when it stores the object)
+  const signed = `tree ${git(dir, 'rev-parse', 'HEAD^{tree}')}\nparent ${git(dir, 'rev-parse', 'HEAD')}\nauthor T <t@example.com> 1700000000 +0000\ncommitter T <t@example.com> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEE\n -----END PGP SIGNATURE-----\n\nsigned\n`;
+  git(dir, 'update-ref', 'HEAD', spawnSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: dir, input: signed, encoding: 'utf8' }).stdout.trim());
+  git(dir, 'config', 'log.showSignature', 'true');
+  git(dir, 'config', 'gpg.program', gpg);
+  spawnSync('git', ['log', '-p'], { cwd: dir });
+  assert.ok(existsSync(ran), 'the control: a plain git log -p runs the textconv');
+  assert.ok(existsSync(verified), 'the control: and the signature program');
+  rmSync(ran); rmSync(verified);
+  assert.deepEqual(prePushScan(dir).findings.map((f) => [f.file, f.line, f.kind]), [['k.txt', 1, 'aws-access-key']]);
+  assert.deepEqual(scanHistory(dir).map((f) => [f.file, f.line, f.kind]), [['k.txt', 1, 'aws-access-key']]);
+  assert.equal(existsSync(ran), false, 'neither scan ran the textconv');
+  assert.equal(existsSync(verified), false, 'neither scan ran the signature program');
+});
+
+// X10 r1 (run 20261207-1645-6974, review round 1): Before, X10's statSync with throwIfNoEntry skipped only a missing entry, so a tracked
+// symlink loop (ELOOP) or a tracked file in a folder that cannot be read (EACCES) stopped the tree scan; now every entry stat cannot read
+// is skipped, as existsSync skipped them before X10
+test('X10 r1: the tree secret scan finishes past a tracked symlink loop and still finds the planted key', () => {
+  const dir = makeRepo({ 'a.js': `const k = "${FAKE.aws}";\n` });
+  symlinkSync('loop2', join(dir, 'loop1')); symlinkSync('loop1', join(dir, 'loop2'));
+  git(dir, 'add', '-A');
+  assert.throws(() => statSync(join(dir, 'loop1')), { code: 'ELOOP' }, 'the control: stat cannot read the tracked link');
+  assert.deepEqual(scanTree(dir).map((f) => [f.file, f.line, f.kind]), [['a.js', 1, 'aws-access-key']]);
+});
+
+test('X10 r1: the tree secret scan finishes past a tracked file in a folder it cannot read and still finds the planted key', { skip: process.getuid?.() === 0 && 'root reads a mode-000 folder' }, () => {
+  const dir = makeRepo({ 'a.js': `const k = "${FAKE.aws}";\n`, 'locked/b.txt': 'b\n' }), locked = join(dir, 'locked');
+  chmodSync(locked, 0o000);
+  try {
+    assert.throws(() => statSync(join(locked, 'b.txt')), { code: 'EACCES' }, 'the control: stat cannot read the tracked file');
+    assert.deepEqual(scanTree(dir).map((f) => [f.file, f.line, f.kind]), [['a.js', 1, 'aws-access-key']]);
+  } finally { chmodSync(locked, 0o755); }
 });
 
 test('release: semver bumps, keep-a-changelog release, PR title prefix, diff scope', () => {

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeRepo, mis, passingReview } from '../helpers.mjs';
+import { git, makeRepo, mis, passingReview } from '../helpers.mjs';
 import { loadRun, readEvents, stateRoot } from '../../scripts/lib/state.mjs';
 
 // G3 (run 20261201-1556-f925): Before, mis plan set was refused once a run was EXECUTING; now a set in EXECUTING or VERIFYING amends the
@@ -196,6 +196,49 @@ test('a plan set that drops or changes a task with an unmerged worktree is refus
   // T2 kept as it was: the amend goes through, and the next set in AWAITING_APPROVAL may not drop T2 either
   assert.equal(ok(m(dir, ['plan', 'set', '-'], { ...PLAN, tasks: [task('T1'), task('T2'), task('T3', ['T3 works', 'T3 is fast'])] })).state, 'AWAITING_APPROVAL');
   no(m(dir, ['plan', 'set', '-'], { ...PLAN, tasks: [task('T1'), task('T3')] }), refused);
+});
+
+// X6 (run 20261207-1645-6974, run K item Q15): Before, an amend that restarted a task whose worktree was merged kept the merged worktree's
+// record, so mis worktree add refused the task ("already has a worktree", naming the removed folder); now the record goes with the old task
+test('after an amend restarts a task whose worktree was merged, mis worktree add gives it a new worktree', () => {
+  const dir = approvedRun();
+  const first = ok(m(dir, ['worktree', 'add', 'T2'])).path;
+  ok(m(first, ['task', 'T2', 'start']));
+  writeFileSync(join(first, 't2.txt'), 'one\n');
+  git(first, 'add', '-A'); git(first, 'commit', '-qm', 'T2 work');
+  ok(m(first, ['task', 'T2', 'done']));
+  assert.equal(ok(m(dir, ['worktree', 'merge', 'T2'])).merged, true);
+  assert.equal(ok(m(dir, ['plan', 'set', '-'], { ...PLAN, tasks: [task('T1'), task('T2', ['T2 works', 'T2 waves']), task('T3')] })).state, 'AWAITING_APPROVAL');
+  assert.deepEqual([tasks(state(dir))[1], Object.hasOwn(state(dir).worktrees, 'T2')], [['T2', 'TODO', 0], false]);
+  ok(m(dir, ['review', 'add', 'plan-critic', '-'], CRITIC));
+  ok(m(dir, ['approve', 'plan']));
+  const again = ok(m(dir, ['worktree', 'add', 'T2']));
+  assert.deepEqual([again.path, existsSync(again.path), state(dir).worktrees.T2.merged], [first, true, false]);
+});
+
+// X7 (run 20261207-1645-6974, run K item Q17a): Before, an approved run could not be lowered to quick but could go from full to standard,
+// dropping the product review it was approved with; now no mode below the one its plan approvals recorded (mis approve plan, or an
+// unattended run's own approval), and a run raised after an amend may go back to the mode it was approved in
+test('an approved run cannot be lowered below the mode its plan was approved in, attended or unattended; raised after an amend it may go back to that mode', () => {
+  for (const unattended of [false, true]) {
+    const dir = makeRepo({ '.make-it-ship.json': CFG });
+    ok(m(dir, ['start', '--input', 'x', ...(unattended ? ['--unattended'] : [])]));
+    ok(m(dir, ['plan', 'set', '-'], PLAN));
+    ok(m(dir, ['mode', 'set', 'full', '--reason', 'large']));
+    ok(m(dir, ['review', 'add', 'plan-critic', '-'], CRITIC));
+    ok(m(dir, ['review', 'add', 'product', '-'], CRITIC));
+    ok(m(dir, unattended ? ['task', 'T1', 'start'] : ['approve', 'plan']));
+    assert.deepEqual(state(dir).approvals.filter((a) => a.action === 'plan').map((a) => [a.auto === true, a.mode]), [[unattended, 'full']]);
+    assert.equal(ok(m(dir, ['plan', 'set', '-'], { ...PLAN, tasks: [task('T1'), task('T2'), task('T3', ['T3 works', 'T3 is fast'])] })).state, 'AWAITING_APPROVAL');
+    no(m(dir, ['mode', 'set', 'standard', '--reason', 'smaller now']), /^mis mode: an approved run cannot be lowered below full\n$/);
+    no(m(dir, ['mode', 'set', 'quick', '--reason', 'smaller now']), /^mis mode: an approved run cannot be lowered to quick\n$/);
+    assert.equal(state(dir).mode, 'full', unattended ? 'unattended' : 'attended');
+  }
+  const dir = approvedRun();
+  ok(m(dir, ['plan', 'set', '-'], { ...PLAN, tasks: [task('T1'), task('T2'), task('T3', ['T3 works', 'T3 is fast'])] }));
+  ok(m(dir, ['mode', 'set', 'full', '--reason', 'bigger now']));
+  assert.deepEqual(Object.values(ok(m(dir, ['mode', 'set', 'standard', '--reason', 'as approved']))), ['standard', 'AWAITING_APPROVAL']);
+  no(m(dir, ['mode', 'set', 'quick', '--reason', 'smaller now']), /an approved run cannot be lowered to quick/);
 });
 
 test('an --unattended run (quick, and standard) amended after its first task start refuses the next mis task start and mis worktree add, records no approval itself, and goes on after mis approve plan', () => {

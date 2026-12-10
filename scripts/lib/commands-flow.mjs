@@ -38,7 +38,8 @@ const readJson = (p, d) => { try { return JSON.parse(readFileSync(p, 'utf8')); }
 const saveJson = (p, v) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, JSON.stringify(v, null, 2) + '\n'); };
 const readJsonl = (p) => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const appendJsonl = (p, e) => { mkdirSync(dirname(p), { recursive: true }); appendFileSync(p, JSON.stringify(e) + '\n'); };
-const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+// sm8 (run 20261207-1645-6974): Before, mis diff-scope and mis context save ran an agent-written core.fsmonitor; now off (the empty value, O5)
+const git = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const gitOut = (cwd, ...a) => { const r = git(cwd, ...a); return r.status === 0 ? r.stdout.trim() : ''; };
 const NAME = /^[\w.-]{1,64}$/;
 /** Report a failing result on stdout and exit 1 (a scan used as a gate). */
@@ -431,11 +432,14 @@ export function mergeJsonl(ours, theirs) {
 function jsonlMerge(args, cwd) {
   if (args[0] === 'install') {
     const root = repoRoot(cwd);
+    // O1 (run 20261207-1645-6974): Before, the common dir was read here directly, after git config had written the driver into it, so a
+    // commondir or .git file pointing at another repository got that repository's config and attributes changed; now stateRoot's check
+    // runs before either write and stops there, naming the pointer
+    const attrs = join(dirname(stateRoot(root)), 'info', 'attributes');
     // shortcut: the driver stores this plugin's absolute path; re-run install after moving or upgrading the plugin.
     const cli = fileURLToPath(new URL('../mis.mjs', import.meta.url));
     git(root, 'config', 'merge.mis-jsonl.name', 'Make It Ship append-only JSONL union merge');
     git(root, 'config', 'merge.mis-jsonl.driver', `"${process.execPath}" "${cli}" jsonl-merge %O %A %B`);
-    const attrs = join(resolve(root, gitOut(root, 'rev-parse', '--git-common-dir')), 'info', 'attributes');
     const line = `${REPORT_DIR}/*.jsonl merge=mis-jsonl`;
     const cur = existsSync(attrs) ? readFileSync(attrs, 'utf8') : '';
     if (!cur.split('\n').includes(line)) { mkdirSync(dirname(attrs), { recursive: true }); appendFileSync(attrs, (cur && !cur.endsWith('\n') ? '\n' : '') + line + '\n'); }

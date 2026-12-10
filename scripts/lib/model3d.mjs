@@ -1,6 +1,7 @@
-// G3 (run 20261130-1619-aa53): the structural check behind mis 3d inspect for GLB and glTF files, and their statistics. Written here, not
-// the Khronos glTF-Validator (its size and license could not be checked offline; vendoring it is G39): it checks the GLB header and chunks,
-// buffer, bufferView and accessor ranges and primitive accessor indices, never what the data means. Reads files only.
+// G3 (run 20261130-1619-aa53): the structural check behind mis 3d inspect for GLB and glTF files, and their statistics, written here: it
+// checks the GLB header and chunks, buffer, bufferView and accessor ranges and primitive accessor indices, never what the data means. Reads
+// files only. G39 (run 20261207-1645-6974): mis 3d inspect also runs the vendored Khronos glTF-Validator in a child process
+// (gltf-validate.mjs), which reads a .gltf's external files by uriFile below, the rule this check reads them by; mis 3d ar runs this check only.
 // arEntries (G4) is the AR entry-point parser behind mis 3d ar; checkAssets (at the end) is the design/assets.md record check behind mis 3d assets.
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, resolve, sep } from 'node:path';
@@ -77,6 +78,8 @@ function imageSize(b) {
  * throws is one error with a result as short as for a JSON that does not parse.
  * G4 (run 20261202-1705-e7f4): with a root (mis 3d ar gives the repository's), a relative uri whose native real path lies outside it
  * is listed in notRead and never read; without one (mis 3d inspect) every relative uri is read as before.
+ * X4 (run 20261207-1645-6974): Before, every exception was reported under the expected-shape prefix, a buffer file that cannot be read
+ * too; now only a TypeError (what an unexpected shape trips) gets it, and any other error is reported as itself.
  */
 export function inspectGltf(file, root) {
   const buf = readFileSync(file), errors = [], glb = /\.glb$/i.test(file);
@@ -87,9 +90,23 @@ export function inspectGltf(file, root) {
     const stats = checkGltf(file, json, bin, glb, errors, inside);
     return { ok: !errors.length, errors, bytes: buf.length, ...stats };
   } catch (e) {
-    errors.push(`the glTF JSON does not have the expected shape: ${e.message}`);
+    errors.push(e instanceof TypeError ? `the glTF JSON does not have the expected shape: ${e.message}` : e.message);
     return { ok: false, errors, bytes: buf.length };
   }
+}
+
+/** G39 (run 20261207-1645-6974): what a glTF uri that is no data: URI names, by the one rule load() below and the glTF-Validator's child
+ *  (gltf-validate.mjs) read external files by: { abs, file } for a relative path, percent-decoded and resolved from file's folder (../
+ *  included; file: a regular file is there), { notRead: true } for another scheme (tested before any decoding) or an absolute path,
+ *  which are never opened, and { bad: true } for a % not followed by two hex digits. */
+export function uriFile(file, uri) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(uri)) return { notRead: true };
+  const bytes = percentBytes(String(uri));
+  if (!bytes) return { bad: true };
+  const path = bytes.toString('utf8');
+  if (isAbsolute(path)) return { notRead: true };
+  const abs = resolve(dirname(file), path);
+  return { abs, file: existsSync(abs) && statSync(abs).isFile() };
 }
 
 /** inspectGltf's checks of the parsed json (bin: a GLB's BIN chunk) into errors; returns the statistics. inside: the real root + sep, or falsy. */
@@ -109,17 +126,13 @@ function checkGltf(file, json, bin, glb, errors, inside) {
     return !bad.has(item);
   };
   const load = (uri, what) => {
-    const m = /^data:([^,]*),(.*)$/is.exec(uri);
-    if (m && /;base64$/i.test(m[1])) return Buffer.from(m[2], 'base64');
-    if (!m && /^[a-z][a-z0-9+.-]*:/i.test(uri)) return notRead.push(uri), null; // another scheme, tested before any decoding
-    const bytes = percentBytes(m ? m[2] : String(uri));
-    if (!bytes) return errors.push(`${what}: a % in its uri is not followed by two hex digits`), null;
-    if (m) return bytes;
-    const path = bytes.toString('utf8');
-    if (isAbsolute(path)) return notRead.push(uri), null;
-    const abs = resolve(dirname(file), path);
-    if (existsSync(abs) && statSync(abs).isFile()) return inside && !realpathSync.native(abs).startsWith(inside) ? (notRead.push(uri), null) : readFileSync(abs);
-    return errors.push(`${what}: ${uri} not found (${abs})`), null;
+    const m = /^data:([^,]*),(.*)$/is.exec(uri), pct = `${what}: a % in its uri is not followed by two hex digits`;
+    if (m) return /;base64$/i.test(m[1]) ? Buffer.from(m[2], 'base64') : percentBytes(m[2]) ?? (errors.push(pct), null);
+    const at = uriFile(file, uri);
+    if (at.notRead) return notRead.push(uri), null;
+    if (at.bad) return errors.push(pct), null;
+    if (!at.file) return errors.push(`${what}: ${uri} not found (${at.abs})`), null;
+    return inside && !realpathSync.native(at.abs).startsWith(inside) ? (notRead.push(uri), null) : readFileSync(at.abs);
   };
   const [bufs, views, accessors, meshes, materials, images, animations] = ['buffers', 'bufferViews', 'accessors', 'meshes', 'materials', 'images', 'animations'].map((k) => objects(json, k));
   const [extensionsUsed, extensionsRequired] = ['extensionsUsed', 'extensionsRequired'].map((k) => list(json, k));
@@ -278,13 +291,14 @@ function readTag(t, i, limitAt) {
 
 /** The names of the direct child elements of markup content, or null when it holds a component or an expression, either of which can
  *  render other elements. Names ignore case in an .html file; elsewhere a capital marks a component (<Image>), as a hyphen, a dot, a
- *  colon, template and slot do everywhere. Text, whitespace and comments are no element; an element's own children are not direct. */
+ *  colon, template and slot do everywhere. Text, whitespace and comments are no element; an element's own children are not direct.
+ *  M1 (run 20261207-1645-6974): Before, a PHP piece between the children (<?php if … ?>, <?= $thumb ?>) was text; now <? is a template, as <% is. */
 function children(c, html) {
   const names = [], tags = /<(\/?)([A-Za-z][\w:.-]*)/g;
   for (let depth = 0, i = 0; ;) {
     tags.lastIndex = i;
     const m = tags.exec(c);
-    if (/\{|<%|['"`]\s*\+|\+\s*['"`]/.test(c.slice(i, m ? m.index : c.length))) return null;
+    if (/\{|<%|<\?|['"`]\s*\+|\+\s*['"`]/.test(c.slice(i, m ? m.index : c.length))) return null;
     if (!m) return names;
     const name = html ? m[2].toLowerCase() : m[2];
     if (!/^[a-z][a-z0-9]*$/.test(name) || name === 'template' || name === 'slot') return null;

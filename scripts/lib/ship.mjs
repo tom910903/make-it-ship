@@ -4,7 +4,7 @@ import { currentVersion, versionAt, prTitle } from './release.mjs';
 import { UI_CHECKS } from './config.mjs';
 
 // fsmonitor off (run L r4 §2 (c), run 20261203-2004-2df0): mis ship runs with no prompt, so an agent-written core.fsmonitor must not run
-const git = (root, ...a) => { try { return execFileSync('git', ['-c', 'core.fsmonitor=false', ...a], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+const git = (root, ...a) => { try { return execFileSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 
 /** v<version> prefix only when this run bumped the version (gstack bumps on every ship; Make It Ship only on a release). */
 function releasedVersion(root, base) {

@@ -1,11 +1,19 @@
 // Dependency-manifest change detection since the run's base commit (AC#7).
 import { execFileSync } from 'node:child_process';
 
+/** baseCommit, or git's empty tree without one; throws when it is not a commit id. review F4 (changed3d), X9 (run 20261207-1645-6974:
+ *  changedManifests and changedFiles): only an object id reaches git (a value starting with -- would be read as an option); the throw is
+ *  the could-not-run reason */
+export function baseId(baseCommit) {
+  const base = baseCommit ?? '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // git's empty tree
+  if (!/^[0-9a-f]{7,64}$/.test(base)) throw new Error(`base commit ${JSON.stringify(base)} is not a commit id`);
+  return base;
+}
+
 /** @returns {string[]} manifest paths that differ between baseCommit and the given tree */
 export function changedManifests(cwd, baseCommit, tree, manifests) {
   const specs = manifests.map((m) => `:(glob)**/${m}`);
-  const base = baseCommit ?? '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // git's empty tree
-  const out = execFileSync('git', ['diff', '--name-only', base, tree, '--', ...specs], { cwd, encoding: 'utf8' });
+  const out = execFileSync('git', ['diff', '--name-only', baseId(baseCommit), tree, '--', ...specs], { cwd, encoding: 'utf8' });
   return out.split('\n').filter(Boolean);
 }
 
@@ -21,9 +29,7 @@ const PATHSPEC_ENV = ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB
 /** @returns {string[]} the 3D files (extension in any case) added, modified or changed in type between baseCommit and the tree, then
  *  `<file> (<name>)` for each 3D dependency an added line names; throws when git diff fails or baseCommit is not a commit id */
 export function changed3d(cwd, baseCommit, tree) {
-  const base = baseCommit ?? '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-  // review F4: only an object id reaches git (a value starting with -- would be read as an option); the throw is the could-not-run reason
-  if (!/^[0-9a-f]{7,64}$/.test(base)) throw new Error(`base commit ${JSON.stringify(base)} is not a commit id`);
+  const base = baseId(baseCommit);
   const env = { ...process.env };
   for (const k of PATHSPEC_ENV) delete env[k];
   // --no-renames: a file renamed or copied to a 3D name is added; stderr stays in the error (the verdict quotes it), never printed

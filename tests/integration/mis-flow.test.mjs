@@ -88,6 +88,26 @@ test('secrets: redact scan finds keys planted in the tree and in history; debt l
   assert.equal(ok(mis(dir, ['debt', '--json'])).total, 1);
 });
 
+// X10 (run 20261207-1645-6974): Before, mis redact scan read every entry git ls-files -co lists, so a nested repository (listed as sub/)
+// or a gitlink (a submodule's entry), both directories, stopped it with EISDIR; now an entry that is not a file is skipped
+test('redact scan and --history finish in a repository holding a nested repository and a gitlink, and still find the planted key', () => {
+  const dir = makeRepo({ 'a.js': `const k = "${FAKE.aws}";\n` });
+  for (const sub of ['nested', 'linked']) {
+    mkdirSync(join(dir, sub));
+    git(join(dir, sub), 'init', '-q');
+    writeFileSync(join(dir, sub, 'x.txt'), 'x\n');
+    git(join(dir, sub), 'add', 'x.txt');
+    git(join(dir, sub), '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-qm', 'x');
+  }
+  git(dir, '-c', 'advice.addEmbeddedRepo=false', 'add', 'linked');
+  assert.deepEqual(git(dir, 'ls-files', '-co', '--exclude-standard').split('\n').sort(), ['a.js', 'linked', 'nested/'], 'the control: both directories are listed');
+  for (const args of [['redact', 'scan'], ['redact', 'scan', '--history']]) {
+    const r = mis(dir, args);
+    assert.deepEqual([r.code, r.err], [1, ''], args.join(' '));
+    assert.deepEqual(r.json.findings.map((f) => [f.where, f.file, f.kind]), [['tree', 'a.js', 'aws-access-key'], ...(args.length > 2 ? [['history', 'a.js', 'aws-access-key']] : [])], args.join(' '));
+  }
+});
+
 test('redact: personal data and legal markers (opt-in for scan), file --apply replaces values without printing them', () => {
   const V = { email: 'kim.minsu@corp-mail.io', phone: '010-2345-6789', rrn: '900101-1234567', card: '4111 1111 1111 1111', ssn: '123-45-6789' };
   const text = `Contact ${V.email} or ${V.phone}\nRRN ${V.rrn}\nCard ${V.card} (not a card: 4111 1111 1111 1112)\nSSN ${V.ssn}\nCONFIDENTIAL - 대외비\nbuild 2026-10-20, v1.2.3.4, ts 1717000000, test@example.com\n`;
@@ -265,6 +285,19 @@ test('decisions, learn search/distill (proposals unless --yes), JSONL merge driv
   const m = spawnSync('git', ['merge', '--no-edit', 'side'], { cwd: dir, encoding: 'utf8' });
   assert.equal(m.status, 0, m.stdout + m.stderr);
   assert.equal(readFileSync(join(dir, f), 'utf8'), base + '{"main":1}\n{"side":1}\n');
+});
+
+// O1 (run 20261207-1645-6974): Before, mis jsonl-merge install read the common dir itself, so in a repository whose .git/commondir names
+// another repository's git directory it wrote the merge driver into that repository's config and the rule into its info/attributes; now it
+// stops with the state-root error naming the pointer, before any write
+test("jsonl-merge install in a repository whose commondir is another repository's stops, naming the pointer; that repository's config and attributes are unchanged", () => {
+  const victim = makeRepo(), dir = makeRepo(), common = join(victim, '.git'), config = readFileSync(join(common, 'config'), 'utf8');
+  writeFileSync(join(dir, '.git', 'commondir'), `${common}\n`);
+  const tail = "so the run state there is not this checkout's: the pointer belongs to another repository; remove or replace it";
+  const r = mis(dir, ['jsonl-merge', 'install']);
+  assert.deepEqual([r.code, r.err], [1, `mis jsonl-merge: ${join(dir, '.git', 'commondir')} points at ${common}, another repository's git directory, ${tail}\n`]);
+  assert.equal(readFileSync(join(common, 'config'), 'utf8'), config, 'no merge driver in its config');
+  assert.equal(existsSync(join(common, 'info', 'attributes')), false, 'no attributes file there');
 });
 
 test('retro --git: commits, hotspots and per-author metrics plus reviewer hit rate', () => {

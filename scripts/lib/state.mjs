@@ -2,12 +2,47 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, renameSync, appendFileSync, existsSync, openSync, closeSync, unlinkSync , statSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
+
+const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+const real = (p) => { try { return realpathSync.native(p); } catch { return null; } };
 
 // git prints the common dir relative to the real directory (G16): --path-format=absolute needs git 2.31, and an older git echoes it
 export function stateRoot(cwd) {
-  const common = execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  return join(resolve(realpathSync(cwd), common), 'make-it-ship');
+  const here = realpathSync(cwd), both = git(cwd, 'rev-parse', '--git-dir', '--git-common-dir').split('\n');
+  // a path holding a newline: one call each
+  const [gitDir, common] = (both.length === 2 ? both : [git(cwd, 'rev-parse', '--git-dir'), git(cwd, 'rev-parse', '--git-common-dir')]).map((p) => resolve(here, p));
+  ownCommon(cwd, here, gitDir, common);
+  return join(common, 'make-it-ship');
+}
+
+// O1 (run 20261207-1645-6974), interview items Q2 and Q9: Before, the state root was whatever git named the common dir, so a commondir file or
+// a .git file that came with an archive or a clone pointed every mis command, hook, the guard, the status line and the MCP tools at another
+// repository's run state; now a common dir git's own records prove to be another repository's stops them with this error, naming the
+// pointer. Paths are compared by realpathSync.native, which also gives the case a case-insensitive volume keeps (D-20261207-8819).
+// shortcut: a .git file pointing straight at another repository's .git passes as --separate-git-dir, check it too if git ever records
+// which repository a separate git dir belongs to (today nothing tells them apart; the reference names this limit).
+export const FOREIGN_ROOT = 'MIS_FOREIGN_ROOT';
+function ownCommon(cwd, here, gitDir, common) {
+  const g = realpathSync.native(gitDir), c = realpathSync.native(common);
+  if (g === c) return; // a repository, a submodule, --separate-git-dir, a bare repository
+  const refuse = (msg) => { throw Object.assign(new Error(msg), { code: FOREIGN_ROOT }); };
+  const tail = "so the run state there is not this checkout's: the pointer belongs to another repository; remove or replace it";
+  // a linked worktree's git directory is <common>/worktrees/<name>; git reaches any other common dir through a commondir file
+  if (dirname(g) !== real(join(c, 'worktrees'))) refuse(`${join(gitDir, 'commondir')} points at ${common}, another repository's git directory, ${tail}`);
+  if ((realpathSync.native(here) + sep).startsWith(g + sep)) return; // inside that folder of the common dir itself: no checkout to compare
+  // its gitdir file names the .git file of the checkout it belongs to (with worktree.useRelativePaths relative to that folder)
+  const own = join(git(cwd, 'rev-parse', '--show-toplevel'), '.git');
+  let back = null; try { back = resolve(g, readFileSync(join(g, 'gitdir'), 'utf8').trim()); } catch { /* none: as a checkout gone */ }
+  const target = back && real(back);
+  if (target === realpathSync.native(own)) return;
+  if (target) refuse(`${own} points at ${gitDir}, the worktree folder of another checkout (${back}), ${tail}`);
+  refuse(`${own} points at ${gitDir}, the worktree folder of a checkout that no longer exists (${back ?? 'none recorded'}), so the run state there may not be this checkout's: if you moved this worktree yourself, run git worktree repair; otherwise remove or replace the pointer`);
+}
+
+/** stateRoot, or `outside` when cwd is in no git repository; another repository's state root still throws (O1, B2: no fallback then). */
+export function stateRootOr(cwd, outside) {
+  try { return stateRoot(cwd); } catch (e) { if (e.code === FOREIGN_ROOT) throw e; return outside; }
 }
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -66,14 +101,20 @@ export function createRun(cwd, { input, baseCommit = null, configHash = 'none', 
   return run;
 }
 
+// newRunId's form; G41 (run 20261202-0757-da3c) kept a copy in commands.mjs and readonly.mjs (L7a, run 20261207-1645-6974: one, here)
+export const RUN_ID = /^\d{8}-\d{4}-[0-9a-f]{4}$/;
+
 /** @returns {{root:string, dir:string, state:object}|null} */
 export function loadRun(cwd, runId) {
   const root = stateRoot(cwd);
   const id = runId ?? (existsSync(join(root, 'current')) ? readFileSync(join(root, 'current'), 'utf8').trim() : null);
-  if (!id) return null;
+  // L1 (run 20261207-1645-6974): Before, the id the current file or a caller (the MCP trace tool's runId) named was joined to runs/ as it
+  // was, so ../ led to another folder and a state naming another run counted; now only an id of newRunId's form whose state names that id
+  if (typeof id !== 'string' || !RUN_ID.test(id)) return null;
   const dir = join(root, 'runs', id);
   if (!existsSync(join(dir, 'state.json'))) return null;
-  return { root, dir, state: JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')) };
+  const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+  return state?.runId === id ? { root, dir, state } : null;
 }
 
 export function setCurrent(run) { atomicWrite(join(run.root, 'current'), run.state.runId); }

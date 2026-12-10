@@ -4,7 +4,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync, writeSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoRoot } from './tree-hash.mjs';
 import { stateRoot, newRunId, pidAlive } from './state.mjs';
@@ -21,8 +21,10 @@ const HEARTBEAT_MS = 5000, STALE_MS = 30_000;
 export const SESSION_VARS = /^(CLAUDECODE|CLAUDE_CODE_(SESSION_ID|ENTRYPOINT|CHILD_SESSION|SESSION_ATTENDED|MESSAGING_\w+|EXECPATH)|CLAUDE_PID|CMUX_CLAUDE_PID)$/;
 
 const fail = (msg) => { throw new Error(msg); };
-const gitOut = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const gitTry = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+// sm8 (run 20261207-1645-6974): Before, mis session and mis team (worktree add and remove, git status) ran an agent-written core.fsmonitor;
+// now off (the empty value, O5), also in the git they start
+const gitOut = (cwd, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitTry = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8' });
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 function writeJson(p, v) { const tmp = `${p}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(v, null, 2)); renameSync(tmp, p); }
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -51,7 +53,9 @@ export const attachHint = (s) => `tmux ${process.env.MIS_TMUX_SOCKET ? `-L ${pro
 
 /** Keep `.worktrees/` out of `git status` (local exclude, never a tracked .gitignore change). */
 export function excludeWorktrees(root) {
-  const exclude = join(resolve(root, gitOut(root, 'rev-parse', '--git-common-dir')), 'info', 'exclude');
+  // O1 (run 20261207-1645-6974): Before, the common dir was read here directly, so mis session create wrote another repository's exclude
+  // and added its worktree there through a commondir or .git file pointing at it; now stateRoot's check stops it first, naming the pointer
+  const exclude = join(dirname(stateRoot(root)), 'info', 'exclude');
   mkdirSync(join(exclude, '..'), { recursive: true });
   const cur = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
   if (!cur.split('\n').includes('.worktrees/')) writeFileSync(exclude, `${cur ? cur.replace(/\n?$/, '\n') : ''}.worktrees/\n`);
@@ -293,6 +297,9 @@ function sessionList(root) {
 
 async function session([sub, ...args], cwd) {
   const root = repoRoot(cwd);
+  // O1 (run 20261207-1645-6974): Before, list and remove read git worktree list as it was, so through a commondir or .git file pointing at
+  // another repository they listed its worktrees and removed one; now stateRoot's check stops every session command first
+  stateRoot(root);
   if (sub === 'list') return sessionList(root);
   if (sub === 'remove') {
     const s = sessionList(root).find((x) => x.name === args[0]) ?? fail(`no session ${args[0]} (mis session list)`);

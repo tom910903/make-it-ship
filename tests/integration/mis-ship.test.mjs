@@ -53,7 +53,7 @@ function fsmonitorHook(dir) {
   rmSync(ran);
   return ran;
 }
-// mis ship runs with no prompt, so its git calls (ship.mjs's helper and the tree hash) pass -c core.fsmonitor=false
+// mis ship runs with no prompt, so its git calls (ship.mjs's helper and the tree hash) pass -c core.fsmonitor= (the empty value)
 test('ship runs no core.fsmonitor hook from .git/config (a plain git status does); the verdict and the branch line stay', () => {
   const dir = verifiedRun(), ran = fsmonitorHook(dir);
   const r = ok(mis(dir, ['ship']));

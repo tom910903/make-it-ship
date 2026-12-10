@@ -5,8 +5,8 @@
 // questions is on (G21, G41), except to a team worker (MIS_TEAM_ID), which keeps every ask.
 import { execFileSync } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { classify, denyOnError, guardErrors, guardLimits, toolPath, WORK_BUDGET } from './lib/policy.mjs';
+import { dirname, resolve, sep } from 'node:path';
+import { classify, denyOnError, guardErrors, guardLimits, realish, toolPath, WORK_BUDGET } from './lib/policy.mjs';
 import { loadRun } from './lib/state.mjs';
 import { guardOn, planApprovalOn } from './lib/home.mjs';
 
@@ -24,9 +24,13 @@ const out = (permissionDecision, permissionDecisionReason) =>
 function context(cwd) {
   try {
     const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    const run = loadRun(cwd);
     let currentBranch = null;
     try { currentBranch = execFileSync('git', ['branch', '--show-current'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* detached */ }
+    // B2 (run 20261207-1645-6974): Before, a run state that could not be read (since O1, another repository's state root) made this "not a git
+    // repository", with no branch, so with the guard off a force push to main passed; now the repository and the branch are read on their
+    // own, and such a run state counts as an active run (fail closed): the denies that need the branch hold and a push keeps its scan
+    let run;
+    try { run = loadRun(cwd); } catch { return { repoRoot, inRepo: true, activeRun: true, currentBranch, plannedFiles: null }; }
     const plan = run?.state.plan;
     // Plan scope applies until the report (incl. a limit BLOCK that may be lifted); after the report, edits are new work
     // (remote writes still ask). In a task worktree (branch mis/<run>/<task>) the scope is that task's files only.
@@ -68,9 +72,17 @@ try {
     const sessionCtx = context(cwd);
     sessionRoot = sessionCtx.repoRoot;
     const root = sessionCtx.inRepo ? realpathSync(sessionCtx.repoRoot) : null;
-    if (f?.dir && (f.root ?? null) === root) freezeDir = f.dir;
+    // L8, m9 (run 20261207-1645-6974): Before, one set in a repository held only while the session's repository was that one, so a session
+    // in a repository nested in it had neither; now while the session cwd's real path is that root or inside it (realish never throws,
+    // so no error drops the freeze). One set outside any repository holds outside them, as before.
+    // L8 r1 (run 20261207-1645-6974, review round 1): Before, the cwd kept the case it was written in, so on a volume that ignores case
+    // (macOS) a cwd naming the root in another case had neither; now both sides are in the case the volume keeps (realpathSync.native, as
+    // state.mjs compares paths, D-20261207-8819), realish where a path does not exist, so still no error drops them
+    const real = (p) => { try { return realpathSync.native(p); } catch { return realish(p); } };
+    const here = real(resolve(cwd)), holds = (r) => (r ? (here + sep).startsWith(real(r) + sep) : !root);
+    if (f?.dir && holds(f.root)) freezeDir = f.dir;
     const s = (await import('./lib/home.mjs')).readHome('debug-scope.json');
-    if (s?.paths?.length && (s.root ?? null) === root) debugScope = s.paths;
+    if (s?.paths?.length && holds(s.root)) debugScope = s.paths;
   } catch { /* no home */ }
   const started = performance.now();
   let r = classify(input, { ...ctx, freezeDir, debugScope, sessionRoot });

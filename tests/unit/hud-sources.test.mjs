@@ -57,7 +57,7 @@ function fsmonitorHook(dir) {
   rmSync(ran);
   return ran;
 }
-// the status line runs by itself, so its git status passes -c core.fsmonitor=false: an agent-written hook never runs under it
+// the status line runs by itself, so its git status passes -c core.fsmonitor= (the empty value): an agent-written hook never runs under it
 test('gitCounts runs no core.fsmonitor hook from .git/config (a plain git status does), and still counts', () => {
   const dir = makeRepo(), ran = fsmonitorHook(dir);
   assert.deepEqual([gitCounts(dir), existsSync(ran)], [{ staged: 0, modified: 0, untracked: 0, ahead: 0, behind: 0 }, false]);

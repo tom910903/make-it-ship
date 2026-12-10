@@ -212,7 +212,8 @@ function autoresearch([sub, name, ...argv], cwd) {
 
 // Process and skill files only: Make It Ship's project files, Claude Code config, skills, agents, hooks, instructions.
 const PROCESS_PATHS = /^(\.make-it-ship\/|\.make-it-ship\.json$|\.claude\/|skills\/|agents\/|hooks\/|CLAUDE\.md$|AGENTS\.md$)/;
-const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+// sm8 (run 20261207-1645-6974): Before, the tournament's worktree add ran an agent-written core.fsmonitor; now off (the empty value, O5)
+const git = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8' });
 const proposalsDir = (cwd) => projectDir(cwd, 'self-improve', 'proposals');
 
 /** M9 r2 N3: every path a patch touches, by git apply's own parser (numstat targets plus rename/copy sources), its

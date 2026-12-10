@@ -128,7 +128,8 @@ function fsmonitorHook(dir) {
   rmSync(ran);
   return ran;
 }
-// mis init (auto-approved with questions and the guard off) proposes the layout, so its git ls-files passes -c core.fsmonitor=false
+// mis init (auto-approved with questions and the guard off) proposes the layout, so its git ls-files passes -c core.fsmonitor=
+// (the empty value)
 test('proposeLayout runs no core.fsmonitor hook from .git/config (a plain git status does), and still lists the tracked entries', () => {
   const dir = makeRepo({ 'README.md': '# demo\n', 'src/a.js': '1\n' }), ran = fsmonitorHook(dir);
   assert.deepEqual([proposeLayout(dir).paths.slice(0, 2), existsSync(ran)], [['README.md', 'src/**'], false]);

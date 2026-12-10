@@ -4,8 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeRepo, write, git } from '../helpers.mjs';
-import { changed3d } from '../../scripts/lib/deps.mjs';
+import { makeRepo, write, git, mis } from '../helpers.mjs';
+import { changed3d, changedManifests } from '../../scripts/lib/deps.mjs';
+import { createRun } from '../../scripts/lib/state.mjs';
 import { treeHash } from '../../scripts/lib/tree-hash.mjs';
 import { verdictContext } from '../../scripts/lib/commands.mjs';
 import { verdict } from '../../scripts/lib/verdict.mjs';
@@ -65,6 +66,18 @@ test('changed3d (review F4): a base commit that is not a commit id (--output=x) 
   assert.deepEqual([ctx.undeclared3d, ctx.undeclared3dError], [[], NOT_ID]);
   assert.ok(verdict(state, ctx).reasons.includes(`the undeclared-3D check could not run (${NOT_ID}): fix the repository, then mis verdict again`));
   assert.equal(existsSync(join(dir, 'x')), false, 'git never read --output=x');
+});
+
+// X9 (run 20261207-1645-6974): Before, changedManifests and changedFiles handed the run's base to git as it was, so a base of --output=x
+// made git diff write the file x; now they refuse a base that is not a commit id with changed3d's error, before git runs
+test('changedManifests and changedFiles (mis report) refuse a base commit that is not a commit id (--output=x): no file x is written', () => {
+  const dir = makeRepo(), NOT_ID = 'base commit "--output=x" is not a commit id';
+  assert.throws(() => changedManifests(dir, '--output=x', treeHash(dir), ['package.json']), { message: NOT_ID });
+  assert.equal(existsSync(join(dir, 'x')), false, 'changedManifests: git never read --output=x');
+  createRun(dir, { input: { kind: 'text', text: 'x' }, baseCommit: '--output=x' });
+  assert.deepEqual(mis(dir, ['report']).err, `mis report: ${NOT_ID}\n`);
+  assert.equal(existsSync(join(dir, 'x')), false, 'changedFiles: git never read --output=x');
+  assert.deepEqual(changedManifests(dir, null, treeHash(dir), ['package.json']), [], 'no base: the empty tree, as before');
 });
 
 test('changed3d (review F4): GIT_LITERAL_PATHSPECS, or GIT_GLOB_PATHSPECS with GIT_NOGLOB_PATHSPECS, in the environment does not change the :(glob,icase) pathspecs', () => {

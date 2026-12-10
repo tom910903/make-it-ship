@@ -134,6 +134,17 @@ test('mis check and mis bench are approved in an active run whose config has the
   assert.ok(allowed(M('check unit'), dir), 'the same text has the hash it started with');
 });
 
+// X11 (run 20261207-1645-6974): the example rule of docs/reference.md, a * in the middle, now keeps the dialog
+test('a user ask rule with a * in the middle, Bash(node * check *), keeps the dialog for mis check in an active run, not for mis bench', () => {
+  const dir = makeRepo({ '.make-it-ship.json': CFG });
+  assert.equal(misCli(dir, ['start', '--input', 'x']).code, 0);
+  assert.ok(allowed(M('check unit'), dir));
+  mkdirSync(join(dir, '.claude'));
+  writeFileSync(join(dir, '.claude', 'settings.local.json'), JSON.stringify({ permissions: { ask: ['Bash(node * check *)'] } }));
+  assert.equal(allowed(M('check unit'), dir), false);
+  assert.ok(allowed(M('bench unit'), dir));
+});
+
 const THREE = ['approve plan', 'approve config', 'init --write'];
 const withConfig = (text, fn) => {
   const cfg = join(process.env.MIS_STATE_HOME, 'config.json');

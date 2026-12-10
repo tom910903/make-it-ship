@@ -4,9 +4,10 @@ import { join as _join } from 'node:path';
 import { reclaimLock } from '../../scripts/lib/state.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, existsSync, readdirSync, utimesSync, mkdirSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
-import { makeRepo, git } from '../helpers.mjs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, utimesSync, mkdirSync, symlinkSync, mkdtempSync, realpathSync, renameSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { makeRepo, git, ROOT } from '../helpers.mjs';
 import { stateRoot, createRun, loadRun, saveState, withLock, canTransition, transition, newRunId, readEvents } from '../../scripts/lib/state.mjs';
 
 test('state root lives in the git common dir, shared by worktrees', () => {
@@ -15,6 +16,98 @@ test('state root lives in the git common dir, shared by worktrees', () => {
   const wt = dir + '-wt';
   git(dir, 'worktree', 'add', '-q', wt);
   assert.equal(stateRoot(wt), join(dir, '.git', 'make-it-ship'));
+});
+
+// L1 (run 20261207-1645-6974): Before, loadRun joined the id the current file (or a caller, such as the MCP trace tool) named to runs/ as it
+// was and took any state there; now only an id of newRunId's form whose state names that same id is a run
+test("L1: loadRun returns no run for an id that is not of newRunId's form or whose state names another run id; RUN_ID is defined once, in state.mjs", async () => {
+  const dir = makeRepo(), other = makeRepo();
+  const run = createRun(dir, { input: { kind: 'text', text: 'x' } }), theirs = createRun(other, { input: { kind: 'text', text: 'y' } });
+  const runs = join(stateRoot(dir), 'runs'), current = join(stateRoot(dir), 'current'), away = relative(runs, theirs.dir);
+  assert.equal(loadRun(dir)?.state.runId, run.state.runId);
+  writeFileSync(current, away);
+  assert.equal(loadRun(dir), null, 'a current file naming a folder of another repository');
+  assert.equal(loadRun(dir, away), null, 'a caller naming it');
+  assert.equal(loadRun(dir, 20261207), null, 'an id that is no string');
+  writeFileSync(current, run.state.runId);
+  writeFileSync(join(run.dir, 'state.json'), JSON.stringify({ ...run.state, runId: '20000101-0000-abcd' }));
+  assert.equal(loadRun(dir), null, 'a state naming another run id');
+  assert.equal(loadRun(dir, run.state.runId), null);
+  const { RUN_ID } = await import('../../scripts/lib/state.mjs');
+  assert.ok(RUN_ID.test(run.state.runId) && !RUN_ID.test(away) && !RUN_ID.test(`${run.state.runId}/x`));
+  for (const f of ['commands.mjs', 'readonly.mjs']) assert.doesNotMatch(readFileSync(join(ROOT, 'scripts', 'lib', f), 'utf8'), /const RUN_ID\b/, f);
+});
+
+// O1 (run 20261207-1645-6974), interview items Q2 and Q9: Before, the state root was whatever git named the common dir, so a commondir file
+// or a .git file that came with an archive or a clone pointed every reader at another repository's run state; now a common dir that git's
+// records prove to be another repository's stops stateRoot (so loadRun and every reader) with an error naming the pointer
+const FOREIGN = 'MIS_FOREIGN_ROOT', CD = 'commondir';
+const tail = "so the run state there is not this checkout's: the pointer belongs to another repository; remove or replace it";
+const viaCommondir = (pointer, common) => `${pointer} points at ${common}, another repository's git directory, ${tail}`;
+const viaOther = (own, admin, other) => `${own} points at ${admin}, the worktree folder of another checkout (${other}), ${tail}`;
+const viaMoved = (own, admin, gone) => `${own} points at ${admin}, the worktree folder of a checkout that no longer exists (${gone}), so the run state there may not be this checkout's: if you moved this worktree yourself, run git worktree repair; otherwise remove or replace the pointer`;
+const [gitMajor, gitMinor] = git(tmpdir(), '--version').match(/(\d+)\.(\d+)/).slice(1).map(Number);
+const CASE_FOLDS = (() => { const d = mkdtempSync(join(tmpdir(), 'mis-case-')); return existsSync(join(dirname(d), basename(d).toUpperCase())); })();
+
+test('O1: a commondir file that points outside its repository\'s worktrees folder stops stateRoot and loadRun with an error naming it, never suggesting git worktree repair', () => {
+  const victim = makeRepo(), a = makeRepo(), b = makeRepo(), common = join(victim, '.git');
+  const run = createRun(victim, { input: { kind: 'text', text: 'theirs' } });
+  writeFileSync(join(a, '.git', CD), `${common}\n`); // the repository's own .git/commondir
+  for (const read of [stateRoot, loadRun]) assert.throws(() => read(a), { code: FOREIGN, message: viaCommondir(join(a, '.git', CD), common) }, read.name);
+  // a git directory of its own beside it: sub/.git with HEAD and commondir, or sub2 with them and no .git in the path
+  for (const [cwd, gd] of [['sub', join('sub', '.git')], ['sub2', 'sub2']]) {
+    mkdirSync(join(b, gd), { recursive: true });
+    writeFileSync(join(b, gd, 'HEAD'), 'ref: refs/heads/main\n');
+    writeFileSync(join(b, gd, CD), `${common}\n`);
+    assert.throws(() => stateRoot(join(b, cwd)), { code: FOREIGN, message: viaCommondir(join(b, gd, CD), common) }, cwd);
+  }
+  assert.equal(loadRun(victim).state.runId, run.state.runId, 'the repository it names reads its own run as before');
+});
+
+test('O1: a .git file naming the worktree folder of another checkout is refused naming it; when that checkout no longer exists (moved by hand) the error suggests git worktree repair, which fixes it', () => {
+  const victim = makeRepo(), wt = `${victim}-wt`, moved = `${victim}-moved`;
+  git(victim, 'worktree', 'add', '-q', wt);
+  git(victim, 'worktree', 'add', '-q', moved);
+  const a = realpathSync(mkdtempSync(join(tmpdir(), 'mis-test-'))), admin = join(victim, '.git', 'worktrees', basename(wt));
+  writeFileSync(join(a, '.git'), `gitdir: ${admin}\n`);
+  assert.throws(() => stateRoot(a), { code: FOREIGN, message: viaOther(join(a, '.git'), admin, join(wt, '.git')) });
+  assert.equal(stateRoot(wt), join(victim, '.git', 'make-it-ship'), 'the checkout it names keeps its state root');
+  renameSync(moved, `${moved}2`);
+  const admin2 = join(victim, '.git', 'worktrees', basename(moved));
+  assert.throws(() => loadRun(`${moved}2`), { code: FOREIGN, message: viaMoved(join(`${moved}2`, '.git'), admin2, join(moved, '.git')) });
+  git(`${moved}2`, 'worktree', 'repair');
+  assert.equal(stateRoot(`${moved}2`), join(victim, '.git', 'make-it-ship'), 'after git worktree repair');
+});
+
+test('O1: regular layouts keep their state root: a submodule, --separate-git-dir, a bare repository and its linked worktree, and a session inside a git directory', () => {
+  const sup = makeRepo(), sub = makeRepo();
+  git(sup, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'sm');
+  assert.equal(stateRoot(join(sup, 'sm')), join(sup, '.git', 'modules', 'sm', 'make-it-ship'));
+  const holder = realpathSync(mkdtempSync(join(tmpdir(), 'mis-test-'))), sep = join(holder, 'work');
+  git(holder, 'init', '-q', '--separate-git-dir', join(holder, 'r.git'), sep);
+  assert.equal(stateRoot(sep), join(holder, 'r.git', 'make-it-ship'));
+  git(holder, 'clone', '-q', '--bare', sub, 'b.git');
+  git(join(holder, 'b.git'), 'worktree', 'add', '-q', join(holder, 'bwt'));
+  for (const d of [join(holder, 'b.git'), join(holder, 'bwt')]) assert.equal(stateRoot(d), join(holder, 'b.git', 'make-it-ship'), d);
+  const wt = `${sup}-wt`;
+  git(sup, 'worktree', 'add', '-q', wt);
+  for (const d of [join(sup, '.git'), join(sup, '.git', 'worktrees', basename(wt))]) assert.equal(stateRoot(d), join(sup, '.git', 'make-it-ship'), d);
+});
+
+test('O1: a linked worktree whose gitdir is relative (worktree.useRelativePaths) keeps its state root', { skip: (gitMajor < 2 || (gitMajor === 2 && gitMinor < 48)) && 'worktree.useRelativePaths needs git 2.48' }, () => {
+  const dir = makeRepo(), wt = `${dir}-rel`;
+  git(dir, '-c', 'worktree.useRelativePaths=true', 'worktree', 'add', '-q', wt);
+  assert.ok(!isAbsolute(readFileSync(join(dir, '.git', 'worktrees', basename(wt), 'gitdir'), 'utf8').trim()), 'git wrote a relative gitdir');
+  assert.equal(stateRoot(wt), join(dir, '.git', 'make-it-ship'));
+});
+
+// O1, decision D-20261207-8819 (R3-m2): paths are compared by realpathSync.native, which gives the case the volume keeps
+test('O1: a worktree whose recorded path differs from its folder only in case keeps its state root', { skip: !CASE_FOLDS && 'a case-sensitive volume' }, () => {
+  const dir = makeRepo(), wt = `${dir}-case`, admin = join(dir, '.git', 'worktrees', basename(wt));
+  git(dir, 'worktree', 'add', '-q', wt);
+  const other = join(dirname(wt), basename(wt).toUpperCase());
+  writeFileSync(join(admin, 'gitdir'), `${join(other, '.git')}\n`);
+  for (const d of [wt, other]) assert.equal(stateRoot(d), join(dir, '.git', 'make-it-ship'), d);
 });
 
 test('G16: stateRoot and loadRun find the run from a cwd through an in-repo directory link of another depth than its target', () => {

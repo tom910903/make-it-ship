@@ -2,7 +2,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { rmSync, existsSync, mkdtempSync, realpathSync, writeFileSync, symlinkSync } from 'node:fs';
+import { rmSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, mis, git } from '../helpers.mjs';
@@ -39,6 +39,35 @@ test('feature and issue sessions: own worktree and branch, listed, removed (bran
   assert.ok(!existsSync(f.path));
   assert.equal(git(dir, 'branch', '--list', 'feature/login-page').trim(), 'feature/login-page', 'branch kept');
   assert.match(mis(dir, ['session', 'remove', 'nope'], { env }).err, /no session/);
+});
+
+// O1 (run 20261207-1645-6974): Before, mis session create read the common dir itself, so in a repository whose .git/commondir names another
+// repository's git directory it wrote that repository's info/exclude and added the worktree and its branch there; now it stops with the
+// state-root error naming the pointer, before any write
+test("session create in a repository whose commondir is another repository's stops, naming the pointer; nothing is written there", () => {
+  const victim = makeRepo(), dir = makeRepo(), common = join(victim, '.git'), exclude = join(common, 'info', 'exclude');
+  writeFileSync(join(dir, '.git', 'commondir'), `${common}\n`);
+  const theirs = () => [existsSync(exclude) ? readFileSync(exclude, 'utf8') : null, git(victim, 'branch', '--list')], before = theirs();
+  const tail = "so the run state there is not this checkout's: the pointer belongs to another repository; remove or replace it";
+  const r = mis(dir, ['session', 'create', 'feature', 'x'], { env });
+  assert.deepEqual([r.code, r.err], [1, `mis session: ${join(dir, '.git', 'commondir')} points at ${common}, another repository's git directory, ${tail}\n`]);
+  assert.deepEqual(theirs(), before, "that repository's info/exclude and branches are unchanged");
+  assert.deepEqual([existsSync(join(common, 'worktrees')), existsSync(join(dir, '.worktrees'))], [false, false], 'no worktree added');
+});
+
+// O1 (run 20261207-1645-6974), the leftover of session create's case: Before, mis session list and remove read git worktree list as it
+// was, so there they listed the other repository's worktrees and removed one of them (git deleting its folder under that repository's
+// worktrees/); now both stop with the same state-root error first
+test("session list and remove in a repository whose commondir is another repository's stop, naming the pointer; its worktree stays", () => {
+  const victim = makeRepo(), dir = makeRepo(), common = join(victim, '.git'), wt = join(dir, '.worktrees', 'feat-x');
+  git(victim, 'worktree', 'add', '-q', '-b', 'feature/x', wt); // that repository's worktree, where this one keeps its sessions
+  writeFileSync(join(dir, '.git', 'commondir'), `${common}\n`);
+  const tail = "so the run state there is not this checkout's: the pointer belongs to another repository; remove or replace it";
+  for (const args of [['list'], ['remove', 'feat-x']]) {
+    const r = mis(dir, ['session', ...args], { env });
+    assert.deepEqual([r.code, r.err], [1, `mis session: ${join(dir, '.git', 'commondir')} points at ${common}, another repository's git directory, ${tail}\n`], args[0]);
+  }
+  assert.deepEqual([existsSync(join(common, 'worktrees', 'feat-x')), existsSync(join(wt, 'README.md'))], [true, true], "that repository's worktree is unchanged");
 });
 
 test('pr session fetches refs/pull/<n>/head from the remote (a git read) into a review branch', () => {

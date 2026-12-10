@@ -14,7 +14,7 @@ export const DEFAULT_DOCS = { human: 'docs', ai: '.ai', languages: ['en', 'ko'] 
 /** `mis init` proposal: each tracked top-level entry (`dir/**` or the file), then the doc folders and the files MIS writes. */
 export function proposeLayout(root) {
   // fsmonitor off (run L r4 §2 (c), run 20261203-2004-2df0): mis init --write runs with no prompt while questions and the guard are off
-  const tops = execFileSync('git', ['-c', 'core.fsmonitor=false', 'ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\0').filter(Boolean)
+  const tops = execFileSync('git', ['-c', 'core.fsmonitor=', 'ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).split('\0').filter(Boolean)
     .map((f) => (f.includes('/') ? `${f.split('/')[0]}/**` : f));
   const extra = [`${DEFAULT_DOCS.ai}/**`, `${DEFAULT_DOCS.human}/**`, CONFIG_FILE, '.make-it-ship/**', 'CLAUDE.md', 'AGENTS.md'];
   return { paths: [...new Set([...[...new Set(tops)].sort(), ...extra])], docs: { ...DEFAULT_DOCS } };
@@ -142,7 +142,8 @@ const SKELETONS = {
   decisions: () => '# Decisions\n\nOne line per decision, newest last: `YYYY-MM-DD — decision — why`.\n',
 };
 
-const files = (root) => execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+// sm8 (run 20261207-1645-6974): Before, mis layout ran an agent-written core.fsmonitor; now off (the empty value, O5)
+const files = (root) => execFileSync('git', ['-c', 'core.fsmonitor=', 'ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
   .split('\0').filter((f) => f && existsSync(join(root, f))).sort(); // deleted-but-tracked files are gone
 
 const lexists = (p) => { try { lstatSync(p); return true; } catch { return false; } };

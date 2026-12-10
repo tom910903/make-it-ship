@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseShell, commandsOf } from '../../scripts/lib/shell.mjs';
-import { classify, WORK_BUDGET } from '../../scripts/lib/policy.mjs';
+import { classify, denyScan, WORK_BUDGET } from '../../scripts/lib/policy.mjs';
 
 const argvs = (src) => parseShell(src).commands.map((c) => c.argv);
 
@@ -148,6 +148,31 @@ test('a heredoc delimiter with quotes or a backslash in its word ends the body w
   assert.deepEqual(got, forms.map(([form]) => [form, [['cat'], push.split(' ')], decide(push)]));
 });
 
+// qO2 (run 20261207-1645-6974): Before, <\⏎<EOF was read as two input redirects and <<$'EOF' and <<$"EOF" as the delimiter $EOF, so the
+// body's ' (or a body that never ended) hid the push after it; now a \⏎ between the <s or between $ and its quote is dropped and $'…' is
+// decoded, as bash and zsh do. bash ends <<$"EOF" at EOF and zsh (the Bash tool's shell on macOS) at $EOF, and <<$$'EOF' at $$EOF and
+// $EOF (bash pairs $$ first), so the commands of both readings are seen; <\⏎<\⏎< stays a here-string, and a $" that is no such delimiter
+// adds no second reading
+test('qO2: a heredoc whose << is split by a line continuation or whose delimiter is $\'…\' or $"…" ends where bash and zsh end it, and the push after it is seen', () => {
+  const push = 'git push --force origin main', P = push.split(' ');
+  for (const [op, end = 'EOF'] of [['<\\\n<EOF'], ['<\\\n<\\\n-EOF'], ["<<$'EOF'"], ["<<$'E\\x4fF'"], ["<<$\\\n'EOF'"], ["<<$'E\\'F'", "E'F"],
+    ['<<$$"EOF"', '$$EOF'], ["<<$$$'EOF'", '$$EOF']]) {
+    const src = `cat ${op}\nit's\n${end}\n${push}`;
+    assert.deepEqual([argvs(src), parseShell(src).commands[0].heredoc, decide(src)], [[['cat'], P], "it's", 'deny'], src);
+    assert.ok(denyScan(src, 'feature'), `the error-path scan agrees: ${src}`);
+  }
+  // a line between the two ends is a command in one reading and body in the other, so a ' there swallows the push in one of them
+  for (const src of [`cat <<$"EOF"\nit's\nEOF\n${push}`, `cat <<$\\\n"EOF"\nit's\nEOF\n${push}`, `cat <<$"EOF"\n$EOF\nit's\nEOF\n${push}`,
+    `cat <<$"EOF"\nx\n$EOF\n${push}\nEOF`, `cat <<$"EOF"\nEOF\nit's\n$EOF\n${push}`, `cat <<$$'EOF'\nit's\n$$EOF\n${push}`,
+    `cat <<$\\\n$'EOF'\nit's\n$$EOF\n${push}`, `cat <<$$'EOF'\nx\n$$EOF\nit's\n$EOF\n${push}`]) {
+    assert.ok(argvs(src).some((a) => a.join(' ') === push), src);
+    assert.deepEqual([decide(src), Boolean(denyScan(src, 'feature'))], ['deny', true], src);
+  }
+  const here = `cat <\\\n<\\\n< word\n${push}`;
+  assert.deepEqual([argvs(here), parseShell(here).commands[0].inputs, decide(here)], [[['cat'], P], ['word'], 'deny'], 'a here-string');
+  assert.deepEqual(argvs(`grep "a$" f\ncat <<'X'\n{"p":"^a$"}\nX`), [['grep', 'a$', 'f'], ['cat']], 'one reading without a <<$"…" delimiter');
+});
+
 const MORE_WRAPPERS = ['xargs ', 'xargs -n 1 '];
 const MORE_CONTAINERS = [(c) => `echo start # note: careful\n${c}`, (c) => `bash -o pipefail -c '${c}'`, (c) => `bash <<'EOF'\n${c}\nEOF`];
 for (const [cmd, want] of CASES) {
@@ -228,4 +253,32 @@ test('run L Q21: input redirect targets are listed in inputs as well, through sh
   assert.deepEqual(io("sh -c 'tr x y < a > a'"), [['tr', ['a', 'a'], ['a']], ['sh', [], []]]);
   assert.deepEqual(io('f(){ cat < a; }; f').filter(([n]) => n === 'cat'), [['cat', ['a'], ['a']], ['cat', ['a'], ['a']], ['cat', ['a'], ['a']]]);
   assert.deepEqual(io('< a'), [[':', ['a'], ['a']]]);
+});
+
+// U1 r2 (run 20261207-1645-6974, review round 2): Before, a sh -c, eval or function body nested past five levels and a $( ) or backtick
+// past nine were left unread with no trace, so the guard passed what lay deeper; now deep says so (policy.mjs cuts its classification
+// short on it). A call through command and an alias that names itself are no recursion (bash looks up no function and no alias there):
+// deep stays false and the body is read once
+test('U1 r2: commandsOf and parseShell say deep when they leave a body nested past their levels unread; a call through command and a self-named alias are no recursion', () => {
+  const evals = (n) => `${'eval '.repeat(n)}echo ok`, subs = (n) => `echo ${'$('.repeat(n)}echo ok${')'.repeat(n)}`;
+  assert.deepEqual([5, 6].map((n) => commandsOf(evals(n)).deep), [false, true]);
+  assert.deepEqual([9, 10].map((n) => [parseShell(subs(n)).deep, commandsOf(subs(n)).deep]), [[false, false], [true, true]]);
+  assert.deepEqual([commandsOf('f(){ f; }; f').deep, commandsOf("sh -c 'f(){ f; }; f'").deep], [true, true]);
+  const read = (src) => { const r = commandsOf(src); return [r.deep, r.commands.map((c) => c.argv.join(' '))]; };
+  assert.deepEqual(read('ls(){ command ls "$@"; }; ls -la'), [false, ['ls', 'ls', 'ls $@', 'ls -la', 'ls -la']]);
+  assert.deepEqual(read("alias ls='ls -G'; ls x"), [false, ['alias ls=ls -G', 'ls x', 'ls -G x']]);
+});
+
+// S10-S12 r10 (run 20261207-1645-6974, review round 10): the parser's three rewrites read as before (each value is what b80f68fa gives): nested
+// and unclosed definitions of both kinds keep their bodies (a body skips where a later one of its kind ended), quotes in a body still hide its
+// braces, a backtick pair that runs past the last ) of a double-quoted word keeps its text, a $( with no ) after it reads nothing, and each
+// heredoc goes to its own command. The timed forms are in policy.test.mjs
+test('S10-S12 r10: function definitions, a double-quoted word\'s $( and backticks and heredoc owners read as before the rewrites', () => {
+  const read = (s) => { const p = parseShell(s); return [p.commands.map((c) => (c.heredoc === undefined ? c.argv : [...c.argv, `<<${c.heredoc}`])), [...p.functions]]; };
+  assert.deepEqual(read('f(){ g(){ echo in; }; echo out; }; f'), [[['f'], ['g'], ['echo', 'in'], ['echo', 'out'], ['f']], [['f', ' g(){ echo in; }; echo out; '], ['g', ' echo in; ']]]);
+  assert.deepEqual(read('f(){ g(){ echo x'), [[['f'], ['g'], ['echo', 'x']], [['f', ' g(){ echo x'], ['g', ' echo x']]]);
+  assert.deepEqual(read("f(){ echo '}'; g() ( h(){ :; } ); }"), [[['f'], ['echo', '}'], ['g'], ['h'], [':']], [['f', " echo '}'; g() ( h(){ :; } ); "], ['g', ' h(){ :; } '], ['h', ' :; ']]]);
+  assert.deepEqual(read('echo "`a $(b)` c `d"'), [[['b'], ['a', '$(…)'], ['echo', '`a $(b)` c `d']], []]);
+  assert.deepEqual(read('echo "$(a) $($( x"'), [[['a'], ['echo', '$(a) $($( x']], []]);
+  assert.deepEqual(read('cat <<A; cmd2 <<B\na\nA\nb\nB\nls'), [[['cat', '<<a'], ['cmd2', '<<b'], ['ls']], []]);
 });
