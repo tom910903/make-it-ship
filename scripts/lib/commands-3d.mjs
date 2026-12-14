@@ -14,7 +14,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bool, fail, flag, which } from './cli-util.mjs';
-import { ASSET_KINDS, arEntries, checkAssets, extOf, inspectGltf } from './model3d.mjs';
+import { ASSET_KINDS, LINK_KINDS, arEntries, checkAssets, extOf, inspectGltf } from './model3d.mjs';
 import { runTree } from './proc.mjs';
 import { repoRoot } from './tree-hash.mjs';
 
@@ -84,12 +84,11 @@ function assets(args, cwd) {
   return r;
 }
 
-// G4 (run 20261202-1705-e7f4), mis 3d ar: the files it scans, the ones it skips (by repository-relative path only, so a clone under
-// ~/test is still read), and the file kinds T1 (arEntries) lets each link attribute name: a link of another kind has T1's error, which
-// stands, so it is not checked again.
+// G4 (run 20261202-1705-e7f4), mis 3d ar: the files it scans and the ones it skips (by repository-relative path only, so a clone under
+// ~/test is still read). A link of a file kind its attribute may not name (LINK_KINDS) has T1's (arEntries') error, which stands, so it
+// is not checked again; M7 (run 20261211-1105-e734): Before, that table was repeated here; now it is model3d.mjs's, which arEntries reads.
 const AR_FILES = /\.(?:html?|jsx?|mjs|tsx?|vue|svelte|astro|kt|java)$/i, MB = 1024 * 1024;
 const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'fixtures', '__fixtures__', 'spec', 'androidTest']), MARKERS = /model-viewer|rel=["']ar["']|scene-viewer/i;
-const KINDS = { src: ['glb', 'gltf'], 'ios-src': ['usdz'], href: ['usdz', 'reality'], file: ['glb', 'gltf'] };
 const SERVED = "served only if the site serves that directory or the build copies it, as Angular's assets are";
 // no literal Quick Look tag in this message: arEntries reads tags in JS strings too, so mis 3d ar would list this file as an entry
 const NO_ENTRY = 'no AR entry point: no <model-viewer> with ar, no AR Quick Look link (an <a> whose rel holds ar) and no Scene Viewer intent or URL in the files scanned';
@@ -220,7 +219,7 @@ function ar(args, cwd) {
       for (const l of links) {
         if (l.notRead) { unread(line, l, l.notRead); continue; }
         const x = extOf(l.path);
-        if (!KINDS[l.attr.toLowerCase()].includes(x)) { checked.push({ ...l, match: null, result: 'not checked: its file kind is wrong (see errors)' }); continue; }
+        if (!LINK_KINDS[l.attr.toLowerCase()].includes(x)) { checked.push({ ...l, match: null, result: 'not checked: its file kind is wrong (see errors)' }); continue; }
         const at = locate(root, s.disk, l.path, kind === 'scene-viewer');
         if (at.notRead) { unread(line, l, at.notRead); continue; }
         if (at.error) {
@@ -273,10 +272,14 @@ function snapshot(dir, files = new Map()) {
   return files;
 }
 
-/** The files under --out after a run, { after }, or with no files the error listing it, { after, unlisted } (the run removed it or put a
- *  file there). X5 (run 20261207-1645-6974): Before, that error was swallowed as no outputs; now blender and godot movie report it. */
-function listOut(dir) {
-  try { return { after: snapshot(dir) }; } catch (e) { return { after: new Map(), unlisted: `could not list the outputs: ${e.message}` }; }
+/** The outputs of a run, the files under --out that are new or whose mtime or size changed since before (its snapshot), sorted, { outputs },
+ *  or with no files the error listing it, { outputs: [], unlisted } (the run removed it or put a file there). X5 (run 20261207-1645-6974):
+ *  Before, that error was swallowed as no outputs; now blender and godot movie report it. N9 (run 20261211-1105-e734): Before, each of them
+ *  compared the listing with its snapshot in its own copy of one line; now this collects the outputs for both. */
+function collectOutputs(dir, before) {
+  let after;
+  try { after = snapshot(dir); } catch (e) { return { outputs: [], unlisted: `could not list the outputs: ${e.message}` }; }
+  return { outputs: [...after].filter(([f, s]) => before.get(f)?.mtimeMs !== s.mtimeMs || before.get(f)?.size !== s.size).map(([f]) => f).sort() };
 }
 
 /** The script runs only from inside the repository: its real path (symlinks resolved, a dangling one refused, as inRepo in
@@ -302,8 +305,7 @@ async function blender(argv, cwd) {
   const dir = outDir(cwd, out), before = snapshot(dir);
   // review F2: setTimeout holds at most 2^31-1 ms (about 24.8 days); a longer --timeout, Infinity too, fired after 1 ms
   const r = await runTree([exe, '--background', '--factory-startup', '--python-exit-code', '1', '--python', real, '--', '--out', dir, ...pass], { cwd, timeoutMs: Math.min(secs * 1000, 2 ** 31 - 1) });
-  const { after, unlisted } = listOut(dir);
-  const outputs = [...after].filter(([f, s]) => before.get(f)?.mtimeMs !== s.mtimeMs || before.get(f)?.size !== s.size).map(([f]) => f).sort();
+  const { outputs, unlisted } = collectOutputs(dir, before);
   const usd = which('usdchecker'), inspected = outputs.filter((f) => GLTF.test(f) || (usd && USD.test(f))).map((f) => {
     try { return inspect([f], cwd); } catch (e) { return { file: f, ok: false, errors: [e.message] }; } // usdcheck's fail() too
   });
@@ -351,16 +353,15 @@ async function godot(argv, cwd) {
   const resScript = !movie && res('--script', script), resScene = scene !== undefined && res('--scene', scene);
   const exe = which('godot') ?? (existsSync(GODOT_APP) ? GODOT_APP : null);
   if (!exe) fail(`BLOCKED: Godot is not installed (no godot on PATH, no ${GODOT_APP}). Suggest installing it: brew install --cask godot, or the download from godotengine.org; the user decides through Claude Code's permissions. If they decline, the plan marks the Godot checks blocked: Godot not installed and the report says so`);
-  let dir, before, listed = { after: new Map() };
+  let dir, before;
   if (movie) { dir = outDir(cwd, out); before = snapshot(dir); }
   const user = pass.length ? ['--', ...pass] : [];
   const cmd = movie ? [exe, '--path', proj, '--write-movie', join(dir, 'frame.png'), '--quit-after', String(frames), ...(resScene ? ['--scene', resScene] : []), ...user]
     : [exe, '--headless', '--path', proj, '--script', resScript, ...user];
   const r = await runTree(cmd, { cwd, timeoutMs: Math.min(secs * 1000, 2 ** 31 - 1) }); // blender's review F2: setTimeout's ceiling
-  if (movie) listed = listOut(dir);
-  const outputs = [...listed.after].filter(([f, s]) => before.get(f)?.mtimeMs !== s.mtimeMs || before.get(f)?.size !== s.size).map(([f]) => f).sort();
+  const { outputs, unlisted } = movie ? collectOutputs(dir, before) : {};
   const reason = r.error?.code === 'ETIMEDOUT' ? `timed out after ${secs} s` : r.error ? `could not run ${exe}: ${r.error.message}`
-    : r.status !== 0 ? `Godot exited with ${r.status ?? r.signal}` : listed.unlisted ?? (movie && !outputs.some((f) => /\.png$/i.test(f)) ? `no new or changed .png under ${dir}` : null);
+    : r.status !== 0 ? `Godot exited with ${r.status ?? r.signal}` : unlisted ?? (movie && !outputs.some((f) => /\.png$/i.test(f)) ? `no new or changed .png under ${dir}` : null);
   if (reason) process.exitCode = 1;
   return { ok: !reason, reason, exitCode: r.status, ...(movie && { outputs }), stdout: r.stdout, stderr: r.stderr };
 }

@@ -9,10 +9,16 @@ const real = (p) => { try { return realpathSync.native(p); } catch { return null
 
 // git prints the common dir relative to the real directory (G16): --path-format=absolute needs git 2.31, and an older git echoes it
 export function stateRoot(cwd) {
-  const here = realpathSync(cwd), both = git(cwd, 'rev-parse', '--git-dir', '--git-common-dir').split('\n');
+  const here = realpathSync(cwd);
+  // stateRoot (run 20261211-1105-e734): Before, a linked worktree spawned git twice (these dirs, then ownCommon's --show-toplevel); now one
+  // rev-parse names all three. With no work tree (a bare repository, inside .git) it fails after naming the two dirs, and the two-dir call
+  // follows as before; outside a repository it names nothing, and its error is the one stateRoot throws, as the two-dir call's was
+  let three = [];
+  try { three = git(cwd, 'rev-parse', '--git-dir', '--git-common-dir', '--show-toplevel').split('\n'); } catch (e) { if (!e.stdout) throw e; }
+  const both = three.length === 3 ? three.slice(0, 2) : git(cwd, 'rev-parse', '--git-dir', '--git-common-dir').split('\n');
   // a path holding a newline: one call each
   const [gitDir, common] = (both.length === 2 ? both : [git(cwd, 'rev-parse', '--git-dir'), git(cwd, 'rev-parse', '--git-common-dir')]).map((p) => resolve(here, p));
-  ownCommon(cwd, here, gitDir, common);
+  ownCommon(cwd, here, gitDir, common, three.length === 3 ? three[2] : null);
   return join(common, 'make-it-ship');
 }
 
@@ -23,7 +29,7 @@ export function stateRoot(cwd) {
 // shortcut: a .git file pointing straight at another repository's .git passes as --separate-git-dir, check it too if git ever records
 // which repository a separate git dir belongs to (today nothing tells them apart; the reference names this limit).
 export const FOREIGN_ROOT = 'MIS_FOREIGN_ROOT';
-function ownCommon(cwd, here, gitDir, common) {
+function ownCommon(cwd, here, gitDir, common, top) {
   const g = realpathSync.native(gitDir), c = realpathSync.native(common);
   if (g === c) return; // a repository, a submodule, --separate-git-dir, a bare repository
   const refuse = (msg) => { throw Object.assign(new Error(msg), { code: FOREIGN_ROOT }); };
@@ -32,7 +38,7 @@ function ownCommon(cwd, here, gitDir, common) {
   if (dirname(g) !== real(join(c, 'worktrees'))) refuse(`${join(gitDir, 'commondir')} points at ${common}, another repository's git directory, ${tail}`);
   if ((realpathSync.native(here) + sep).startsWith(g + sep)) return; // inside that folder of the common dir itself: no checkout to compare
   // its gitdir file names the .git file of the checkout it belongs to (with worktree.useRelativePaths relative to that folder)
-  const own = join(git(cwd, 'rev-parse', '--show-toplevel'), '.git');
+  const own = join(top ?? git(cwd, 'rev-parse', '--show-toplevel'), '.git');
   let back = null; try { back = resolve(g, readFileSync(join(g, 'gitdir'), 'utf8').trim()); } catch { /* none: as a checkout gone */ }
   const target = back && real(back);
   if (target === realpathSync.native(own)) return;
@@ -127,7 +133,9 @@ export function saveState(run, ev) {
 export function readEvents(run) {
   const f = join(run.dir, 'events.jsonl');
   if (!existsSync(f)) return [];
-  return readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  // X8 r0 (run 20261211-1105-e734): Before, a line that is not JSON (a torn last append) threw, and mis report now reads the events; now
+  // such a line is skipped and the others are kept
+  return readFileSync(f, 'utf8').split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 }
 
 export const pidAlive = (pid) => {

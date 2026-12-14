@@ -313,6 +313,11 @@ function children(c, html) {
   }
 }
 
+/** The file kinds (extensions) each AR link attribute may name, by the attribute's name in lower case: model-viewer's src and ios-src, a
+ *  Quick Look link's href and a Scene Viewer file=. M7 (run 20261211-1105-e734): Before, commands-3d.mjs repeated them in a table of its
+ *  own; now arEntries and mis 3d ar both read this one. */
+export const LINK_KINDS = { src: ['glb', 'gltf'], 'ios-src': ['usdz'], href: ['usdz', 'reality'], file: ['glb', 'gltf'] };
+
 /**
  * { entries: [{ line, kind, links }], errors: [{ line, message }], warnings: [{ line, message }] } of the text of file (its name picks
  * the rules: .html/.htm, .kt, .java, else web code), each in line order (1-based, where the tag or URL starts). kind: model-viewer (with
@@ -359,13 +364,13 @@ export function arEntries(text, file) {
     const [on, src, ios, modes] = ['ar', 'src', 'ios-src', 'ar-modes'].map((n) => get(tag, n)), off = [ios && 'ios-src', modes && 'ar-modes'].filter(Boolean);
     if (!on) { if (off.length) warn(line, `model-viewer has ${off.join(' and ')} but no ar attribute: AR is off (model-viewer 0.10.0 and later need ar)`); continue; }
     const links = [];
-    if (src) links.push(link(line, 'model-viewer', src, ['glb', 'gltf'], 'a .glb or .gltf file'));
+    if (src) links.push(link(line, 'model-viewer', src, LINK_KINDS.src, 'a .glb or .gltf file'));
     else if (bound(tag)) links.push({ attr: 'src', notRead: 'no literal src: the tag has a binding or spread' });
     else if (scripted ??= /\.src\s*=(?!=)|setAttribute\(\s*['"`]src['"`]/.test(t)) {
       warn(line, 'model-viewer has ar but no src; a script in this file sets src, so it is not checked');
       links.push({ attr: 'src', notRead: 'no src attribute: a script sets it' });
     } else err(line, 'model-viewer has ar but no src');
-    if (ios) links.push(link(line, 'model-viewer', ios, ['usdz'], 'a .usdz file'));
+    if (ios) links.push(link(line, 'model-viewer', ios, LINK_KINDS['ios-src'], 'a .usdz file'));
     if (modes && !dynamic(modes)) {
       const tokens = (modes.value ?? '').split(/\s+/).filter(Boolean);
       for (const x of tokens.filter((y) => !['webxr', 'scene-viewer', 'quick-look'].includes(y))) warn(line, `model-viewer ar-modes token "${x}" is not webxr, scene-viewer or quick-look, the values modelviewer.dev documents`);
@@ -384,7 +389,7 @@ export function arEntries(text, file) {
     if (!web) return err(line, `Scene Viewer file= "${value}" is not an absolute https URL (Scene Viewer loads files over HTTPS, and an intent has no base URL)`), { attr: 'file', value, notRead: NO_HTTPS };
     const [path, bad2] = decode(url.slice(web[0].length).split(/[?#]/)[0]);
     if (bad2) return fail(bad2);
-    if (!['gltf', 'glb'].includes(extOf(path))) err(line, `Scene Viewer file= "${value}" is not a .gltf or .glb file`);
+    if (!LINK_KINDS.file.includes(extOf(path))) err(line, `Scene Viewer file= "${value}" is not a .gltf or .glb file`);
     return { attr: 'file', value, path };
   };
   /** The Scene Viewer entry of url (&amp; decoded first) at line. code: a string in code, where a URL without file= or with an empty one
@@ -429,7 +434,7 @@ export function arEntries(text, file) {
       sceneViewer(v.trim(), lineOf(start), false);
     }
     if (m[1] || !rel || dynamic(rel) || !(rel.value ?? '').toLowerCase().split(/\s+/).includes('ar')) continue; // an <area> is no Quick Look link
-    const links = [href ? link(line, 'Quick Look', href, ['usdz', 'reality'], 'a .usdz or .reality file')
+    const links = [href ? link(line, 'Quick Look', href, LINK_KINDS.href, 'a .usdz or .reality file')
       : { attr: 'href', notRead: bound(tag) ? 'no literal href: the tag has a binding or spread' : 'the link has no href' }];
     // the content ends at the first </a> or <a at or after the tag's end, as an HTML parser closes an open <a> where another <a> (not an
     // <area>) starts (each link reading on to the end of the file was quadratic); JSX and Vue nest that <a>, so there it is a child

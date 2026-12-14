@@ -412,8 +412,8 @@ test('mis 3d assets runs no core.fsmonitor hook from .git/config (a plain git st
 
 // G3 (run 20261130-1619-aa53): mis 3d blender. The blender is a fake, a node script first on PATH (never a real Blender): it records its
 // argv and does what its script asks (JSON here): print stdout and stderr, start a child that sleeps (both pids to a file), wait, then
-// write files under --out (base64, with a given mtime if asked), remove --out if asked, and exit with a code. Repositories and outputs
-// are temp ones; the no-Blender PATH holds only git.
+// write files under --out (base64, with a given mtime if asked), remove --out if asked, and exit with a code, or end by a signal if
+// asked (N7). Repositories and outputs are temp ones; the no-Blender PATH holds only git.
 const py = (s) => JSON.stringify(s), b64 = (b) => b.toString('base64');
 const TWO = glb(edit((j) => { j.buffers[0].byteLength = j.bufferViews[0].byteLength = 72; j.accessors[0].count = 6; }), Buffer.concat([POS, POS])); // 2 triangles
 const FLAGS = ['--background', '--factory-startup', '--python-exit-code', '1', '--python'];
@@ -431,6 +431,7 @@ setTimeout(() => {
     if (s.mtime) fs.utimesSync(join(out, f), new Date(s.mtime), new Date(s.mtime));
   }
   if (s.rmOut) fs.rmSync(out, { recursive: true, force: true });
+  if (s.signal) process.kill(process.pid, s.signal);
   process.exitCode = s.exit ?? 0;
 }, s.wait ?? 0);
 `, { mode: 0o755 });
@@ -626,7 +627,8 @@ test('mis 3d blender: an exit-0 run whose script removed --out reports the error
 // and does what a JSON file asks, the one --script names (res:// under --path) in test mode, --scene's in movie mode or movie.json in the
 // project without one: print stdout and stderr (and its cwd if asked), start a child that sleeps (both pids to a file), wait, then write
 // that many frames (frame00000000.png on, any bytes) and frame.wav, and any other files, next to --write-movie's path, remove that
-// folder if asked (X5), and exit with a code. Repositories and outputs are temp ones; the no-Godot PATH holds only git.
+// folder if asked (X5), and exit with a code, or end by a signal if asked (N7). Repositories and outputs are temp ones; the no-Godot PATH
+// holds only git.
 const gd = py; // a stub script or scene is JSON, as fakeBlender's .py files are
 function fakeGodot(h) {
   const log = join(h.home, 'godot.log');
@@ -641,6 +643,7 @@ setTimeout(() => {
   if (s.frames) fs.writeFileSync(movie.replace(/\\.png$/, '.wav'), 'wav');
   for (const [f, c] of Object.entries(s.write ?? {})) fs.writeFileSync(join(dirname(movie), f), c);
   if (s.rmOut) fs.rmSync(dirname(movie), { recursive: true, force: true });
+  if (s.signal) process.kill(process.pid, s.signal);
   process.exitCode = s.exit ?? 0;
 }, s.wait ?? 0);
 `, { mode: 0o755 });
@@ -716,6 +719,21 @@ test('mis 3d godot movie: an exit-0 run whose game removed --out reports the err
   const repo = makeRepo({ 'game/project.godot': '', 'game/movie.json': gd({ frames: 1, rmOut: true }) }), out = join(tmp(), 'frames');
   const r = godot(repo, h, 'movie', 'game', '--out', out);
   assert.deepEqual([r.code, r.json], [1, { ok: false, reason: `could not list the outputs: ENOENT: no such file or directory, scandir '${out}'`, exitCode: 0, outputs: [], stdout: '', stderr: '' }], r.err);
+});
+
+// N7 (run 20261211-1105-e734): Before, no test ended blender or godot by a signal; now the fakes' signal option ends each by one after
+// its work, and each command reports that signal as the exit, with exitCode null and the files written before still collected
+test('N7 mis 3d blender, godot test and godot movie: a run ended by a signal is ok: false with "exited with <signal>" and exitCode null (exit 1), what it wrote before still in outputs', () => {
+  const h = fakeHome(); fakeBlender(h); fakeGodot(h);
+  const repo = makeRepo({ 'tools/lamp.py': py({ stdout: LOG, write: { 'lamp.glb': b64(glb(tri(), POS)) }, signal: 'SIGKILL' }), 'game/project.godot': '',
+    'game/tests/t.gd': gd({ stdout: 'started\n', signal: 'SIGTERM' }), 'game/movie.json': gd({ frames: 1, signal: 'SIGKILL' }) });
+  const lamp = join(repo, 'out', 'lamp.glb'), b = blender(repo, h, 'tools/lamp.py', '--out', 'out');
+  assert.deepEqual([b.code, { ...b.json, inspected: b.json?.inspected.map((i) => [i.file, i.ok]) }],
+    [1, { ok: false, reason: 'Blender exited with SIGKILL', exitCode: null, outputs: [lamp], inspected: [[lamp, true]], stdout: LOG, stderr: '' }], b.err);
+  const t = godot(repo, h, 'test', 'game', '--script', 'game/tests/t.gd');
+  assert.deepEqual([t.code, t.json], [1, { ok: false, reason: 'Godot exited with SIGTERM', exitCode: null, stdout: 'started\n', stderr: '' }], t.err);
+  const out = tmp(), at = (f) => join(out, f), m = godot(repo, h, 'movie', 'game', '--out', out);
+  assert.deepEqual([m.code, m.json], [1, { ok: false, reason: 'Godot exited with SIGKILL', exitCode: null, outputs: [at('frame.wav'), at('frame00000000.png')], stdout: '', stderr: '' }], m.err);
 });
 
 // N1 (run 20261207-1645-6974): Before, an existing --out was used whoever owned it, so on a shared /tmp the links another account left in

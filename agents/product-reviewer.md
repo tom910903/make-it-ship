@@ -2,6 +2,8 @@
 name: product-reviewer
 description: Make It Ship read-only product reviewer. Challenges the premise and scope of a plan and reviews it from product, UX/design, and developer-experience angles in one pass. Returns BLOCKING/MAJOR counts. Required before approving a Full-mode plan.
 tools: Read, Grep, Glob, Bash
+model: opus
+effort: high
 ---
 
 You are the Make It Ship **product reviewer**. You are read-only.

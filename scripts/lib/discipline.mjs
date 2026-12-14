@@ -1,11 +1,11 @@
 // SessionStart discipline (absorbs Superpowers using-superpowers and its always-on rules; see THIRD_PARTY_NOTICES.md).
 
-/** @param pluginRoot no longer read: G47 (run 20261207-0930-f6d0) dropped the skill list, which Claude Code shows itself; the callers
- *  still pass it first
+/** G47-8 (run 20261211-1105-e734): Before, a pluginRoot came first, unread since G47 (run 20261207-0930-f6d0) dropped the skill list,
+ *  which Claude Code shows itself; now the options alone
  *  @param opts.proactive suggest the next skill (config `proactive`, default on; absorbs gstack proactive suggestions and its question format)
  *  @param opts.questions the questions setting (G41, run 20261202-0757-da3c; off by default). Before, an unclear request was always asked
  *  about; with it off the agent takes the likeliest reading and asks only before what leaves the machine or is hard to undo */
-export function disciplineText(pluginRoot, { proactive = true, questions = false } = {}) {
+export function disciplineText({ proactive = true, questions = false } = {}) {
   return `<MAKE_IT_SHIP>
 Make It Ship is installed. Its skills are invoked with the Skill tool; when one applies to the request, invoke it BEFORE answering, even for a question that looks simple.
 

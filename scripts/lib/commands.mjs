@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
 import { loadConfig, requiredChecks, validateConfig, CONFIG_FILE, UI_CHECKS } from './config.mjs';
-import { createRun, loadRun, saveState, withLock, transition, setCurrent, pidAlive, TERMINAL, RUN_ID } from './state.mjs';
+import { createRun, loadRun, saveState, withLock, transition, setCurrent, pidAlive, readEvents, TERMINAL, RUN_ID } from './state.mjs';
 import { evidenceStatus, PLAN_REVIEWS } from './verdict.mjs';
 import { treeHash, repoRoot } from './tree-hash.mjs';
 import { validatePlan, hashPlan } from './plan.mjs';
@@ -691,7 +691,6 @@ function gateDecisions(root, since) {
   return { decisions: activeDecisions(events).filter((d) => d.source === 'approval-gate' && d.at >= since), unreadable };
 }
 
-
 function report(args, cwd) {
   return mutate(cwd, (run) => {
     const s = run.state;
@@ -709,8 +708,10 @@ function report(args, cwd) {
     mkdirSync(join(root, REPORT_DIR, folder), { recursive: true });
     const changes = changedFiles(root, s.baseCommit, ctx.treeHash);
     const gate = gateDecisions(root, s.startedAt);
+    // X8 (run 20261211-1105-e734): the plan amends (mis plan set in EXECUTING or VERIFYING), one report line each with its time
+    const amends = readEvents(run).filter((e) => e.type === 'plan' && e.amended);
     writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root),
-      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, guardOn: guardOn(), planApprovalOn: planApprovalOn(), generatedAt: new Date().toISOString() }));
+      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, amends, guardOn: guardOn(), planApprovalOn: planApprovalOn(), generatedAt: new Date().toISOString() }));
     s.lastReport = { path: rel, verdict: v.verdict, treeHash: ctx.treeHash };
     return { event: { type: 'report', verdict: v.verdict, path: rel }, result: { path: rel, verdict: v.verdict, reasons: v.reasons, state: s.state } };
   });
@@ -834,7 +835,9 @@ function mainRoot(cwd) {
 function worktree([sub, id], cwd) {
   if (!['add', 'merge'].includes(sub) || !id) fail('usage: mis worktree <add|merge> <task>');
   const root = mainRoot(cwd);
-  if (gitOut(root, 'status', '--porcelain')) fail('main working tree has uncommitted changes; commit them first so task worktrees start from the same code');
+  // qO4 (run 20261211-1105-e734): Before, these status checks (here and at merge) could take index.lock to refresh the index; now they
+  // pass --no-optional-locks, as the status line's does, so a git the user runs at the same moment does not fail on the lock
+  if (gitOut(root, '--no-optional-locks', 'status', '--porcelain')) fail('main working tree has uncommitted changes; commit them first so task worktrees start from the same code');
   return mutate(cwd, (run) => {
     const s = run.state;
     runFolder(s); // the worktree folder and branch carry the run id (F4)
@@ -857,7 +860,7 @@ function worktree([sub, id], cwd) {
     if (!w) fail(`task ${id} has no worktree`);
     if (w.merged) fail(`task ${id} is already merged`);
     if (t.status !== 'DONE') fail(`task ${id} is ${t.status}; finish it (mis task ${id} done) before merging`);
-    if (gitOut(w.path, 'status', '--porcelain')) fail(`worktree ${w.path} has uncommitted changes; commit them on ${w.branch} first`);
+    if (gitOut(w.path, '--no-optional-locks', 'status', '--porcelain')) fail(`worktree ${w.path} has uncommitted changes; commit them on ${w.branch} first`);
     const m = gitTry(root, 'merge', '--no-ff', '--no-edit', w.branch);
     if (m.status !== 0) {
       const conflicts = gitOut(root, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
@@ -1040,7 +1043,6 @@ function init(args, cwd) {
   }
   return r;
 }
-
 
 /** Commands by the module that defines them (`mis help` groups by this); later groups override earlier ones. */
 export const commandGroups = { core: { init, start, plan, mode, interview, approve, review, task, check, verdict: verdictCmd, status, report, note, resume, parallel, worktree, qa, ship, retro, learn, 'second-opinion': secondOpinion, bench, ios, android, block, cancel, layout: layoutCommand },

@@ -42,7 +42,7 @@ Claude tmux workers run `claude --plugin-dir <this plugin> --allowedTools Bash,R
 
 ## Stage 3 — verify
 
-Exactly the verify and review phases: `mis check <name>` for every required check in the main tree (worker or worktree evidence does not cover merged code), the reviewers from `skills/run/phases/review.md`, then `mis verdict`. VERIFIED → `mis report` and stop. Otherwise go to fix with the verdict's reasons.
+Exactly the verify and review phases: `mis check <name>` for every required check in the main tree (worker or worktree evidence does not cover merged code), the reviewers from `skills/run/phases/review.md` (Stage 1 started a run with `mis start`, so each reviewer's brief gives the record command, as review.md's step 3 says), then `mis verdict`. VERIFIED → `mis report` and stop. Otherwise go to fix with the verdict's reasons.
 
 ## Stage 4 — fix (bounded loop)
 

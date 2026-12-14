@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, existsSync, readdirSync, utimesSync, mkdirSync, symlinkSync, mkdtempSync, realpathSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
-import { makeRepo, git, ROOT } from '../helpers.mjs';
+import { makeRepo, git, gitShim, ROOT } from '../helpers.mjs';
 import { stateRoot, createRun, loadRun, saveState, withLock, canTransition, transition, newRunId, readEvents } from '../../scripts/lib/state.mjs';
 
 test('state root lives in the git common dir, shared by worktrees', () => {
@@ -110,6 +110,30 @@ test('O1: a worktree whose recorded path differs from its folder only in case ke
   for (const d of [wt, other]) assert.equal(stateRoot(d), join(dir, '.git', 'make-it-ship'), d);
 });
 
+// stateRoot (run 20261211-1105-e734): Before, a linked worktree spawned git twice (the git and common dirs, then --show-toplevel for O1's
+// check); now one rev-parse names all three. Where it fails after naming the two dirs (no work tree: a bare repository, inside .git) the
+// two-dir call follows as before; outside a repository it names nothing and its error is the one stateRoot throws (a git shim counts)
+test('stateRoot spawns git once in a linked worktree and in a repository; a bare repository and a .git folder fall back to the two-dir call; outside a repository one call fails', () => {
+  const dir = makeRepo(), wt = `${dir}-one`, holder = realpathSync(mkdtempSync(join(tmpdir(), 'mis-test-')));
+  git(dir, 'worktree', 'add', '-q', wt);
+  git(holder, 'clone', '-q', '--bare', dir, 'b.git');
+  const THREE = 'rev-parse --git-dir --git-common-dir --show-toplevel', TWO = 'rev-parse --git-dir --git-common-dir';
+  const shim = gitShim(), path = process.env.PATH;
+  const calls = (cwd, root) => {
+    const from = shim.calls().length;
+    if (root) assert.equal(stateRoot(cwd), root, cwd); else assert.throws(() => stateRoot(cwd), { status: 128 }, cwd);
+    return shim.calls().slice(from);
+  };
+  process.env.PATH = `${shim.dir}:${path}`;
+  try {
+    assert.deepEqual(calls(wt, join(dir, '.git', 'make-it-ship')), [THREE], 'a linked worktree');
+    assert.deepEqual(calls(dir, join(dir, '.git', 'make-it-ship')), [THREE], 'a repository');
+    assert.deepEqual(calls(join(holder, 'b.git'), join(holder, 'b.git', 'make-it-ship')), [THREE, TWO], 'a bare repository');
+    assert.deepEqual(calls(join(dir, '.git', 'worktrees', basename(wt)), join(dir, '.git', 'make-it-ship')), [THREE, TWO], 'the worktree folder in .git');
+    assert.deepEqual(calls(holder), [THREE], 'outside a repository');
+  } finally { process.env.PATH = path; }
+});
+
 test('G16: stateRoot and loadRun find the run from a cwd through an in-repo directory link of another depth than its target', () => {
   const dir = makeRepo();
   const run = createRun(dir, { input: { kind: 'text', text: 'x' } });
@@ -139,6 +163,16 @@ test('create/load/save: atomic state + append-only events + current pointer', ()
   assert.deepEqual(ev.map((e) => e.type), ['start', 'mode']);
   assert.ok(ev.every((e) => e.at));
   assert.ok(!readdirSync(loaded.dir).some((f) => f.endsWith('.tmp')), 'no temp files left');
+});
+
+// X8 r0 (run 20261211-1105-e734): Before, readEvents threw on a line that is not JSON (a torn last append), and mis report now reads the
+// events for the plan amends, so one such line failed the report; now an unreadable line is skipped and every other event is kept
+test('readEvents skips a line that is not JSON and keeps the others', () => {
+  const dir = makeRepo();
+  const run = createRun(dir, { input: { kind: 'text', text: 'hi' }, baseCommit: 'abc' });
+  saveState(run, { type: 'mode', mode: 'quick' });
+  writeFileSync(join(run.dir, 'events.jsonl'), `${readFileSync(join(run.dir, 'events.jsonl'), 'utf8')}{"type":"plan","amen`);
+  assert.deepEqual(readEvents(run).map((e) => e.type), ['start', 'mode']);
 });
 
 test('loadRun without a run returns null', () => {

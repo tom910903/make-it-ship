@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeRepo, write, mis } from '../helpers.mjs';
+import { makeRepo, mis } from '../helpers.mjs';
 
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json; };
 const no = (r, re) => { assert.notEqual(r.code, 0); assert.match(r.err, re); };

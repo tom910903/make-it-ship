@@ -47,10 +47,20 @@ test('B1 r5: a find with -rm is no read-only command and gets no decision', () =
   assert.equal(req('find . -rm'), null);
 });
 
+// T2 (run 20261211-1105-e734): Before, find -printf and -files0-from were read-only (the second reads a list the guard never sees, GNU's -printf
+// of a format reads nothing but names the same finds -fprintf writes); now no find with -printf, -fprint, -fprintf or -files0-from is approved
+test('T2: a find with -printf, -fprint, -fprintf or -files0-from is no read-only command', () => {
+  for (const c of ['find . -printf x', 'find . -fprint out', 'find . -fprintf out x', 'find -files0-from list -name x']) {
+    assert.equal(readOnlyCommand(c), false, c);
+    assert.equal(req(c), null, c);
+  }
+  assert.equal(readOnlyCommand('find . -name x'), true);
+});
+
 // The guard's test corpus: every quoted literal of its policy and hook tests (long G22 forms are built in code, so they are not in it)
 const corpus = () => {
   const lits = new Set();
-  for (const f of ['tests/unit/policy.test.mjs', 'tests/integration/guard.test.mjs']) {
+  for (const f of ['tests/unit/policy.test.mjs', 'tests/integration/guard.test.mjs', 'tests/unit/guard-run2-shell.test.mjs']) {
     for (const m of readFileSync(join(ROOT, f), 'utf8').matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"/g)) lits.add((m[1] ?? m[2]).replace(/\\(.)/g, '$1'));
   }
   return lits;

@@ -69,7 +69,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|Task|TodoWrite|Skill",
+        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|Task|TodoWrite|Skill|TaskStop",
         "hooks": [
           {
             "type": "command",

@@ -21,7 +21,7 @@ Where `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mi
 7. Finish with the `preview` of the last `mis hud` command in a code block and one line: it shows on the next status line refresh with no restart, and `mis hud reset` goes back to the default (focused).
 
 Notes:
-- Each part shows only when it has a value (no PR, no background task: nothing). `agents-list` adds a row per running subagent below the others.
+- Each part shows only when it has a value (no PR, no background task: nothing). `agents-list` adds a row per running subagent below the others, with its type, model, effort, running time and current activity (read from the tail of its transcript).
 - `run` places the MIS run segment (the run's progress, or idle) on any row; it goes only in a custom list (`mis hud set`), and without it the segment leads row 1.
 - Take the parts, docs and groups from `mis hud`; do not list them from memory.
 - `prompt` (time since the last prompt) changes only when the status line refreshes. A ticking clock needs `refreshInterval` in the user's statusLine settings; change it only when asked.

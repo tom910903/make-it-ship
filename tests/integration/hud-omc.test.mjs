@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeRepo, ROOT, write } from '../helpers.mjs';
@@ -31,6 +31,18 @@ test('agents-list: SubagentStart/Stop drive one row per running subagent', () =>
   assert.match(statusline(h, { cwd: dir, session_id: 'S' }), /^MIS ▸ idle · main\n├─ (explorer|critic) \ds\n└─ (explorer|critic) \ds\n$/);
   hook(h, 'SubagentStop', { session_id: 'S', agent_id: 'a1', cwd: dir, last_assistant_message: 'done' });
   assert.match(statusline(h, { cwd: dir, session_id: 'S' }), /^MIS ▸ idle · main\n└─ critic \ds\n$/);
+});
+
+// T8 (run 20261211-1105-e734): Before, the row was type and running time; now the real script adds model, effort and activity from the agent's transcript.
+test('agents-list: the row shows the model, effort and activity read from the subagent transcript, and stays plain without one', () => {
+  const dir = makeRepo(), h = mkdtempSync(join(tmpdir(), 'mis-home-')), root = mkdtempSync(join(tmpdir(), 'mis-tr-'));
+  items(h, ['agents-list']);
+  hook(h, 'SubagentStart', { session_id: 'S', agent_id: 'a1', agent_type: 'make-it-ship:implementer', cwd: dir });
+  const input = { cwd: dir, session_id: 'S', transcript_path: join(root, 'S.jsonl') };
+  assert.match(statusline(h, input), /^MIS ▸ idle\n└─ implementer \ds\n$/);
+  mkdirSync(join(root, 'S', 'subagents'), { recursive: true });
+  writeFileSync(join(root, 'S', 'subagents', 'agent-a1.jsonl'), JSON.stringify({ type: 'assistant', effort: 'medium', message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', name: 'Bash', input: { description: 'Run tests', command: 'secret' } }] } }) + '\n');
+  assert.match(statusline(h, input), /^MIS ▸ idle\n└─ implementer sonnet 5\.5 medium \ds Run tests\n$/);
 });
 
 test('transcript parts, git changes and the repo name in the real script', () => {

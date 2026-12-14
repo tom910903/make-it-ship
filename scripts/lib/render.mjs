@@ -77,10 +77,11 @@ const failingCell = (t) => (t ? ` — 실패한 테스트: ${t.names.map((n) => 
 /**
  * @param data {state, ctx, verdict, changes: {status,path}[], warnings: string[] (listed in §6, not in the verdict),
  *   gateDecisions: decisions the agent took instead of asking (§8; G41: every run's, before only an unattended run's),
- *   gateUnreadable: numbers of decisions.jsonl lines that could not be read for them (§8), guardOn: the guard state at report time (§8),
- *   planApprovalOn: the questions setting at report time (§8; G41, before the plan-approval setting), generatedAt}
+ *   gateUnreadable: numbers of decisions.jsonl lines that could not be read for them (§8), amends: the run's plan amend events (§8, X8),
+ *   guardOn: the guard state at report time (§8), planApprovalOn: the questions setting at report time (§8; G41, before the plan-approval
+ *   setting), generatedAt}
  */
-export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], gateDecisions = [], gateUnreadable = [], guardOn, planApprovalOn, generatedAt }) {
+export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], gateDecisions = [], gateUnreadable = [], amends = [], guardOn, planApprovalOn, generatedAt }) {
   const latest = latestEvidence(s);
   const tasks = s.plan?.tasks ?? [];
   const evRows = (s.evidence ?? []).map((e) => `| ${e.id} | ${e.check} | \`${(e.argv ?? []).join(' ')}\` | ${e.exitCode ?? '—'} | ${e.status}${e.reason ? ` (${e.reason})` : ''}${failingCell(e.failingTests)} | ${evidenceStatus(e, ctx)} | ${e.endedAt ?? ''} |`);
@@ -132,6 +133,9 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
   if (s.unattended) decisions.push(`무인 실행 (mis start --unattended): mis가 묻지 않고 계획 승인 ${autoApprovals(s, 'plan').length}건을 기록했다.`);
   const ext = autoApprovals(s, 'continue');
   if (ext.length) decisions.push(`실행 시간 상한을 넘겨 mis가 묻지 않고 기한을 ${ext.length}번 연장했다(새 기한: ${ext.at(-1).deadlineAt}).`);
+  // X8 (run 20261211-1105-e734): Before, the report named no plan amend (mis status names one only for an unattended run); now one line
+  // per amend the run's events record, with its time
+  for (const e of amends) decisions.push(`실행 중 계획 변경(amend): ${e.at}, 작업 ${e.tasks}개`);
   // G41 (run 20261202-0757-da3c): Before, the line named the approval gate's questions (승인 단계 질문 대신); now any question, in every run
   for (const d of gateDecisions) decisions.push(`묻는 대신 에이전트가 정한 결정: ${d.decision} — ${d.rationale} (${d.id}${d.active ? '' : `, ${d.supersededBy}로 대체됨`})`);
   if (gateUnreadable.length) decisions.push(`${REPORT_DIR}/decisions.jsonl의 ${gateUnreadable.slice(0, 10).join(', ')}번째 줄${gateUnreadable.length > 10 ? ` 등 (총 ${gateUnreadable.length}줄)` : ''}은 JSON 객체로 읽을 수 없어 위 결정 목록에 넣지 못했다 — 그 줄을 직접 확인해야 한다.`);

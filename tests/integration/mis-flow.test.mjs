@@ -5,8 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeRepo, write, mis, git, GUARD, passingReview } from '../helpers.mjs';
+import { makeRepo, write, mis, git, gitShim, GUARD, passingReview } from '../helpers.mjs';
 import { FAKE } from '../fixtures/fake-secrets.mjs';
+import { createRun } from '../../scripts/lib/state.mjs';
 
 const ok = (r) => { assert.equal(r.code, 0, r.err + r.out); return r.json ?? r.out; };
 const PASS = { argv: [process.execPath, '-e', 'process.exit(0)'] };
@@ -183,6 +184,37 @@ test('release: version-bump updates VERSION/package.json/CHANGELOG deterministic
   const mode = ok(mis(dir, ['repo-mode']));
   assert.equal(mode.mode, 'collaborative');
   assert.equal(mode.authors, 4);
+});
+
+// diff-scope (run 20261211-1105-e734): Before, mis diff-scope handed its --base value, or the run's baseCommit, to git diff as it was, so a
+// base starting with - was read as an option (a stored --output=x made git diff write the file x) and one naming no commit gave an empty
+// diff; now both are refused, and git diff gets the commit id that git rev-parse --verify gives
+test('diff-scope refuses a --base or a stored baseCommit starting with - (no file x is written) and a base naming no commit; a branch still works', () => {
+  const dir = makeRepo();
+  write(dir, { 'src/a.js': 'x' });
+  const refused = (r, base) => assert.deepEqual([r.code, r.err], [1, `mis diff-scope: base ${JSON.stringify(base)} is not a commit\n`], base);
+  refused(mis(dir, ['diff-scope', '--base', '-R']), '-R');
+  refused(mis(dir, ['diff-scope', '--base', 'nope']), 'nope');
+  assert.deepEqual(ok(mis(dir, ['diff-scope', '--base', 'main'])).code, ['src/a.js']);
+  createRun(dir, { input: { kind: 'text', text: 'x' }, baseCommit: '--output=x' });
+  refused(mis(dir, ['diff-scope']), '--output=x');
+  assert.equal(existsSync(join(dir, 'x')), false, 'git diff never read --output=x');
+});
+
+// qO4 (run 20261211-1105-e734): Before, the git status --porcelain of mis ship and mis worktree add|merge could take index.lock to refresh
+// the index, so a git the user ran at the same moment could fail on the lock; now they pass --no-optional-locks, as the status line's does
+test('mis ship and mis worktree add|merge run git status --porcelain with --no-optional-locks (a git shim records the calls)', () => {
+  const dir = makeRepo({ '.make-it-ship.json': { version: 1, checks: { test: PASS } } }), shim = gitShim(), env = { PATH: `${shim.dir}:${process.env.PATH}` };
+  ok(mis(dir, ['start', '--input', 'x']));
+  ok(mis(dir, ['plan', 'set', '-'], { input: JSON.stringify({ goal: 'g', tasks: [{ id: 'T1', title: 't', acceptance: ['a'] }] }) }));
+  ok(mis(dir, ['mode', 'set', 'quick', '--reason', 'small']));
+  const wt = ok(mis(dir, ['worktree', 'add', 'T1'], { env })).path;
+  ok(mis(wt, ['task', 'T1', 'start'])); ok(mis(wt, ['task', 'T1', 'done']));
+  assert.equal(ok(mis(dir, ['worktree', 'merge', 'T1'], { env })).merged, true);
+  ok(mis(dir, ['ship'], { env }));
+  const status = shim.calls().filter((c) => /\bstatus --porcelain\b/.test(c));
+  assert.equal(status.length, 4, `add and merge check the main tree, merge the task worktree too, ship the tree:\n${status.join('\n')}`);
+  for (const c of status) assert.match(c, / --no-optional-locks status --porcelain\b/);
 });
 
 test('context save/restore warns on branch mismatch; goals ledger with /goal handoff; sessions of every project', () => {

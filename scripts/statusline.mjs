@@ -5,6 +5,8 @@
 // statusLine.items (mis hud). Absorbs the OMC HUD core and Ponytail's level badge. Registered by the user as statusLine.
 // shortcut: recomputes the tree hash on every refresh; fine for small/medium repos, cache by index mtime if it gets slow.
 import { pathToFileURL } from 'node:url';
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { verdict, evidenceStatus } from './lib/verdict.mjs';
 import { ONE_ROW_ITEMS, resolveHudItems } from './lib/hud-items.mjs';
 import { STALE_MS } from './lib/tracking.mjs';
@@ -65,11 +67,84 @@ function elapsed(ms) {
 const health = (ms, ctxPct = 0) => (ms > 120 * 60000 || ctxPct > 85 ? 'red' : ms > 60 * 60000 || ctxPct > 70 ? 'yellow' : 'green');
 
 const AGENT_ROWS = 3;
-/** OMC multiline agents: `├─ explorer 2m5s` per running agent, the last `└─`; over 3, `└─ +N more`. */
+const TAIL_BYTES = 64 * 1024;
+const ACTIVITY_COLS = 48;
+
+/** Text from a transcript or meta.json is untrusted: CSI and OSC sequences first, then control and bidi characters; whitespace collapsed. */
+function clean(v) {
+  return String(v ?? '')
+    .replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?/g, '')
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?/g, '')
+    .replace(/[\t\n\r]/g, ' ')
+    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ').trim();
+}
+
+// shortcut: a small table of the wide ranges (Hangul, CJK, kana, fullwidth forms, emoji), not the whole East Asian Width data; upgrade when a range is missing.
+const cols = (ch) => { const n = ch.codePointAt(0); return (n >= 0x1100 && n <= 0x115f) || (n >= 0x2e80 && n <= 0xa4cf) || (n >= 0xac00 && n <= 0xd7a3) || (n >= 0xf900 && n <= 0xfaff) || (n >= 0xfe30 && n <= 0xfe6f) || (n >= 0xff00 && n <= 0xff60) || (n >= 0xffe0 && n <= 0xffe6) || (n >= 0x1f300 && n <= 0x1f64f) || (n >= 0x1f900 && n <= 0x1f9ff) || (n >= 0x20000 && n <= 0x3fffd) ? 2 : 1; };
+function cut(text, max) {
+  let w = 0;
+  for (const ch of text) w += cols(ch);
+  if (w <= max) return text;
+  let out = '';
+  w = 0;
+  for (const ch of text) { if (w + cols(ch) > max - 1) break; out += ch; w += cols(ch); }
+  return `${out}…`;
+}
+
+/** `claude-sonnet-5-5` as `sonnet 5.5`; any other value as written (cleaned). */
+const modelName = (m) => { const v = clean(m), x = /^claude-([a-z]+)-(\d+)-(\d+)$/.exec(v); return x ? `${x[1]} ${x[2]}.${x[3]}` : v; };
+
+/** The last 64 KB of a file as lines (the first partial line dropped when the file is larger); [] when unreadable. */
+function tailLines(file) {
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    const size = fstatSync(fd).size, n = Math.min(TAIL_BYTES, size), buf = Buffer.alloc(n);
+    let got = 0;
+    while (got < n) { const r = readSync(fd, buf, got, n - got, size - n + got); if (!r) break; got += r; }
+    const lines = buf.toString('utf8', 0, got).split('\n');
+    return size > n ? lines.slice(1) : lines;
+  } catch { return []; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* gone */ } }
+}
+
+/**
+ * What a running subagent is doing, from its transcript's tail and its meta.json (agent-<id>.* under <session dir>/<session id>/subagents):
+ * {model, effort, activity} (each possibly ''), or null when neither file gives anything. Never throws.
+ */
+export function agentInfo(transcriptPath, sid, agentId) {
+  try {
+    const id = String(agentId);
+    if (!transcriptPath || !/^[\w.-]+$/.test(String(sid)) || !/^[\w.-]+$/.test(id)) return null;
+    const base = join(dirname(transcriptPath), String(sid), 'subagents', `agent-${id.replace(/^agent-/, '')}`);
+    let meta = null;
+    try { const f = `${base}.meta.json`, fd = openSync(f, 'r'); try { if (fstatSync(fd).size <= TAIL_BYTES) meta = JSON.parse(readFileSync(fd, 'utf8')); } finally { closeSync(fd); } } catch { /* none */ }
+    let model = '', effort = '', tool = null;
+    for (const line of tailLines(`${base}.jsonl`).reverse()) {
+      let o; try { o = JSON.parse(line); } catch { continue; }
+      if (o?.type !== 'assistant') continue;
+      const m = o.message?.model;
+      if (!model && typeof m === 'string' && m && m !== '<synthetic>') model = m;
+      if (!effort && typeof o.effort === 'string') effort = o.effort;
+      if (!tool && Array.isArray(o.message?.content)) tool = o.message.content.findLast((b) => b?.type === 'tool_use') ?? null;
+      if (model && effort && tool) break;
+    }
+    const mm = typeof meta?.model === 'string' ? meta.model : '', me = typeof meta?.effort === 'string' ? meta.effort : '';
+    const task = typeof meta?.description === 'string' ? meta.description : '';
+    const note = typeof tool?.input?.description === 'string' ? tool.input.description : '';
+    const info = {
+      model: modelName(model || mm), effort: clean(effort || me),
+      activity: cut(clean(note) || clean(task) || clean(tool?.name), ACTIVITY_COLS),
+    };
+    return info.model || info.effort || info.activity ? info : null;
+  } catch { return null; }
+}
+
+/** OMC multiline agents: `├─ explorer 2m5s` per running agent, the last `└─`; over 3, `└─ +N more`. An agent with `info` (agentInfo) adds its model, effort and activity. */
 function agentRows(c, list, now) {
   if (!list?.length) return null;
   const shown = list.slice(0, list.length > AGENT_ROWS ? AGENT_ROWS : list.length);
-  const rows = shown.map((a) => `${(String(a.type).split(':').pop() || 'agent')} ${c(now - a.startedAt > STALE_MS ? 'yellow' : 'dim', elapsed(now - a.startedAt))}`);
+  const rows = shown.map((a) => [(String(a.type).split(':').pop() || 'agent'), a.info?.model, a.info?.effort, c(now - a.startedAt > STALE_MS ? 'yellow' : 'dim', elapsed(now - a.startedAt)), a.info?.activity].filter(Boolean).join(' '));
   if (list.length > AGENT_ROWS) rows.push(c('dim', `+${list.length - AGENT_ROWS} more`));
   return rows.map((r, i) => `${c('dim', i === rows.length - 1 ? '└─' : '├─')} ${r}`);
 }
@@ -172,7 +247,7 @@ export async function statusLine(input, { items, config = null, color = false, c
     apiKey: want('apikey') ? await part(() => src.apiKeySource(input.workspace?.project_dir ?? cwd)) : null,
     promptAt: want('prompt') ? await part(() => src.lastPrompt(input.session_id)) : null,
     stats: want('skill', 'calls', 'bg', 'thinking') ? await part(() => src.transcriptStats(input.transcript_path, input.session_id)) : null,
-    agentList: want('agents-list') ? await part(async () => (await import('./lib/tracking.mjs')).agentList(input.session_id)) : null,
+    agentList: want('agents-list') ? await part(async () => (await import('./lib/tracking.mjs')).agentList(input.session_id).map((a, i) => (i < AGENT_ROWS ? { ...a, info: agentInfo(input.transcript_path, input.session_id, a.id) } : a))) : null,
     items,
     color,
     frozen: await part(async () => {

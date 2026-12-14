@@ -474,6 +474,18 @@ test('G19: the covered forms are denied through the hook with the guard off and 
   }
 });
 
+// T2 (run 20261211-1105-e734): through the hook, with the guard off and on, a force push that find runs, one called through a function after a blowup
+// and a name spelled with $'…' are denied; the forms are assembled in code, as readonly.test.mjs classifies every quoted literal of this file
+test('T2: a force push a find runs, one called through a function after a blowup, and a .git written as $\'…\' are denied through the hook with the guard off and on', () => {
+  const dir = makeRepo(), push = ['git', `pu${'sh'}`, '--force', 'origin', `ma${'in'}`].join(' '), bomb = `z(){ ${'z;'.repeat(14)} }; z`, dot = ['.', 'git'].join('');
+  for (const command of [`find . -exec ${push} \\;`, `f(){ "$@"; }; ${bomb}; sh -c 'f ${push}'`, `cp x sub/$'\\x2egit'`, `find ${dot} -exec rm -rf {}/make-it-ship \\;`]) {
+    for (const [state, h] of offOn()) {
+      const r = run(bash(dir, command), { MIS_STATE_HOME: h });
+      assert.deepEqual([r.code, r.out?.permissionDecision], [0, 'deny'], `guard ${state}: ${command.slice(0, 60)}`);
+    }
+  }
+});
+
 test('G19: after the blowup, 50,000 repeated -- forms are denied through the hook within 5 s, with the guard off and on', () => {
   const dir = makeRepo();
   for (const tail of ['git push -- '.repeat(50000), `${'sudo -- '.repeat(50000)}${FORCE}`]) {
@@ -603,7 +615,7 @@ test('run L Q21: a write of a file named .git or commondir is denied with the gu
       [bash(dir, "git config core.fsmonitor 'sh fsmon.sh'"), 'a lasting change to git configuration or hooks'], [bash(dir, 'cp hook.sh .git/hooks/post-checkout'), 'a lasting change to git configuration or hooks']]) {
       const out = run(input, { MIS_STATE_HOME: h }).out;
       if (state === 'off') assert.equal(out, null, `guard off: ${JSON.stringify(input.tool_input)}`);
-      else assert.ok(out?.permissionDecision === 'ask' && out.permissionDecisionReason.includes(`: git runs the commands it names — ${why}; needs your approval`), `guard on: ${JSON.stringify(out)}`);
+      else assert.ok(out?.permissionDecision === 'ask' && out.permissionDecisionReason.includes(`: git runs the commands it names or reads the config files it includes — ${why}; needs your approval`), `guard on: ${JSON.stringify(out)}`);
     }
     if (state === 'off') assert.deepEqual(traced(h).filter((e) => e.decision === 'ask').map((e) => e.shown), [false, false, false, false]);
   }

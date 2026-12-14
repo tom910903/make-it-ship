@@ -60,7 +60,7 @@ const handlers = {
     const cwd = input.cwd || process.cwd();
     const { disciplineText } = await import('./lib/discipline.mjs');
     const questions = planApprovalOn(); // G41 (run 20261202-0757-da3c): the questions setting, off by default
-    const parts = [disciplineText(ROOT, { proactive: globalConfig().proactive !== false, questions }), styleRules(currentStyle(input.session_id))];
+    const parts = [disciplineText({ proactive: globalConfig().proactive !== false, questions }), styleRules(currentStyle(input.session_id))];
     if (input.cwd) timelineLog(cwd, { event: 'session-start', session: input.session_id, kind: sessionKind(), source: input.source });
     try {
       const { loadRun, TERMINAL, FOREIGN_ROOT } = await import('./lib/state.mjs');
@@ -201,6 +201,9 @@ const handlers = {
     // at the end, so fields another hook wrote meanwhile stay: counters add, lists append, the resets, todos and lastObs are the last write.
     const changes = [], change = (f) => { f(sess); changes.push(f); };
     const ti = input.tool_input ?? {};
+    // Q12 (run 20261211-1105-e734): Before, an agent the session stopped with TaskStop got no SubagentStop, so the HUD counted it for hours;
+    // now its tracking file goes here (task_id, or the deprecated shell_id; an id no agent has changes nothing)
+    if (input.tool_name === 'TaskStop') { try { T.agentStop(input.session_id, ti.task_id ?? ti.shell_id); } catch { /* best effort */ } }
     const out = [];
     const file = ti.file_path ?? ti.notebook_path ?? ti.path;
     const isEdit = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(input.tool_name);

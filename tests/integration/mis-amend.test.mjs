@@ -83,6 +83,23 @@ test('an approved standard run amended in EXECUTING keeps T1 DONE and T2 IN_PROG
   assert.ok(!ok(m(dir, ['verdict'])).reasons.includes(CHANGED));
 });
 
+// X8 (run 20261211-1105-e734): Before, mis report named no plan amend; now its §8 lists each amend the run's events record (mis plan set
+// in EXECUTING or VERIFYING), with its time; a set in AWAITING_APPROVAL is no amend, and a run never amended lists none
+test('mis report lists each plan amend with its time from the run\'s events; a set in AWAITING_APPROVAL and a run never amended add no line', () => {
+  const amendLines = (dir) => readFileSync(join(dir, ok(m(dir, ['report'])).path), 'utf8').split('\n').filter((l) => l.includes('계획 변경(amend)'));
+  assert.deepEqual(amendLines(approvedRun()), [], 'never amended');
+  const dir = approvedRun();
+  ok(m(dir, ['task', 'T1', 'start']));
+  assert.equal(ok(m(dir, ['plan', 'set', '-'], { ...PLAN, tasks: [task('T1'), task('T2'), task('T3', ['T3 works', 'T3 is fast'])] })).state, 'AWAITING_APPROVAL');
+  ok(m(dir, ['plan', 'set', '-'], { ...PLAN, tasks: [task('T1'), task('T2'), task('T3', ['T3 works', 'T3 is fast']), task('T4')] }));
+  ok(m(dir, ['review', 'add', 'plan-critic', '-'], CRITIC));
+  ok(m(dir, ['approve', 'plan']));
+  assert.equal(ok(m(dir, ['plan', 'set', '-'], { ...PLAN, tasks: [task('T1'), task('T2')] })).state, 'AWAITING_APPROVAL');
+  const amends = readEvents(loadRun(dir)).filter((e) => e.type === 'plan' && e.amended);
+  assert.deepEqual(amends.map((e) => e.tasks), [3, 2], 'two amends; the set in AWAITING_APPROVAL (4 tasks) is none');
+  assert.deepEqual(amendLines(dir), amends.map((e) => `- 실행 중 계획 변경(amend): ${e.at}, 작업 ${e.tasks}개`));
+});
+
 test('an amend in VERIFYING goes back to AWAITING_APPROVAL; raising the mode stays allowed there, and mis approve plan then needs the Full product review', () => {
   const dir = approvedRun({ ...PLAN, tasks: [task('T1')] });
   ok(m(dir, ['task', 'T1', 'start'])); ok(m(dir, ['task', 'T1', 'done']));

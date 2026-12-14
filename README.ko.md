@@ -4,7 +4,7 @@
 
 **아이디어에서 검증된 코드까지, 믿을 수 있는 판정과 함께.**
 
-![version 1.4.1](https://img.shields.io/badge/version-1.4.1-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
+![version 1.4.2](https://img.shields.io/badge/version-1.4.2-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
 
 Make It Ship은 git 저장소의 아이디어, 요구사항 `.md`, 이슈를 받아 계획 → 구현 → **실제** 검증 → 리뷰까지 진행하는 Claude Code 플러그인입니다. 결과는 항상 `VERIFIED`, `PARTIAL`, `BLOCKED`, `FAILED` 네 가지 판정 중 하나입니다. 판정은 모델이 정하지 않습니다. `mis check`가 프로젝트의 테스트·빌드 명령을 직접 실행해 그 코드 상태의 종료 코드를 기록하고, `mis verdict`가 그 증거에 고정된 규칙을 적용합니다. Make It Ship이 기본으로 묻는 것은 기기 밖으로 나가는 일(push, PR, 릴리스나 태그 push, 배포, 회사가 허용한 서비스 밖으로 내용 보내기)과 되돌리기 어려운 일(작업이나 브랜치 버리기, `git reset --hard`, `git clean -f`, `git checkout .`, 저장소 밖 삭제, force push) 앞에서뿐이며, 사용자가 대화에서 그 일을 직접 요청했으면 그때도 묻지 않습니다. 그 밖에는 에이전트가 권장 기본값을 골라 기록하고(보고서에 이 결정들이 나옴) 진행하며, 계획 승인도 묻지 않고 기록합니다. `mis setup questions on`으로 질문을 다시 켭니다. 도구 호출마다의 확인은 Claude Code 자체 권한 설정이 정하되 플러그인 자신의 안전한 `mis` 명령은 플러그인이 확인 창에서 허용하고, `mis setup guard on`을 켜면 위험한 작업 앞에서 Make It Ship도 묻습니다. PreToolUse 훅(guard)은 어느 쪽이든 몇 가지 부주의한 실수를 막습니다. 승인한 뒤에는 아무것도 사용자를 기다리지 않으며, 사용자만 줄 수 있는 것이 필요할 때 `mis block`만 run을 멈춥니다.
 
@@ -29,7 +29,7 @@ claude plugin install make-it-ship@make-it-ship
 /make-it-ship:run 로그인 실패 시 에러 메시지가 안 나오는 버그 고쳐줘
 ```
 
-처음 실행하면 테스트·빌드 명령을 찾아 `.make-it-ship.json` 초안을 보여 줍니다. 이 파일이 "무엇이 통과해야 검증된 것인가"를 정하므로 내용을 확인하고 승인하세요. 설치 점검은 `/make-it-ship:setup doctor`, 진행 상황은 `/make-it-ship:status`, 전체 목록은 `/make-it-ship:help`로 봅니다.
+처음 실행하면 테스트·빌드 명령을 찾아 `.make-it-ship.json` 초안을 만듭니다. 질문 설정이 켜져 있으면 기록하기 전에 사용자가 확인하고, 꺼져 있으면(기본값) 에이전트가 기록한 뒤 그렇게 했다고 밝힙니다. 이 파일이 "무엇이 통과해야 검증된 것인가"를 정하므로 어느 쪽이든 내용을 확인하세요. 설치 점검은 `/make-it-ship:setup doctor`, 진행 상황은 `/make-it-ship:status`, 전체 목록은 `/make-it-ship:help`로 봅니다.
 
 - **저장소 하나에만 설치:** 그 저장소 안에서 두 명령에 `--scope project`를 붙입니다.
 - **업데이트:** `mis setup --write`로 마켓플레이스 자동 업데이트를 켜 두면 자동입니다(Claude Code가 백그라운드에서 업데이트하고, 다음 세션부터 새 버전을 씁니다). Claude Code 자체 업데이터가 꺼져 있으면 플러그인 업데이트도 건너뛰며, 이때 `mis doctor`가 경고하고(`plugin-updates`) 해결 방법을 알려 줍니다. 직접 하려면 `claude plugin marketplace update make-it-ship` → `claude plugin update make-it-ship@make-it-ship` → Claude Code 재시작. 순서를 지켜야 합니다. 새 릴리스는 `.claude-plugin/plugin.json`의 `version`이 바뀌어야만 배포됩니다.
@@ -151,7 +151,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 
 ### 주요 `mis` 명령
 
-`mis`는 플러그인의 `node scripts/mis.mjs`이며 스킬이 대신 실행합니다. 90개 전체 목록은 `mis help commands`가 코드에서 읽어 출력합니다.
+`mis`는 플러그인의 `scripts/mis.mjs`이며, 스킬이 절대 경로 형태인 `node "<plugin root>/scripts/mis.mjs" …`로 대신 실행합니다. 자동 허용되는 형태는 이것뿐입니다. 90개 전체 목록은 `mis help commands`가 코드에서 읽어 출력합니다.
 
 | 명령 | 용도 |
 |---|---|

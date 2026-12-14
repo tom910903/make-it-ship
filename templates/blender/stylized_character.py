@@ -6,6 +6,7 @@
 # other exception ends Blender with exit 1. The syntax stays Python 3.9 (no match statements, no parenthesized context
 # managers, no X | Y annotations), since the plugin's tests parse it with python3.
 #
+# Needs Blender 4.4 or later (slotted actions).
 # Checked against the Blender 5.3 API (4.4 to 5.2 not checked): it relies on these pages, read on 2026-12-03.
 # - API (5.3), https://docs.blender.org/api/current/<page>.html: bpy.types.BlendDataObjects, bmesh.ops,
 #   bpy.types.BlendDataArmatures, bpy.types.CollectionObjects, bpy.types.Scene, bpy.types.LayerObjects, bpy.ops,
@@ -108,13 +109,15 @@ bpy.context.view_layer.objects.active = rig
 rig.select_set(True)
 if not bpy.ops.object.mode_set.poll():
     raise RuntimeError("mode_set cannot run here (its poll failed), so the bones cannot be made")
-bpy.ops.object.mode_set(mode='EDIT')
+if bpy.ops.object.mode_set(mode='EDIT') != {'FINISHED'}:  # a cancelled operator raises nothing, as the export below notes
+    raise RuntimeError("mode_set did not enter Edit Mode, so the bones cannot be made")
 for name, (head, tail, _, parent) in PARTS.items():
     eb = arm.edit_bones.new(name)
     eb.head, eb.tail, eb.use_deform = head, tail, True  # head and tail apart: a zero-length bone is dropped on leaving
     if parent:
         eb.parent = arm.edit_bones[parent]
-bpy.ops.object.mode_set(mode='OBJECT')
+if bpy.ops.object.mode_set(mode='OBJECT') != {'FINISHED'}:
+    raise RuntimeError("mode_set did not leave Edit Mode, so the bones are not written to the armature")
 assert len(arm.bones) == len(PARTS), f"{len(arm.bones)} bones, not {len(PARTS)}"
 
 # 3. One box per part, bound rigidly: all its vertices in its bone's vertex group at 1.0, an Armature modifier, the armature

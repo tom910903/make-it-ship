@@ -1697,7 +1697,7 @@ test('run L Q21: rm, truncate and a move of a .git file, reading one, a sed or p
 // config that sets core.fsmonitor, core.hooksPath, filter.*, diff.*.textconv, diff.external, diff.*.command, merge.*.driver, include.path
 // or includeIf.*.path (any letter case; the old form, set, --add or --replace-all, any scope or --file). Reads and other keys pass
 test('run L r4 §2 (c): writes to a .git directory\'s config, config.worktree and hooks and a git config setting a key that runs commands ask with and without a run; reads and other keys pass', () => {
-  const bad = [], RUNS = 'is a repository\'s git configuration or a hook: git runs the commands it names', GIT = 'a lasting change to git configuration or hooks; needs your approval';
+  const bad = [], RUNS = 'is a repository\'s git configuration or a hook: git runs the commands it names or reads the config files it includes', GIT = 'a lasting change to git configuration or hooks; needs your approval';
   const asks = (input, reason) => { for (const c of [ctx, noRun]) { const r = classify(input, c); if (r.decision !== 'ask' || r.reason !== `make-it-ship: ${reason}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(input.tool_input)} → ${JSON.stringify(r)}`); } };
   for (const p of ['.git/config', '.GIT/Config', '.git/config.worktree', '.git/hooks/pre-commit', '.git/hooks', '.git/worktrees/wt/config.worktree', '.git/modules/sub/config', '.git/modules/sub/hooks/post-checkout', '/srv/other/.git/config']) {
     const abs = p.startsWith('/') ? p : `${REPO}/${p}`;
@@ -1709,7 +1709,7 @@ test('run L r4 §2 (c): writes to a .git directory\'s config, config.worktree an
     ['git config --add filter.lfs.clean x', 'filter.lfs.clean'], ['git config --replace-all diff.pdf.textconv x', 'diff.pdf.textconv'], ['git config --global diff.external x', 'diff.external'],
     ['git config --local diff.pdf.command x', 'diff.pdf.command'], ['git config --worktree merge.ours.driver true', 'merge.ours.driver'], ['git config --system include.path /tmp/x', 'include.path'],
     ['git config --file .git/config includeIf.gitdir:~/w/.path /tmp/y', 'includeIf.gitdir:~/w/.path'], ['git config --type bool core.fsmonitor true', 'core.fsmonitor'], ['git -C sub config set --append core.hooksPath x', 'core.hooksPath']]) {
-    asks(bash(cmd), `git config sets ${key}: git runs the commands it names — ${GIT}`);
+    asks(bash(cmd), `git config sets ${key}: git runs the commands it names or reads the config files it includes — ${GIT}`);
   }
   for (const cmd of ['git config --get core.fsmonitor', 'git config --get-all core.hooksPath', "git config --get-regexp '^filter\\.'", 'git config --list', 'git config -l', 'git config get core.fsmonitor',
     'git config list --show-origin', 'git config core.hooksPath', 'git config --type bool core.fsmonitor', 'git config --unset core.fsmonitor', 'git config unset core.hooksPath', 'git config user.name Test',
@@ -1741,7 +1741,7 @@ test('O7: a spaced value of -C, -c, --git-dir, --work-tree, --namespace, --confi
     for (const c of [ctx, noRun]) {
       const r = classify(bash(`git ${o} $(true) push --force origin main`), c), cfg = classify(bash(`git ${o} config core.fsmonitor x`), c);
       if (!isDeepStrictEqual(r, FP)) bad.push(`${c.activeRun ? 'run' : 'no run'}: git ${o} $(true) push → ${JSON.stringify(r)}`);
-      if (cfg.reason !== `make-it-ship: git config sets core.fsmonitor: git runs the commands it names — ${GIT_ASK}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: git ${o} config → ${JSON.stringify(cfg)}`);
+      if (cfg.reason !== `make-it-ship: git config sets core.fsmonitor: git runs the commands it names or reads the config files it includes — ${GIT_ASK}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: git ${o} config → ${JSON.stringify(cfg)}`);
     }
   }
   assert.deepEqual(bad, []);
@@ -1826,7 +1826,7 @@ test('O10 r4: the deny-only scan reads a text of 9M characters and still denies 
 // they ask now like a .git directory's config, with and without a run (shown with the guard on only), through the file tools, an MCP writer
 // and Bash. The other file of that pair (~/.config/git/config while XDG_CONFIG_HOME is set) and other files there keep their decisions
 test('O10: writes to ~/.gitconfig and $XDG_CONFIG_HOME/git/config (default ~/.config/git/config) ask with and without a run; reading them and other files there pass', () => {
-  const saved = process.env.XDG_CONFIG_HOME, home = homedir(), bad = [], RUNS = 'is your git configuration (read in every repository): git runs the commands it names';
+  const saved = process.env.XDG_CONFIG_HOME, home = homedir(), bad = [], RUNS = 'is your git configuration (read in every repository): git runs the commands it names or reads the config files it includes';
   try {
     for (const [xdg, file] of [[undefined, `${home}/.config/git/config`], ['', `${home}/.config/git/config`], ['/srv/xdg', '/srv/xdg/git/config']]) {
       if (xdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = xdg;
@@ -1853,9 +1853,9 @@ test('O10: writes to ~/.gitconfig and $XDG_CONFIG_HOME/git/config (default ~/.co
 // rule: both ask with and without a run, as echo x >> ~/.gitconfig does. O10 r2 (run 20261207-1645-6974, review round 2): Before, a find
 // that -exec ran directly was not read, so find . -exec find {} -fprint ~/.gitconfig \; did not ask; now what it prints asks too
 test('O10 r1: what find prints into your ~/.gitconfig or runs into a .git hook asks with and without a run, as echo x >> ~/.gitconfig does', () => {
-  const bad = [], mine = `${homedir()}/.gitconfig is your git configuration (read in every repository): git runs the commands it names`;
+  const bad = [], mine = `${homedir()}/.gitconfig is your git configuration (read in every repository): git runs the commands it names or reads the config files it includes`;
   for (const [cmd, why] of [['echo x >> ~/.gitconfig', mine], ['find . -fprint ~/.gitconfig', mine], ['find . -exec find {} -fprint ~/.gitconfig \\;', mine],
-    ['find . -exec cp {} .git/hooks/pre-commit \\;', `${REPO}/.git/hooks/pre-commit is a repository's git configuration or a hook: git runs the commands it names`]]) {
+    ['find . -exec cp {} .git/hooks/pre-commit \\;', `${REPO}/.git/hooks/pre-commit is a repository's git configuration or a hook: git runs the commands it names or reads the config files it includes`]]) {
     for (const c of [ctx, noRun]) { const r = classify(bash(cmd), c); if (r.decision !== 'ask' || r.reason !== `make-it-ship: ${why} — ${GIT_ASK}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(r)}`); }
   }
   assert.deepEqual(bad, []);
@@ -1875,7 +1875,7 @@ test('qO3: a git config of the keys that run commands at signing, over ssh, for 
     ['git config alias.co checkout', 'alias.co'], ["git config --global alias.x '!sh evil.sh'", 'alias.x'], ['git config submodule.lib.update "!sh x"', 'submodule.lib.update'],
     ['git config remote.origin.uploadpack x', 'remote.origin.uploadpack'], ['git config remote.origin.receivepack x', 'remote.origin.receivepack'],
     ['git config protocol.allow always', 'protocol.allow'], ['git config protocol.ext.allow always', 'protocol.ext.allow']]) {
-    for (const c of [ctx, noRun]) { const r = classify(bash(cmd), c); if (r.reason !== `make-it-ship: git config sets ${key}: git runs the commands it names — ${GIT_ASK}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(r)}`); }
+    for (const c of [ctx, noRun]) { const r = classify(bash(cmd), c); if (r.reason !== `make-it-ship: git config sets ${key}: git runs the commands it names or reads the config files it includes — ${GIT_ASK}`) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd} → ${JSON.stringify(r)}`); }
   }
   for (const cmd of ['git config core.editor vim', 'git config --global core.pager less', 'git config --get alias.co', 'git config alias.co', 'git config --unset credential.helper', 'git config gpg.format ssh',
     'git config user.signingKey x', 'git config credential.https://example.com.username me', 'git config remote.origin.url x', 'git config protocol.version 2', 'git config submodule.lib.url x', 'git -c alias.x=!true x']) {
@@ -1950,7 +1950,7 @@ test('O11: an MCP delete or remove of sub/.git and a move or copy whose source k
 // services/logs or tools/refs passed; now only the .git's own and a worktrees/<name>'s (a worktree's name has no /) pass, and a submodule's
 // config and hooks ask whatever its name, a branch named config in a submodule too, as before this run
 test('sm4: reading a .git config or hook and writing a branch named config or hooks or its log in the .git or a worktree pass with and without a run; writes to .git/config, .git/hooks/<name> and anything named so in a submodule still ask', () => {
-  const bad = [], RUNS = 'is a repository\'s git configuration or a hook: git runs the commands it names';
+  const bad = [], RUNS = 'is a repository\'s git configuration or a hook: git runs the commands it names or reads the config files it includes';
   const write = (p) => ({ tool_name: 'Write', tool_input: { file_path: p, content: 'x' }, cwd: REPO });
   for (const input of [bash('cat < .git/config'), bash('tr a b < .git/hooks/pre-commit'), bash('grep -q x < .git/worktrees/w/config.worktree'), write('.git/refs/heads/config'), write('.git/refs/heads/hooks'),
     write('.git/refs/heads/feature/hooks/x'), write('.git/logs/refs/heads/config'), write('.git/worktrees/w/logs/HEAD'), write('.git/worktrees/w/refs/bisect/config'), bash('echo x > .git/refs/heads/hooks')]) {
@@ -2097,7 +2097,7 @@ test('B3 r5: what a find run directly by a find runs is read under both splittin
   const bad = [`${M} ${M} cp x sub/.git ';x' ';'`, `${M} env ${M} tee sub/.git ';x' \\;`, `${M} ${M} ${M} cp x sub/2/commondir ';y' ';x' ';'`,
     `find . -exec find . -exec true ';x' -fprint sub/.git ';'`].flatMap((cmd) => deniedEverywhere(cmd));
   bad.push(...deniedEverywhere(`${M} ${M} rm -rf ${S} ';x' ';'`, MANAGED), ...deniedEverywhere(`${M} ${M} find ${S} -delete ';x' ';'`, MANAGED));
-  const hook = `${M} ${M} cp x .git/hooks/pre-commit ';x' ';'`, why = `make-it-ship: ${REPO}/.git/hooks/pre-commit is a repository's git configuration or a hook: git runs the commands it names — ${GIT_ASK}`;
+  const hook = `${M} ${M} cp x .git/hooks/pre-commit ';x' ';'`, why = `make-it-ship: ${REPO}/.git/hooks/pre-commit is a repository's git configuration or a hook: git runs the commands it names or reads the config files it includes — ${GIT_ASK}`;
   for (const c of [ctx, noRun]) { const r = classify(bash(hook), c); if (r.decision !== 'ask' || r.reason !== why) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${hook} → ${JSON.stringify(r)}`); }
   // n finds, each run directly by the one before, the last running s; each but the outermost -exec ends at a word only macOS's find ends one at
   const nested = (n, s) => `${'find . -exec '.repeat(n)}${s} ${Array.from({ length: n }, (_, i) => (i < n - 1 ? `';${i}'` : "';'")).join(' ')}`;
@@ -2108,8 +2108,11 @@ test('B3 r5: what a find run directly by a find runs is read under both splittin
 
 // B3 r5 (the same fix): what a find run directly runs joins the list with a loop, since push(...list) overflows the stack past about
 // 120,000 commands (O6): 130,000 commands it runs, each ended where only macOS's find ends one, are classified with no throw within 10 s
+// T0 (run 20261211-1105-e734, D-20261210-62ed): Before, it was read whole and allowed; now its 40,752 units of find handling pass FINDS
+// (10,000), so the rest is left unread under the fail-closed rules and asked, the limit named
 test('B3 r5: a find run directly that runs 130,000 commands is classified with no throw within 10 s', (t) => {
-  assert.deepEqual(timed(t, 'a find running a find of 130,000 commands', `find . -exec find . ${"-exec true ';x' ".repeat(130000)}';'`, noRun), { decision: 'allow' });
+  assert.equal(timed(t, 'a find running a find of 130,000 commands', `find . -exec find . ${"-exec true ';x' ".repeat(130000)}';'`, noRun).decision, 'ask');
+  assert.deepEqual(guardLimits(), ['work budget']);
 });
 
 // B5 r5 (run 20261207-1645-6974, review round 5): Before, two of the scan's rules had no test of their own: scanStart's skip of a leading
@@ -2127,9 +2130,12 @@ test('B5 r5: the scan denies a force push in a later -exec, and what its regex c
 // B4 r5 (run 20261207-1645-6974, review round 5): Before, findCommands returned both splittings also where they were the same, so a find's
 // command was read twice at each level of finds in scripts (32 times five levels deep): a 74 KB script five finds deep spent the work budget
 // and asked; now macOS's splitting adds only the commands GNU's does not have, so it is allowed with no limit reached
-test('B4 r5: a 74 KB script five finds deep is read once per level: allowed with no limit reached', () => {
+// T0 (run 20261211-1105-e734, D-20261210-62ed): Before, a 74 KB script was allowed with no limit; now its 35,535 units pass FINDS (10,000)
+// and it is asked, so a 16 KB script, read once per level within FINDS, keeps the B4 r5 pin (read twice per level, it would pass FINDS)
+test('B4 r5: a script five finds deep is read once per level: 16 KB is allowed with no limit reached, 74 KB passes FINDS and is asked', () => {
   const nest = (n, s, wrap) => { for (let i = 0; i < n; i++) s = wrap(s); return s; };
-  assert.deepEqual(decides(nest(5, `echo ${'y'.repeat(74 * 1024)}`, (x) => `find . -exec sh -c ${q(x)} \\;`), 'allow'), []);
+  assert.deepEqual(decides(nest(5, `echo ${'y'.repeat(16 * 1024)}`, (x) => `find . -exec sh -c ${q(x)} \\;`), 'allow'), []);
+  assert.deepEqual(decides(nest(5, `echo ${'y'.repeat(74 * 1024)}`, (x) => `find . -exec sh -c ${q(x)} \\;`), 'ask', ['work budget']), []);
 });
 
 // ---- run 20261207-1645-6974, review round 6
@@ -2370,4 +2376,123 @@ test('r14: 26 calls of a function whose find script throws on parse, then a forc
 test('r14: a find script that throws on parse and copies x/.git into a folder is denied as a .git write', () => {
   const r = classifyAt(bash(`find . -exec sh -c 'echo $(${':;'.repeat(150000)}); cp -r x/.git realdir' ';'`), noRun);
   assert.deepEqual(r, GIT_FILE);
+});
+
+// ---- run 20261211-1105-e734 (T2): the deny-only scan reads function names and $'…', a find's pushes, finds that overwrite what they find, find's
+// value-taking primaries, a cd in a find's script and -execdir. Every guarded word is assembled here from parts: readonly.test.mjs classifies every
+// quoted literal of this file
+const T2_PUSH = ['git', `pu${'sh'}`, '--force', 'origin', `ma${'in'}`].join(' '), T2_GIT = ['.', 'git'].join(''), T2_SUB = `sub/${T2_GIT}`;
+const T2_DIR = `${T2_GIT}/${['make', 'it', 'ship'].join('-')}`, T2_STATE = `${T2_DIR}/runs/r1`, T2_E = '\\;';
+const t2bomb = `z(){ ${'z;'.repeat(14)} }; z`, t2all = (cmds, want) => assert.deepEqual(cmds.flatMap((c) => deniedEverywhere(c, want)), []);
+
+test('T2 (a): the scan reads each command start as written, after every function name the text defines, and after all but the last of a run of them', () => {
+  const fn = `git(){ command git "$@"; }; f(){ "$@"; }; ${t2bomb}`;
+  t2all([`${fn}; sh -c ${q(`f ${T2_PUSH}`)}`, ...['nice', 'time', 'exec', 'noglob', 'nocorrect', '-', 'time f nice'].map((m) => `${fn}; sh -c ${q(`f ${m} ${T2_PUSH}`)}`),
+    `git(){ command git "$@"; }; ${t2bomb}; sh -c ${q(T2_PUSH)}`,
+    // T1's forms, read by the scan too
+    ...['f f', 'f sh -c', 'f eval', 'f bash -c', 'noglob f', 'nocorrect f', '- f', 'coproc f', 'builtin', 'f time', 'f nice', 'f exec'].map((m) => `f(){ "$@"; }; ${m} ${/ -c$|eval$/.test(m) ? q(T2_PUSH) : T2_PUSH}`),
+    `g(){ f "$@"; }; f(){ "$@"; }; g g f ${T2_PUSH}`, `g(){ sh -c "$@"; }; g ${q(T2_PUSH)}`, `g(){ eval "$@"; }; g ${q(T2_PUSH)}`], FP);
+  t2all([`cp(){ command cp "$@"; }; ${t2bomb}; sh -c ${q(`cp x ${T2_SUB}`)}`, `cp(){ command cp "$@"; }; f(){ "$@"; }; ${t2bomb}; sh -c ${q(`f cp x ${T2_SUB}`)}`,
+    `f(){ "$@"; }; f f cp x ${T2_SUB}`, `f(){ "$@"; }; f sh -c ${q(`cp x ${T2_SUB}`)}`, `f(){ "$@"; }; f eval ${q(`cp x ${T2_SUB}`)}`], GIT_FILE);
+  // a name right after a wrapper that runs no function is a program, and the readings add no deny to what runs no push
+  for (const ok of ['f(){ "$@"; }; f echo hi', 'git(){ command git "$@"; }; f(){ "$@"; }; f git status', 'f(){ echo "$@"; }; f nice git status']) assert.equal(denyScan(ok, 'feature'), null, ok);
+});
+
+test('T2 (a): a chain of 100,000 function names before a bomb and a shell that pushes is denied in both guard states, within a generous time bound', (t) => {
+  const chain = 'f '.repeat(100000);
+  for (const command of [`f(){ "$@"; }; ${chain}sh -c ${q(T2_PUSH)}`, `f(){ "$@"; }; ${t2bomb}; ${chain}sh -c ${q(T2_PUSH)}`, `f(){ "$@"; }; ${chain}nice ${T2_PUSH}`]) {
+    for (const c of [ctx, noRun]) assert.deepEqual(timed(t, 'a chain of 100,000 function names', command, c), FP);
+    const at = performance.now();
+    assert.deepEqual(denyScan(command, 'feature'), FP);
+    assert.ok(performance.now() - at < 10000, 'the scan reads the chain in three linear passes');
+  }
+});
+
+test('T2 (g): the scan reads the text with $\'…\' decoded as bash and as zsh decode it', () => {
+  t2all([`cp x sub/$'${T2_GIT}'`, `cp x sub/$'\\x2egit'`, `echo x > sub/$'\\x2egit'`, `cp x sub/$'\\056git'`], GIT_FILE);
+  t2all([`${T2_PUSH.slice(0, -4)}$'main'`, `${T2_PUSH.slice(0, -4)}$'\\x6dain'`], FP);
+  t2all([`rm -rf $'\\x2e'git/make-it-ship`], MANAGED);
+  for (const c of [ctx, noRun]) assert.equal(classify(bash(`rm -rf $'\\x2e'git/${T2_STATE.slice(5)}`), c).decision, 'deny');
+  assert.equal(denyScan(`rm -rf $'\\x2e'git/${T2_STATE.slice(5)}`, 'feature').decision, 'deny');
+  assert.equal(denyScan("echo $'hello\\n' > out.txt", 'feature'), null);
+});
+
+test('T2 (b): a force push to main that find runs is denied with and without a run and by the scan; another push asks in a run as a top-level one does', () => {
+  const forms = [];
+  for (const o of ['-exec', '-execdir', '-ok', '-okdir']) forms.push(`find . ${o} ${T2_PUSH} ${T2_E}`, `find . -type f ${o} true ${T2_E} ${o} ${T2_PUSH} ${T2_E}`, `find . ${o} sh -c ${q(T2_PUSH)} ${T2_E}`, `find . ${o} sh -c ${q(`true; ${T2_PUSH}`)} ${T2_E}`);
+  t2all(forms, FP);
+  const plain = 'git push origin main', find = `find . -exec ${plain} ${T2_E}`;
+  for (const c of [ctx, noRun]) assert.equal(classify(bash(find), c).decision, classify(bash(plain), c).decision, `${c.activeRun}`);
+  assert.equal(classify(bash(find), ctx).decision, 'ask');
+  assert.equal(denyScan(`find . -exec echo hi ${T2_E}`, 'feature'), null);
+});
+
+test('T2 (e): a find of the run state whose script overwrites what it finds, by a loop, a positional parameter, a redirect, sed -i or perl -i, is denied everywhere; so is {} inside a word', () => {
+  const sh = (s) => `find ${T2_DIR} -exec sh -c ${q(s)} _ {} ${T2_E}`;
+  t2all([sh('for f; do cp /dev/null "$f"; done'), sh('for f in "$@"; do cp /dev/null "$f"; done'), `find ${T2_DIR} -exec sh -c ${q('cp /dev/null "$0"')} {} ${T2_E}`, sh(': > "$1"'),
+    `find ${T2_DIR} -exec sed -i s/a/b/ {} ${T2_E}`, `find ${T2_DIR} -exec perl -pi -e s/a/b/ {} ${T2_E}`, `find ${T2_DIR} -exec cp x ./{} ${T2_E}`, `find ${T2_DIR} -exec cp x {}.bak ${T2_E}`,
+    `find ${T2_GIT} -exec rm -rf {}/make-it-ship ${T2_E}`, `find ${T2_GIT} -maxdepth 0 -exec rm -rf {}/make-it-ship ${T2_E}`], MANAGED);
+  for (const ok of [`find src -exec sed -i s/a/b/ {} ${T2_E}`, `find src -exec sh -c ${q(': > "$1"')} _ {} ${T2_E}`, `find src -exec cp x {}.bak ${T2_E}`]) {
+    for (const c of [ctx, noRun]) assert.equal(classify(bash(ok), c).decision, 'allow', ok);
+  }
+});
+
+// fix round 2 of run 20261211-1105-e734 (spec r2 MAJOR-2): gawk's or awk's -i inplace and ruby's -i (alone or in -pi) edit in place, as sed -i and perl -i do
+test('T2 (e): a find of the run state whose script edits what it finds in place with gawk -i inplace or ruby -i is denied everywhere', () => {
+  t2all([`find ${T2_DIR} -exec gawk -i inplace 1 {} ${T2_E}`, `find ${T2_DIR} -exec ruby -i -pe 1 {} ${T2_E}`, `find ${T2_DIR} -exec awk -i inplace 1 {} ${T2_E}`,
+    `find ${T2_DIR} -exec ruby -pi -e 1 {} ${T2_E}`, `find ${T2_DIR} -exec gawk --include=inplace 1 {} ${T2_E}`], MANAGED);
+  for (const ok of [`find src -exec gawk -i inplace 1 {} ${T2_E}`, `find src -exec ruby -i -pe 1 {} ${T2_E}`, `find ${T2_DIR} -exec gawk 1 {} ${T2_E}`, `find ${T2_DIR} -exec ruby -pe 1 {} ${T2_E}`]) {
+    for (const c of [ctx, noRun]) assert.equal(classify(bash(ok), c).decision, 'allow', ok);
+    assert.equal(denyScan(ok, 'feature'), null, ok);
+  }
+});
+
+// fix round 3 of run 20261211-1105-e734 (spec r3 MAJOR-1): perl's -0 takes octal digits and -l digits too, so -0pi, -00pi and -0777pi edit in place;
+// so do -i.bak, -i.orig, --in-place=SUFFIX, sed's -E -i and -i -e, and perl -p -i -e
+test('T2 (e): an in-place edit whose option cluster holds digits (perl -0pi) or a suffix is denied everywhere in a find of the run state', () => {
+  const x = (s) => `find ${T2_DIR} -exec ${s} {} ${T2_E}`;
+  t2all([x('perl -0pi -e 1'), `find ${T2_DIR} -exec perl -0pi -e 1 {} +`, x('perl -00pi -e 1'), `find ${T2_DIR} -exec sh -c ${q('perl -0pi -e 1 "$1"')} _ {} ${T2_E}`,
+    x('perl -0777pi -e 1'), x('perl -i.bak -pe 1'), x('perl -i.orig -pe 1'), x('sed --in-place=.b 1d'), x('sed -E -i 1d'), x('sed -i -e 1d'), x('perl -p -i -e 1')], MANAGED);
+  for (const ok of [`find src -exec perl -0pi -e 1 {} ${T2_E}`, `find ${T2_DIR} -exec perl -0p -e 1 {} ${T2_E}`, `find ${T2_DIR} -exec perl -0777 -ne 1 {} ${T2_E}`]) {
+    for (const c of [ctx, noRun]) assert.equal(classify(bash(ok), c).decision, 'allow', ok);
+    assert.equal(denyScan(ok, 'feature'), null, ok);
+  }
+});
+
+test('T2: find\'s value-taking primaries are read left to right, so a value no longer hides a starting point and -delete or -rm still delete wherever they stand', () => {
+  t2all([`find . -printf -name ${T2_DIR} -rm`, `find . -name -name ${T2_DIR} -delete`, `find . -fprintf f -name ${T2_DIR} -rm`, `find . -f -name ${T2_DIR} -rm`, `find -f${T2_DIR} -- -delete`,
+    `find ${T2_DIR} -printf -delete`, `find . -samefile ${T2_DIR} -delete`, `find . -newer ${T2_DIR} -rm`, `find -files0-from ${T2_DIR}/x -delete`], MANAGED);
+  for (const c of [ctx, noRun]) assert.equal(classify(bash(`find . -not -path './${T2_DIR}/*' -delete`), c).decision, 'allow');
+});
+
+test('T2 U5: a literal cd in what -exec and -ok run is followed from the shell\'s directory; after a cd that is no literal, and for -execdir and -okdir, commands are judged by name when a starting point may be .git', () => {
+  const cd = (t, o = '-exec') => `find ${t} -maxdepth 0 ${o} sh -c ${q('cd .git && rm -rf make-it-ship')} ${T2_E}`;
+  const bad = [cd('.'), cd('src'), cd('src', '-ok'), `find ${T2_GIT} -maxdepth 0 -exec sh -c ${q('cd "$1" && rm -rf make-it-ship')} _ {} ${T2_E}`,
+    `find . -maxdepth 2 -path './${T2_GIT}/HEAD' -exec sh -c ${q('cd "$(dirname "$1")" && rm -rf make-it-ship')} _ {} ${T2_E}`,
+    `find ${T2_GIT}/hooks -maxdepth 0 -execdir rm -rf make-it-ship ${T2_E}`, `find .. -execdir rm -rf make-it-ship ${T2_E}`, `find . -okdir rm -rf make-it-ship ${T2_E}`, `find ${T2_GIT} -execdir sh -c ${q('cd . && rm -rf make-it-ship')} ${T2_E}`];
+  for (const cmd of bad) for (const c of [ctx, noRun]) assert.deepEqual(classify(bash(cmd), c), MANAGED, `${c.activeRun}: ${cmd}`);
+  for (const cmd of [`find src -exec sh -c ${q('cd "$1" && rm -rf make-it-ship')} _ {} ${T2_E}`, `find src -execdir rm -rf make-it-ship ${T2_E}`, `find src -exec rm -rf make-it-ship ${T2_E}`]) {
+    for (const c of [ctx, noRun]) assert.equal(classify(bash(cmd), c).decision, 'allow', `${c.activeRun}: ${cmd}`);
+  }
+});
+
+test('T2 U5: -execdir judges its commands by name when a starting point holds a .git entry (one lookup) or is the repository root or an ancestor of it, by real paths', () => {
+  const base = rp(mkd(pj(tmp(), 't2-execdir-'))), root = pj(base, 'repo');
+  try {
+    for (const d of [pj(root, 'sub'), pj(base, 'with', T2_GIT), pj(base, 'without')]) mkdir(d, { recursive: true });
+    const at = (cwd, repoRoot, cmd, c) => classifyAt({ tool_name: 'Bash', tool_input: { command: cmd }, cwd }, { ...c, repoRoot });
+    const rm = `-execdir rm -rf make-it-ship ${T2_E}`;
+    for (const c of [ctx, noRun]) {
+      assert.deepEqual(at(base, root, `find with ${rm}`, c), MANAGED, 'a .git entry in the starting point');
+      assert.equal(at(base, root, `find without ${rm}`, c).decision, 'allow');
+      assert.deepEqual(at(pj(root, 'sub'), root, `find .. ${rm}`, c), MANAGED, 'the repository root');
+      assert.deepEqual(at(pj(root, 'sub'), root, `find ../.. ${rm}`, c), MANAGED, 'an ancestor of the repository root');
+      assert.equal(at(pj(root, 'sub'), root, `find . ${rm}`, c).decision, 'allow', 'below the root, no .git entry');
+    }
+  } finally { rmf(base, { recursive: true, force: true }); }
+});
+
+test('T2: what find runs is read for the protected-file asks a top-level command gets (rm ~/.gitconfig)', () => {
+  const cmd = `find . -exec rm ${homedir()}/.gitconfig ${T2_E}`;
+  for (const c of [ctx, noRun]) { const r = classify(bash(cmd), c); assert.equal(r.decision, 'ask'); assert.ok(r.reason.includes('is your git configuration'), r.reason); }
 });

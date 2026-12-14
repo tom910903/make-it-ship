@@ -38,6 +38,8 @@ const bashState = (s) => BASH_STATE.test(s) || BASH_STATE_GIT.test(s);
 // review r1 M1: a file named commondir in a git directory (or in a folder git finds as a bare repository) is the same kind of pointer,
 // to the common directory with the config, hooks and run state, so it is refused the same (git worktree add writes its own). qN2 (run
 // 20261207-1645-6974): Before, the message said "a file" for a folder too and not what to do; now it says both
+// O3 (run 20261211-1105-e734): the rule holds wherever the file is (in this repository, outside it, below any folder the command names), since the
+// pointer works from any place git or mis meets it; it is never limited to the repository's own tree
 const GIT_FILE = "writing a file or folder named .git or commondir is not allowed: it points git and mis at another git directory, so mis would write that repository's run state; if you meant it, run it yourself";
 const gitName = (p) => ['.git', 'commondir'].includes(basename(p).toLowerCase());
 // O2 and sm3 (run 20261207-1645-6974): git reads commondir only as a file, so a folder named commondir points nowhere (classify() only)
@@ -76,7 +78,7 @@ const outsideScope = (abs, paths) => { const r = nfc(kept(abs)); return !paths.m
  *  expandPath, 2.1.292). guard.mjs picks the worktree context with it too. */
 export const toolPath = (p, cwd) => resolve(cwd, p.trim().replace(/^~(?=\/|$)/, homedir()));
 
-import { baseReading, commandsOf, normalize, parseShell, KEYWORDS, WRAPPERS } from './shell.mjs';
+import { baseReading, commandsOf, decodeAnsiC, MOVES, normalize, paramOf, parseShell, positionalIn, POSITIONAL_ANY, setWords, startIn, unsure, KEYWORDS, WRAPPERS } from './shell.mjs';
 import { describeFindings } from './redact.mjs';
 import { BROWSE_ALWAYS_ASK, alwaysAskIn, uploadsIn } from './browse/util.mjs';
 import { browseDir } from './browse/client.mjs';
@@ -249,9 +251,34 @@ export const guardErrors = () => caught;
 // or from LOOKS (the find paths 035b9ee never looked up). Past MORE that work is skipped and the classification cut short, as past this budget.
 // r12 (run 20261207-1645-6974, review round 12): Before, the second reading of such a delimiter drew from MORE too; now a pass of its own reads
 // 035b9ee's reading first (classifyText), and the second pass spends this budget on every reading's commands
+// T0 (run 20261211-1105-e734, D-20261210-62ed): Before, the find handling run 1 added drew from MORE (a find's scripts and the protected files
+// among what it writes), REREADS (reading a find again) and LOOKS (the paths of finds 035b9ee never looked up), 550,000 units in all, so a
+// crafted form under ARG_MAX added 3.7-5.3 s to 035b9ee's own checks and pushed its deny past the hook's 15 s; now all of it draws from FINDS,
+// one budget of its own in the same units, renewed per pass. Its size is measured: at a load of 5 the costliest unit, a dense script read five
+// finds deep, takes about 20 µs, so 10,000 units add about 0.2 s (quality r13's cn forms: +0.2 s where f8e49bd added 5 s; spec r13's: +0.15 s
+// where it added 3-4 s). Past it a find's script is left unread (a cut find counts as deleting from the paths its words name, an unread
+// script's .git and commondir words as writes), no path of it is looked up, and the classification is cut short ('work budget'); no other
+// budget is spent in its place
+// T2 (run 20261211-1105-e734): Before, the deny-only scan read the text once; now it also reads each command start after the function names the text
+// defines (two more readings of the start) and, where the text holds $', two copies of it with each $'…' decoded. They draw from SCANS, a budget of
+// its own that 035b9ee's checks and the other budgets never spend, renewed per pass and by denyOnError: a start that a defined name begins costs 24 and,
+// for each other reading that starts elsewhere, the words it reads and four; the words after a find's -exec, -execdir, -ok or -okdir, up to the next, cost
+// their number and three; a copy costs twice its characters. Past it the extra reading is skipped and the limit recorded (the scan has read the text as
+// written, and a classification that reached the limit asks unless a deny decides). The size is measured: a unit takes about 0.4 µs (at a load of 5
+// a copy of 760 KB with 60,000 commands took 0.55 s, 60,000 calls of a function with a -- word 0.3 s of readings), so 500,000 add about 0.2 s
+// T1 (run 20261211-1105-e734, D-20261210-8c34): Before, a command that a function's or an `sh -c` script's substituted arguments made
+// (f(){ "$@"; }; f f <push>, f sh -c '<push>', sh -c 'rm -rf "$1"' _ <state>) was not read again, so the forms passed; now shell.mjs's commandsOf reads
+// it again (a script expanded, a function called, the words after the script substituted), one level deeper, from REDO, a budget of its own that
+// 035b9ee's checks never spend (nor FINDS or MORE), renewed per pass. A command it makes spends REREAD units and one per character of its paths
+// (an eighth of the other words) besides what commandsOf spends, because policy.mjs's checks of a command cost far more than its making; and
+// the work those checks spend (a path in a deep directory: 10,000 units, 30 ms) is charged to RECHECKS, a fifth of it, in classifyCommands's
+// loops (meter). Past either the reading, or the checks of what it made, is skipped and the classification cut short ('work budget'): the scan
+// decides, else an ask. The sizes are measured at a load of 8-12, in-process and in the hook, on trees that alternate (f f true 20,000 times, a
+// call of a function with 40,000 words ten times over, 800 calls with 600-character paths, 1,500 calls of cd, rm, cp or tee below a cd into 1,000
+// levels): they add 0.05-0.2 s each, much of it the scan that any limit runs
 export const WORK_BUDGET = 250000;
-const REALISH = 4, NESTED = 50, DEPTH = 8, REREADS = 50000, LOOKS = 250000, PATHS = 2 ** 27, JOINS = 2 ** 27, MORE = WORK_BUDGET;
-let work = { left: WORK_BUDGET }, more = { left: MORE }, rereads = REREADS, level = 0, limits = new Set(), hits = 0, skipped = new Map(), looks = LOOKS, looked = new Map(), paths = PATHS, joins = JOINS, followed = false;
+const REALISH = 4, NESTED = 50, DEPTH = 8, FINDS = 10000, REDO = 8000, REREAD = 100, RECHECKS = 4000, SCANS = 500000, PATHS = 2 ** 27, JOINS = 2 ** 27, MORE = WORK_BUDGET;
+let work = { left: WORK_BUDGET }, more = { left: MORE }, finds = { left: FINDS }, redo = { left: REDO, each: REREAD }, rechecks = { left: RECHECKS }, scans = { left: SCANS }, level = 0, limits = new Set(), hits = 0, skipped = new Map(), looked = new Map(), paths = PATHS, joins = JOINS, followed = false;
 // B3 r8b (run 20261207-1645-6974, review round 8, the session): a path in a find with a cut find among what it runs is looked up once per
 // classify() call, from LOOKS lookups of distinct paths of its own, not from the work budget: thousands of nests repeat a few paths, and a
 // link to .git among them is followed again; past LOOKS a path counts as written, as past the work budget
@@ -264,7 +291,9 @@ let work = { left: WORK_BUDGET }, more = { left: MORE }, rereads = REREADS, leve
 // most about 1 s (its largest lookup, about 10,400 levels), and the crafted forms of round 9 take 0.3-1.9 s in the hook at a load of 5-6.
 // Once LOOKS is spent a path is refused before its cost is reckoned, as before (splitting each of 20,000 paths below a deep cd took 4 s)
 // S1 r10 (run 20261207-1645-6974, review round 10): followed says a lookup here led into the run state, whose result the cache returns again
-const realOnce = (p) => { if (looked.has(p)) return looked.get(p); if (looks < 0 || (looks -= lookupCost(p)) < 0) return p; const r = realish(p); looked.set(p, r); followed ||= stateWord(r); return r; };
+// T0 (run 20261211-1105-e734): Before, from LOOKS, and a path past it was refused with no limit recorded; now from FINDS, and a refused one
+// cuts the classification short
+const realOnce = (p) => { if (looked.has(p)) return looked.get(p); if (finds.left < 0 || (finds.left -= lookupCost(p)) < 0) { limit('work budget'); return p; } const r = realish(p); looked.set(p, r); followed ||= stateWord(r); return r; };
 /** What stopped the last classify() call short ('work budget', 'depth limit'): empty when it checked everything. */
 export const guardLimits = () => [...limits];
 const limit = (why) => { limits.add(why); hits++; };
@@ -346,7 +375,120 @@ export function denyScan(text, branch) {
   // characters) reached denyOnError, which then denied nothing; now what the scan cannot read is refused (fail closed)
   try { return scanText(text, branch); } catch { return deny('the guard could not read this command, so it is refused (fail closed); run its parts as separate commands'); }
 }
+// T2 (g) (run 20261211-1105-e734): Before, the scan read the text as written, so a name or a branch spelled with $'…' (cp x sub/$'.git', git push
+// --force origin $'main') passed it where classify() denied it; now, when the text holds $', the scan also reads a copy with each $'…' decoded as
+// bash decodes it and a copy decoded as zsh does (shell.mjs's decodeAnsiC), one linear pass each, and the first deny wins
+const ANSI_STRING = /\$'((?:\\[^]|[^'\\])*)'/g;
+// Fix round 3 (security r3 M1, withdrawing Q29's default): Before, only scanOne read the decoded copy, so an sh -c script or a word after it written as
+// $'…' passed; now, where the text holds a -c word, scanShells reads one more copy per shell, each $'…' decoded and put in double quotes with " \ $ and `
+// escaped (what the shell passes on), charged to SCANS as the first
 function scanText(text, branch) {
+  const r = scanOne(text, branch) ?? scanShells(text, branch);
+  if (r || !text.includes("$'")) return r;
+  for (const shell of ['bash', 'zsh']) {
+    if ((scans.left -= 2 * text.length) < 0) { limit('work budget'); break; }
+    const copy = text.replace(ANSI_STRING, (_, x) => decodeAnsiC(x, shell));
+    if (copy === text) continue;
+    const c = scanOne(copy, branch);
+    if (c) return c;
+    if (!SH_GATE.test(copy)) continue;
+    if ((scans.left -= 2 * text.length) < 0) { limit('work budget'); break; }
+    const s = scanShells(text.replace(ANSI_STRING, (_, x) => `"${decodeAnsiC(x, shell).replace(/["\\$`]/g, '\\$&')}"`), branch);
+    if (s) return s;
+  }
+  return null;
+}
+// T2 (a) (run 20261211-1105-e734): the names the text defines as functions, by one linear regex (shell.mjs's functionDefs heads), no parser
+const FUNCTION_HEADS = /(?:^|[\s;&|(){}])(?:function\s+([\w.:/-]+)\s*(?:\(\s*\))?|([\w.:/-]+)\s*\(\s*\))\s*[{(]/g;
+const definedNames = (t) => (t.includes('(') || t.includes('function') ? new Set([...t.matchAll(FUNCTION_HEADS)].map((m) => m[1] ?? m[2])) : new Set());
+// Fix round 2 of run 20261211-1105-e734 (spec r2 MAJOR-1, security r2 M1): Before, only an sh -c script whose command word was a positional parameter
+// was read from the words after it (scanFrom), so one with another command before or after it (sh -c 'true; "$@"' _ <push>), a positional inside a
+// command (sh -c 'git "$@"' _ push …) or as a write target (sh -c 'echo x > "$1"' _ sub/.git) passed the scan where classify() denies it; now each
+// `<shell> <options> -c <script> <words>` of the text (-o and +o take a value, one that starts with no - or +, so that each word reads one way), found by one regex, whose script holds a positional parameter (or the variable of a for loop over them)
+// is scanned once more as a copy with them put in: $0 the first word after the script, $N the N-th after it, $@ and $* (and the loop's variable)
+// all but $0. The copy spends its size from SCANS (past it the limit is recorded), and it is scanned with the text's function names, once, no deeper
+// (a "…" is read atomically, by a lookahead and a backreference, so that one left open costs one pass, not a backtrack through each split of its runs)
+// Fix round 3 (quality r3 B1, security r3 M1, spec r3 MINOR-3): Before, a word that both started a shell and read as an option (-/sh, the sh of -o sh)
+// made the lazy option loop read every later word from each start, charged nothing, and a script was found only right after -c, after a shell name
+// written plainly; now each side of -c reads at most SH_OPTS option words (--, -e, +e, -x, -o v, +o v, -O v, and bash's --rcfile f and --init-file f:
+// the options sh, dash, ksh, bash and zsh take), a shell with more of them is denied (fail closed), every shell start spends SCANS before the regex
+// runs, and the name may hold quotes and backslashes or a path ("sh", \sh, s''h, "/bin/bash", env -S "sh -c …"). A script after a value-taking option
+// scanStart does not skip (-O v, --rcfile f) is scanned even with no positional parameter. Each word reads one way: a value starts with no - or +
+// Fix round 4 (quality r4 B1, security r4 B1 and M1, spec r4 MAJOR-1): Before, the quote runs of a shell name (["'\\]*, side by side) and a path
+// class that also took quotes split one run of quotes every way (a word of 3,200 quotes took 26 s, a force push after it lost its deny), and the
+// option, -c and script words were read only as written (sh "-c", sh -\c, sh $'-c', 'git '"\"\$@\"" passed); now each quote run of the name is
+// read one way (a lookahead and a backreference: atomic, linear), each start spends SCANS as it is found, and the words after the name are read
+// one by one with a sticky regex and unquoted ("…", '…', backslashes, $'…' decoded for bash and for zsh, adjacent parts joined) before their
+// options, -c and script are read: at most SH_OPTS option words (17 or more: denied, fail closed), then from a script on to the end of its segment,
+// and a start inside the words of the one before reads its options only. The script is scanned with its positional parameters put in: exactly as
+// before, and by shell.mjs's rules A and B (unsure words and, where the arguments move, every one, as all the arguments and from each one on)
+const SH_OPTS = 16, SH_GATE = /-[^\s-]*c|\$'/; // a -c in any quoting, or a $'…' (no - is read twice: linear)
+let shq = 0;
+const shQ = () => String.raw`(?=(?<w${++shq}>["'\\]*))\k<w${shq}>`;
+const SH_STARTS = new RegExp(String.raw`(?<![^\s;&|(){}\x60])${shQ()}(?:[^\s;&|(){}\x60]*\/)?${shQ()}(?:b${shQ()}a|z|d${shQ()}a|k)?${shQ()}s${shQ()}h${shQ()}\s+`, 'g');
+const SH_TOKEN = /[ \t]*((?:[^\s;&|'"\\$]+|\$'(?:[^'\\]+|\\[^])*'?|\$|\\[^]|'[^']*'?|"(?:[^"\\]+|\\[^])*"?)+)/y;
+const SH_PART = /\$'((?:[^'\\]+|\\[^])*)'?|'([^']*)'?|"((?:[^"\\]+|\\[^])*)"?|\\([^])/g;
+const unquoted = (w, shell) => w.replace(SH_PART, (_, a, q, d, e) => (a !== undefined ? decodeAnsiC(a, shell) : q ?? e ?? d.replace(/\\([$`"\\])/g, '$1')));
+const SH_VALUE = /^(?:[-+][oO]|--rcfile|--init-file)$/, SH_LATE = /^(?:[-+]O|--rcfile|--init-file)$/;
+const cWord = (w) => /^-[A-Za-z]*$/.test(w) && w.includes('c'); // -c, -ec, -lc (two letter runs around a c backtrack through each c)
+const MOVES_TEXT = /(?:^|[\s;&|(){}])(?:shift(?![\w-])|set\s+[^\s;&|])/, SET_TEXT = /(?:^|[\s;&|(){}])set\s+([^;&|\n\r]*)/g;
+const LOOP_VAR = /(?:^|[\s;&|(){}])for\s+([A-Za-z_]\w*)\s*(?:[;\n]|do\b|in\s+["']?\$\{?(?:[@*]|argv))/g;
+const MANY = 'too many options of a shell for the guard to check this command; run its parts as separate commands';
+/** body with each match of re replaced by f(match), spending SCANS per replacement; null past it */
+const filled = (body, re, f) => { let over = false; const c = body.replace(re, (x) => { const v = f(x); over ||= (scans.left -= v.length) < 0; return over ? '' : v; }); return over ? null : c; };
+function scanShells(text, branch) {
+  const t = text.replace(/\\\r?\n/g, ' ');
+  if (!SH_GATE.test(t)) return null;
+  let fns = null, end = 0;
+  for (const st of t.matchAll(SH_STARTS)) {
+    if ((scans.left -= 2 * SH_OPTS + 2) < 0) { limit('work budget'); return null; }
+    const raw = [];
+    let at = st.index + st[0].length; // where the next word starts (a sticky regex that fails starts again at 0)
+    const word = (i) => { while (raw.length <= i) { SH_TOKEN.lastIndex = at; const m = SH_TOKEN.exec(t); if (!m) return undefined; raw.push(m[1]); at = SH_TOKEN.lastIndex; } return raw[i]; };
+    const shells = [];
+    for (const shell of ['bash', 'zsh']) {
+      if (shell === 'zsh' && !raw.some((w) => w.includes("$'"))) break; // the two decode only $'…' apart
+      const u = (i) => { const w = word(i); return w === undefined ? undefined : unquoted(w, shell); };
+      let i = 0, n = 0, c = false, late = false;
+      for (let w = u(0); w !== undefined && /^[-+]/.test(w); w = u(i)) {
+        if (++n > SH_OPTS) return deny(MANY);
+        late ||= SH_LATE.test(w);
+        c ||= cWord(w);
+        i += SH_VALUE.test(w) && !/^[-+]/.test(u(i + 1) ?? '-') ? 2 : 1;
+      }
+      if (!c || st.index < end || word(i) === undefined) continue;
+      shells.push({ shell, i, late });
+      while (word(raw.length) !== undefined); // the words after the script, to the end of the segment
+    }
+    if (!shells.length) continue;
+    end = at;
+    for (const { shell, i, late } of shells) {
+      const body = unquoted(raw[i], shell), loops = [...body.matchAll(LOOP_VAR)].slice(0, 16).map((x) => x[1]);
+      const re = positionalIn(loops), sr = startIn(loops), plain = !re.test(body) && !sr.test(body);
+      if (plain && !late) continue;
+      if ((scans.left -= body.length + 4) < 0) { limit('work budget'); return null; }
+      const rest = raw.slice(i + 1).map((w) => unquoted(w, shell)), all = rest.slice(1).join(' ');
+      const copies = [plain ? body : filled(body, re, (x) => { const p = paramOf(x); return p === '@' ? all : p === '0@' ? rest.join(' ') : rest[p] ?? ''; })];
+      // rules A and B: a word from a start on, as all the arguments (the scan splits it into words) and, where they move, from each one on
+      const moves = MOVES.test(body) || MOVES_TEXT.test(body);
+      if (!plain && (moves || body.split(/\s+/).some((w) => unsure(w, re, sr)))) {
+        const over = [...rest.slice(1), ...(moves ? [...body.matchAll(SET_TEXT)].flatMap((m) => setWords(m[1].split(/\s+/).filter(Boolean))) : [])];
+        const words = new RegExp(`(?:${sr.source})[^\\s;&|'"]*`, 'g');
+        for (let k = 0; k < (moves ? over.length : 1); k++) {
+          if ((scans.left -= body.length + 4) < 0) { limit('work budget'); return null; }
+          copies.push(filled(body, words, () => over.slice(k).join(' ')));
+        }
+      }
+      for (const copy of copies) {
+        if (copy === null) { limit('work budget'); return null; }
+        const r = scanOne(copy, branch, fns ??= definedNames(t));
+        if (r) return r;
+      }
+    }
+  }
+  return null;
+}
+function scanOne(text, branch, outer = null) {
   const t = text.replace(/\\\r?\n/g, ' '), flat = t.replace(/['"\\]/g, ''); // a line continuation joins its lines, as in bash
   if (bashState(flat)) return deny('run state is written only by mis.mjs; use `mis status` to read it');
   // a redirect target; tried from the start of each run of > | & only, so that a long run is not matched again from each of its characters
@@ -361,8 +503,15 @@ function scanText(text, branch) {
   for (const s of [...flat.split(/[;&|\n\r]/), ...segments.map((x) => x.replace(/['"\\]/g, ''))]) {
     const ws = s.split(/[\s(){}`;&|]+/);
     if (ws.some((w) => WIPES.test(w)) && ws.some(stateWord)) return deny('run state is managed only by mis.mjs (deleting or moving it destroys the run history)');
+    // T2 (e): and so is one holding a wipe and a word that names the run state once what a find finds is put as .git (rm -rf {}/make-it-ship)
+    if (FOUND.test(s) && ws.some((w) => WIPES.test(w)) && s.split(/[\s`;&|()]+/).some((w) => { const x = asGit(w); return x !== w && stateWord(x); })) return deny('run state is managed only by mis.mjs (deleting or moving it destroys the run history)');
+    // T2 (e) (run 20261211-1105-e734): Before, a find of the run state whose script overwrote what it found by a redirect (sh -c ': > "$1"' _ {}) or
+    // by sed -i or perl -i passed the scan; now a segment holding a run-state word together with an output > to a word that names a variable or what the find finds
+    // (a redirect to /tmp/x is a read of the state, as classify() allows it) or such a sed or perl is denied (fix round 2: or ruby, gawk or awk, IN_PLACE)
+    if ((/>>?\s*[^\s;&|<>()]*(?:\$|\{\})/.test(s) || (ws.some((w) => /(?:^|\/)(?:sed|perl|ruby)$/.test(w)) && ws.some((w) => IN_PLACE.test(w))) || (ws.some((w) => /(?:^|\/)sed$/.test(w)) && ws.some((w) => SED_I.test(w))) || (ws.some((w) => /(?:^|\/)g?awk$/.test(w)) && ws.some((w) => INPLACE_AWK.test(w)))) && ws.some(stateWord)) return deny('run state is managed only by mis.mjs (deleting or moving it destroys the run history)');
   }
-  const parts = t.split(SCAN_SEP), stripped = parts.map((p) => scanWords(p.split(/\s+/)));
+  // fix round 3 (quality r3 B1): the outer names are looked up, not copied for each copy scanShells reads
+  const own = definedNames(t), fns = outer ? { has: (n) => own.has(n) || outer.has(n) } : own, parts = t.split(SCAN_SEP), stripped = parts.map((p) => scanWords(p.split(/\s+/)));
   // S16 r10 (run 20261207-1645-6974, review round 10): Before, only the words read again counted, so a long word after many -- words was read
   // again for each (a million plain words, a thousand -- and a word of 1 MB took 2.8 s); now their characters count too, against eight times
   // the text's plus 4,096 (as the word cap adds 64 words: ten nested mis detach -- read 1,130 characters again), read only up to that cap
@@ -375,7 +524,18 @@ function scanText(text, branch) {
         if (k >= 0 && ws[k] !== '--' && ws[k] !== '--text') continue;
         // only the parts after -- or --text count: each part is read from its start once per reading anyway
         if (k >= 0 && ((seen += ws.length - k - 1) >= cap || (read += after(ws, k, chars - read)) >= chars)) return deny('too many -- or --text words for the guard to check this command; run its parts as separate commands');
-        const r = scanFrom(ws, k + 1, branch);
+        const r = scanFrom(ws, k + 1, branch, fns);
+        if (r) return r;
+      }
+      // T2 (b) (run 20261211-1105-e734): Before, only a leading -exec was skipped, so a force push the first -exec of a find ran (find . -exec git push
+      // --force origin main \;) passed the scan; now what follows each -exec, -execdir, -ok or -okdir word, up to the next one, is read as a command start
+      const at = [];
+      for (let k = 1; k < ws.length; k++) if (ws[k].charCodeAt(0) === 45 && EXEC_WORD.test(ws[k])) at.push(k);
+      // (the .git writes of what a find runs are read from the find itself, by findTargets, so only the push is read here); a slice spends SCANS
+      for (let j = 0; j < at.length; j++) {
+        const end = at[j + 1] ?? ws.length;
+        if ((scans.left -= end - at[j] + 3) < 0) { limit('work budget'); break; }
+        const r = scanFrom(ws.slice(at[j] + 1, end), 0, branch, fns, true);
         if (r) return r;
       }
     }
@@ -393,28 +553,72 @@ function scanText(text, branch) {
  *  20261207-1645-6974, review round 2): Before, a segment that started with -exec (find . -exec cat {} \; -exec cp {} sub/.git \;) was read
  *  from -exec, which is no command; now a leading -exec, -execdir, -ok or -okdir is skipped, also before a force push, which only the scan
  *  denies there (classify() does not read a push find runs) */
-function scanStart(ws, i) {
+// T2 (a) (run 20261211-1105-e734): Before, a function the text defines was no wrapper, so a call through one (f(){ "$@"; }; f git push --force origin
+// main) passed the scan; now, with fns (the names the text defines), the start is read two more ways: mode 1 skips every defined name as a wrapper is
+// skipped, mode 2 all but the last of a run of them (git(){ command git "$@"; }; f(){ "$@"; }; f git …: git is the program there, and both are names).
+// A name right after a wrapper that runs no function is a program (nice f), and a run of names may hold the wrappers that keep a call (CALLED)
+const CALLED = new Set(['time', 'exec', 'noglob', 'nocorrect', '-']);
+const EXEC_WORD = /^-(?:exec|execdir|ok|okdir)$/;
+function scanStart(ws, i, fns = null, mode = 0) {
   if (/^-(?:exec|execdir|ok|okdir)$/.test(ws[i] ?? '')) i++;
+  let last = -1, blocked = false;
   for (let w = ws[i]; w !== undefined; w = ws[i]) {
+    if (fns && !blocked && fns.has(w)) { if (mode === 2) last = i; i++; continue; }
     const name = w.split('/').pop(), p = w === 'mis' || /(^|\/)mis\.mjs$/.test(w) ? i + 1 : /^node(js)?$/.test(name) && /mis\.mjs$/.test(ws[i + 1] ?? '') ? i + 2 : -1;
+    let wrapper = false;
     if (/^[A-Za-z_]\w*=/.test(w) || KEYWORDS.includes(w)) i++;
-    else if (name in WRAPPERS) { for (i++; ws[i]?.startsWith('-'); i++) if (WRAPPERS[name].includes(ws[i])) i++; if (name === 'timeout') i++; }
+    else if (name in WRAPPERS) { for (i++; ws[i]?.startsWith('-'); i++) if (WRAPPERS[name].includes(ws[i])) i++; if (name === 'timeout') i++; wrapper = true; }
     else if (/^(?:(?:ba|z|da|k)?sh|eval)$/.test(name)) { for (i++; /^[-+]/.test(ws[i] ?? ''); i++) if (/^[-+]o$/.test(ws[i])) i++; } // sh -c '…', as classification reads it
     else if (p > 0 && ws[p] === 'tty' && (ws[p + 1] === 'send' || ws[p + 1] === 'keys')) { i = p + 3; while (ws[i]?.startsWith('-')) i++; } // --no-enter, tmux options
     else break;
+    const keeps = wrapper && CALLED.has(name);
+    if (!keeps && last >= 0) { i = last; last = -1; fns = null; blocked = false; } // mode 2: anything but a name or such a wrapper ends the run, whose last name is the program
+    else blocked = wrapper && !keeps;
   }
-  return i;
+  return last >= 0 ? last : i;
 }
 /** A command's words without its redirects (an operator word and the target after it), as the scan reads them */
 const unredirected = (x) => x.filter((w, k) => !/^\d*(?:[<>]|&>)/.test(w) && !/^\d*(?:[<>]+[|&]?|&>>?)$/.test(x[k - 1] ?? ''));
 /** The force push to main or master of the command at ws[i], past its assignments, keywords, wrappers and a mis tty send|keys <pane>. */
-function scanFrom(ws, i, branch) {
-  i = scanStart(ws, i);
+// Spec MAJOR-1 (fix round 1 of run 20261211-1105-e734): Before, the start of an sh -c script whose command word is a positional parameter (sh -c
+// '"$@"' _ <push>, sh -c 'eval "$1"' _ '<push>') was read as that word, so the scan passed what classify() denies; now, after a shell or eval,
+// such a start is read once more from the words after the script: past the positional words and, unless the word is $0, the $0 slot (SCANS)
+const SCAN_POSITIONAL = new RegExp(`^(?:${POSITIONAL_ANY})$`), SCAN_SHELL = /^(?:(?:ba|z|da|k)?sh|eval)$/;
+function scanFrom(ws, i, branch, fns = null, pushOnly = false) {
+  const at = scanStart(ws, i), r = scanAt(ws, at, branch, pushOnly);
+  if (r) return r;
+  if (SCAN_POSITIONAL.test(ws[at] ?? '')) {
+    let shell = false;
+    for (let k = i; k < at && !shell; k++) shell = SCAN_SHELL.test(ws[k].split('/').pop());
+    if (shell) {
+      let x = at;
+      while (SCAN_POSITIONAL.test(ws[x] ?? '')) x++;
+      if (!paramOf(ws[at]).startsWith('0')) x++;
+      if ((scans.left -= ws.length - x + 4) < 0) { limit('work budget'); return null; }
+      const p = scanAt(ws, scanStart(ws, x), branch, pushOnly);
+      if (p) return p;
+    }
+  }
+  if (!fns?.has(ws[at])) return null; // the other readings differ only where the command word is a name the text defines
+  // T2 (a): the two other readings, only where they start the command elsewhere; each start the reading reaches spends SCANS (the two readings
+  // of its start and, for each that differs, its words), and past it they are skipped
+  if ((scans.left -= 24) < 0) { limit('work budget'); return null; }
+  const one = scanStart(ws, i, fns, 1), two = scanStart(ws, i, fns, 2);
+  for (const x of two === one ? [one] : [one, two]) {
+    if (x === at) continue;
+    if ((scans.left -= ws.length - x + 4) < 0) { limit('work budget'); return null; }
+    const r = scanAt(ws, x, branch, pushOnly);
+    if (r) return r;
+  }
+  return null;
+}
+function scanAt(ws, i, branch, pushOnly = false) {
   if (i >= ws.length) return null;
   const c = ws.slice(i);
   c[0] = c[0].split('/').pop();
   const g = gitSub(c), push = g?.sub === 'push' ? classifyPush(g.rest, { currentBranch: branch }) : null;
   if (push?.decision === 'deny') return push;
+  if (pushOnly) return null;
   // run L Q21 (run 20261203-2004-2df0): a write destination named .git, as classify() collects it but with no file-system reads (a cp,
   // mv, ln, install, rsync or scp into a directory only when its last word ends with /), from the words without their redirects (judged
   // above), to the end and again up to a later -- or --text (mis wait auto --text '<cmd>' -- …). O6 (run 20261207-1645-6974): Before, a
@@ -427,6 +631,7 @@ function scanFrom(ws, i, branch) {
  *  of its input (every key, nested objects and arrays as bounded as mcpPathsDeep walks them) that is the run state, against cwd, and
  *  (run L Q21) a path-like key's value named .git. */
 export function denyOnError(input, branch) {
+  scans = { left: SCANS };
   const ti = input.tool_input ?? {}, cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   if (input.tool_name === 'Bash') return denyScan(String(ti.command ?? ''), branch);
   if (mcpPathsDeep(ti, /^/).some((p) => stateWord(resolve(cwd, p)))) return deny('run state is written only by mis.mjs');
@@ -481,7 +686,7 @@ const argPaths = (a) => (!a.startsWith('-') ? [a]
   : /^--(?!(?:exclude|include|filter|exclude-from|include-from|files-from)=)[\w-]+=([^]*)$/.exec(a)?.slice(1) ?? []);
 /** Found in discovery (same run): what a find deletes (-delete or -rm, or a command it runs that deletes, wipes) is below its starting
  *  points, the words after the options that may come first (-H, -L, -P, BSD's -E, -X, -d, -s and -x, GNU's -O<n> and -D <debug>, final
- *  review) that do not start with - nor are ( or ! (n2 r6) and are no name pattern (PATTERN's value), and the value of BSD's -f, which
+ *  review) that do not start with - nor are ( or ! (n2 r6) and are no name pattern (FIND_NAMES_NOTHING's value), and the value of BSD's -f, which
  *  names one, so a name in -path is none; [] for other finds. runs: findRuns(args) */
 // B1 r5 (run 20261207-1645-6974, review round 5): Before, only -delete counted and the starting points ended at the first word starting
 // with -, ( or !, so bfs (the Bash tool's find), which takes -rm as -delete and the paths after the expression as starting points too,
@@ -519,7 +724,8 @@ const findCommands = (args) => {
       const k = i + 1, plus = mac || args[i].startsWith('-exec');
       while (++i < args.length && !(mac ? args[i].startsWith(';') : args[i] === ';') && !(plus && args[i - 1] === '{}' && (mac ? args[i].startsWith('+') : args[i] === '+')));
       const end = i === args.length && args[i - 1] === '+' ? i - 1 : i, key = `${k} ${end}`;
-      if (!seen.has(key)) { seen.add(key); out.push(args.slice(k, end)); }
+      // T2 U5 (run 20261211-1105-e734): dir says the command runs in each found file's folder (-execdir, -okdir), not in the shell's
+      if (!seen.has(key)) { seen.add(key); const c = args.slice(k, end); c.dir = /dir$/.test(args[k - 1]); out.push(c); }
     }
     return out;
   });
@@ -535,22 +741,26 @@ function findRuns(args, depth = 0) {
   // is spent the find is not read: it counts as deleting (null), from every path its words name (argPaths, as an rm's), so its starting
   // points and the paths its own words name are still checked, also ones relative to a cd, which only classify() follows (what a script it
   // runs names is not read)
-  const nested = (c) => {
+  const nested = (c, tag) => {
     // B3 r7 (review round 7): at least one unit per re-read, or a find of under 32 words is read again for free. B3 r8 (run
     // 20261207-1645-6974, review round 8): Before, from the work budget; now from REREADS, and a find it cuts short is marked (cut). B3 r9
     // (run 20261207-1645-6974, review round 9): Before, a cut find's words were read as written, so its sh -c script was one word and a
     // run-state delete there through a link to .git or below cd .git passed after nests that spend REREADS (asked; silent with the guard
-    // off) where 2e9a638 denied it; now a word holding a blank is split as an unread script is (unreadWords) before its paths are read
-    const a = c.argv.slice(1), cut = (rereads -= reread(c.argv)) < 0, runs = cut ? [null] : findRuns(a, depth + 1);
+    // off) where 2e9a638 denied it; now a word holding a blank is split as an unread script is (unreadWords) before its paths are read.
+    // T0 (run 20261211-1105-e734): from FINDS now (see WORK_BUDGET), and each word split once per call (unreadPaths)
+    const a = c.argv.slice(1), cut = (finds.left -= reread(c.argv)) < 0, runs = cut ? [null] : findRuns(a, depth + 1);
     if (cut) limit('work budget');
-    out.push({ ...c, from: cut ? unreadWords(a).flatMap(argPaths) : deletesFrom(a, runs), cut }); for (const x of runs) out.push(x);
+    out.push({ ...c, ...tag, from: cut ? unreadPaths(a) : deletesFrom(a, runs), cut }); for (const x of runs) out.push(x);
   };
   for (const c of findCommands(args)) {
-    const n = normalize(c, new Map());
+    // T2 (run 20261211-1105-e734): each command carries which find's slice it came from (sc), that find's words (of) and whether it runs in
+    // each found file's folder (dir): U5's reading of a cd in a script and of -execdir
+    // fix round 4: a script only after --rcfile f or --init-file f (shell.mjs's late) is read as fix round 3 read it
+    const n0 = normalize(c, new Map()), n = n0.script === undefined && n0.late ? { ...n0, ...n0.late } : n0, tag = { dir: c.dir, sc: ++slices, of: args };
     if (n.script === undefined) {
-      if (n.argv[0] !== 'find') out.push(n);
-      else if (depth < 5) nested(n);
-      else { limit('depth limit'); out.push(n, null); }
+      if (n.argv[0] !== 'find') out.push({ ...n, ...tag });
+      else if (depth < 5) nested(n, tag);
+      else { limit('depth limit'); out.push({ ...n, ...tag }, null); }
       continue;
     }
     // Ledger r11 (run 20261207-1645-6974, review round 11): Before, a script was read from the work budget, which 035b9ee never spent on it (a
@@ -561,34 +771,82 @@ function findRuns(args, depth = 0) {
     // which never read find scripts, denied it; now the script is left unread, its error recorded, and the classification goes on
     let r = null;
     // r14 (the session after review round 13): a parse that throws spends nothing before it throws, so the same script read again (26 calls
-    // of a function: 14-16 s) threw each time; now a throw spends what is left of MORE, and the scripts after it in this pass are left unread
-    if (depth < 5 && more.left >= 0) try { r = commandsOf(n.script, more, depth + 1); } catch (e) { caught.push(show(e?.message ?? e, 160)); more.left = -1; }
-    if (more.left < 0) limit('work budget');
+    // of a function: 14-16 s) threw each time; now a throw spends what is left of MORE, and the scripts after it in this pass are left unread.
+    // T0 (run 20261211-1105-e734): Before, from MORE, and a script was parsed whole while any of the budget was left (one of 900 KB: 0.8 s);
+    // now from FINDS, and a script FINDS cannot pay to parse is left unread and spends what is left of it, as a throw does
+    if (depth < 5 && finds.left < n.script.length >> 5) finds.left = -1;
+    // M1 (fix round 1): an sh -c script with words after it is read as the command it is, so that they are substituted into it ($1, "$@")
+    const src = n.rest?.length ? c.map((w) => `'${w.replace(/'/g, `'\\''`)}'`).join(' ') : n.script;
+    if (depth < 5 && finds.left >= 0) try { r = commandsOf(src, finds, depth + (src === n.script), undefined, redo); } catch (e) { caught.push(show(e?.message ?? e, 160)); finds.left = -1; }
+    if (finds.left < 0 || redo.left < 0) limit('work budget');
     else if (!r || r.deep) limit('depth limit');
-    if (!r || r.deep || more.left < 0) out.push(null);
-    for (const c of r?.commands ?? []) if (c.argv[0] === 'find') nested(c); else out.push(c);
+    if (!r || r.deep || finds.left < 0) out.push(null);
+    const loops = loopVars(r?.commands);
+    if (loops.length) tag.loops = loops;
+    for (const c of r?.commands ?? []) if (c.argv[0] === 'find') nested(c, tag); else out.push({ ...c, ...tag });
   }
   return out;
 }
+let slices = 0;
 // what deletes or overwrites the files a find finds: {} where find puts each, or a positional parameter, where sh -c '…' _ {} puts it
-const FOUND = /^(?:\{\}|\$\{?[1-9@*]\}?)$/;
+// T2 (e) (run 20261211-1105-e734): Before, only a whole word {} or $1-$9, $@ and $* was what a find found, so cp x ./{}, cp x {}.bak, a script's
+// "$0" and a for loop's variable (for f; do cp /dev/null "$f"; done) overwrote the run state with no deny, as did a redirect (: > "$1") and sed -i or
+// perl -i; now each of them counts anywhere in a word, and a command's output redirects and in-place edits are wipes
+// fix round 3 (security r3 M2): every spelling of a positional parameter (shell.mjs's POSITIONAL_ANY: "${1:-x}", $argv …)
+// fix round 4 (security r4 M2): and the start of one in any spelling (shell.mjs's rule A: ${1:-${x}}, ${@[1]}, ${(q)1}), read as what the find found
+const FOUND = new RegExp(String.raw`\{\}|${POSITIONAL_ANY}|${startIn([]).source}`);
+const FOUND_ALL = new RegExp(String.raw`\{\}|${POSITIONAL_ANY}`, 'g');
 const DELETES = (w) => w === '-delete' || w === '-rm';
-const PATTERN = /^-(?:i?name|i?path|i?wholename|i?regex|i?lname)$/; // its value is a name pattern, no path (readonly.mjs's FIND_PATTERNS)
-const wipes = ([n, ...a]) => /^(?:rm|rmdir|unlink|shred|truncate|mv)$/.test(n) || (n === 'find' && a.some(DELETES))
-  || (['cp', 'install', 'ln', 'rsync'].includes(n) && FOUND.test(a.at(-1) ?? '')) || (n === 'tee' && a.some((w) => FOUND.test(w)))
-  || (n === 'dd' && a.some((w) => w.startsWith('of=') && FOUND.test(w.slice(3))));
-function deletesFrom(args, runs) {
-  if (!args.some(DELETES) && !runs.some((c) => !c || wipes(c.argv))) return [];
-  const starts = [];
-  let i = 0;
-  while (/^-(?:[HLPEXdsx]|O\d+|D|f)$/.test(args[i] ?? '')) {
-    if (args[i] === '-f' && i + 1 < args.length) starts.push(args[i + 1]);
-    i += args[i] === '-D' || args[i] === '-f' ? 2 : 1;
+// fix round 2 (spec r2 MAJOR-2): an in-place edit: sed's, perl's or ruby's -i (alone or in -pi, -i.bak), --in-place, and gawk's or awk's -i inplace
+// (--include=inplace); the scan reads the same words in a segment
+// fix round 3 (spec r3 MAJOR-1): perl's and ruby's -0 and perl's -l take digits, so a cluster may hold them before the i (-0pi, -0777pi)
+// fix round 4 (security r4 M4): BSD sed's -I (macOS's /usr/bin/sed) edits in place too (perl's -I names an include folder)
+const IN_PLACE = /^-[a-zA-Z0-9]*i|^--in-place/, INPLACE_AWK = /^(?:-i|--include=?)?inplace(?:\.awk)?$/, SED_I = /^-[a-zA-Z0-9]*I/;
+const inPlace = (n, a) => (['sed', 'perl', 'ruby'].includes(n) && a.some((w) => IN_PLACE.test(w) || (n === 'sed' && SED_I.test(w)))) || (/^g?awk$/.test(n) && a.some((w) => INPLACE_AWK.test(w)));
+/** The variables a script's for loops take the found files in (for f; do …, for f in "$@"; do …) */
+const loopVars = (cs) => (cs ?? []).filter((c) => c.argv[0] === 'for' && c.argv.length > 1 && (c.argv.length === 2 || (c.argv[2] === 'in' && c.argv.slice(3).some((w) => FOUND.test(w))))).map((c) => c.argv[1]);
+// fix round 3: a variable a word names ($v, ${v}, ${v<op>…}), looked up among a slice's loop variables (one set per slice), so that a word costs
+// its length, not its length for each loop (before, a word was searched once per loop variable, and for $v also matched $vx, another variable)
+const VAR_REF = /\$(?:\{([A-Za-z_]\w*)(?:[-:=+?#%/^,@][^{}]*)?\}|([A-Za-z_]\w*))/g, loopSets = new WeakMap();
+const loopSet = (loops) => { let s = loopSets.get(loops); if (!s) loopSets.set(loops, (s = new Set(loops))); return s; };
+// fix round 4 (security r4 M2): a loop variable is found from the start of a reference on, in any spelling (${f[0]}, ${f[@]}, ${f[1,-1]}, ${(q)f})
+const VAR_START = /\$\{?(?:\([^)$]*\)|[~=^!#])*([A-Za-z_]\w*)/g;
+const found = (w, loops) => FOUND.test(w) || (loops?.length > 0 && [...w.matchAll(VAR_START)].some((m) => loopSet(loops).has(m[1])));
+/** w with what the find finds replaced by .git, to test whether it may name the run state: rm -rf {}/make-it-ship below a find of .git */
+const asGit = (w, loops) => { const x = w.replace(FOUND_ALL, '.git'); return loops?.length ? x.replace(VAR_REF, (m, a, b) => (loopSet(loops).has(a ?? b) ? '.git' : m)) : x; };
+const wipes = (c) => { const [n, ...a] = c.argv, f = (w) => found(w, c.loops); return /^(?:rm|rmdir|unlink|shred|truncate|mv)$/.test(n) || (n === 'find' && a.some(DELETES))
+  || (['cp', 'install', 'ln', 'rsync'].includes(n) && f(a.at(-1) ?? '')) || (n === 'tee' && a.some(f)) || (n === 'dd' && a.some((w) => w.startsWith('of=') && f(w.slice(3))))
+  || (inPlace(n, a) && a.some(f)) || outputs(c.redirects ?? [], c.inputs).some(f); };
+// T2 (run 20261211-1105-e734): Before, the starting points were the words after the leading options that did not start with - and were no pattern's
+// value, so a value-taking primary's value read as the next primary's (find . -printf -name <state> -rm, find . -name -name <state> -delete, -fprintf,
+// BSD's -f after the first word, -f<state> attached) hid the state; now the words are read left to right: -printf, the patterns, -regextype and -D take
+// a value that names nothing, -fprintf one that does and a format, BSD's -f one value or an attached one, and an unknown dash word one value (fail
+// safe: it counts as a starting point), and a word that is none of these is a starting point. -delete and -rm still delete wherever they stand
+// (find <state> -printf -delete), the values of -newer and -samefile and -files0-from (a list the guard reads no file of) count as starting
+// points, and so do the words of what -exec runs (the more restrictive reading of B1 r5). own: the words outside any -exec
+const FIND_FLAGS = /^(?:--|-(?:not|and|or|a|o|true|false|prune|print0?|ls|delete|rm|quit|empty|executable|readable|writable|nouser|nogroup|depth|d|xdev|mount|follow|daystart|ignore_readdir_race|noignore_readdir_race|noleaf|nowarn|warn|help|version|[HLPEXsx]|O\d+))$/;
+const FIND_NAMES_NOTHING = /^-(?:printf|regextype|D|i?name|i?path|i?wholename|i?regex|i?lname)$/;
+const namesGit = (v) => stateWord(v) || /(?:^|\/)\.git(?:\/|$)/i.test(v);
+function findStarts(args) {
+  const own = [], run = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (/^-(?:exec|execdir|ok|okdir)$/.test(a)) { while (++i < args.length && args[i] !== ';' && !(args[i] === '+' && args[i - 1] === '{}')) if (!/^-|^[(!]$/.test(args[i])) run.push(args[i]); }
+    // m1 (fix round 1 of run 20261211-1105-e734): a -printf format or an -fprintf one that names the run state or a .git path still counts, as
+    // f8e49bd read it (find . -printf <state> -delete deletes it: find . reaches .git), fail safe as the values of -newer and -samefile
+    else if (FIND_NAMES_NOTHING.test(a)) { if (a === '-printf' && i + 1 < args.length && namesGit(args[i + 1])) own.push(args[i + 1]); i++; }
+    else if (a === '-fprintf') { if (i + 1 < args.length) own.push(args[i + 1]); if (i + 2 < args.length && namesGit(args[i + 2])) own.push(args[i + 2]); i += 2; }
+    else if (/^-f(?!(?:print0?|printf|ls|ollow|type|alse|iles0-from)$)./.test(a)) own.push(a.slice(2));
+    else if (FIND_FLAGS.test(a) || /^[(!]$/.test(a)) continue;
+    else if (a.startsWith('-')) { if (i + 1 < args.length) own.push(args[++i]); }
+    else own.push(a);
   }
-  // the word before the first is a leading option or its value (find -f -name <state> -delete), never a name pattern's primary. n2 r6 (run
-  // 20261207-1645-6974, review round 6): Before, every word that starts with ( or ! was left out, so a path such as (x/../<state>, which
-  // bfs and GNU's find read as one, was no starting point; now only the operators ( and ! themselves are
-  return [...starts, ...args.slice(i).filter((a, k) => !/^-|^[(!]$/.test(a) && !(k && PATTERN.test(args[i + k - 1])))];
+  return { own, run };
+}
+function deletesFrom(args, runs) {
+  if (!args.some(DELETES) && !runs.some((c) => !c || wipes(c))) return [];
+  const { own, run } = findStarts(args);
+  return [...own, ...run];
 }
 /** Ledger r11 (run 20261207-1645-6974, review round 11): the starting points 035b9ee looked up from the work budget, as its deletesFrom read
  *  them: a find's with -delete, or -exec or -execdir running rm, the words after the leading options up to the first starting with -, ( or !,
@@ -605,12 +863,47 @@ function baseStarts(args) {
   return [...starts, ...args.slice(i, end < 0 ? args.length : end)];
 }
 
+/** T1 (run 20261211-1105-e734): the commands of classifyCommands to check, in order, for one loop over them. A command the re-reading made (again)
+ *  is checked as any, and the work its checks spent (a path in a deep directory: 10,000 units, 30 ms) is charged to RECHECKS, a fifth of it, since
+ *  REDO paid for making it and not for checking it; once RECHECKS is spent the commands the re-reading made after that are left unchecked (035b9ee
+ *  never read them) and the classification is cut short, as the reading itself is */
+// B1 (fix round 1 of run 20261211-1105-e734): Before, those checks spent the work budget, which 035b9ee's checks spend, and RECHECKS was charged
+// after them, so one command a re-reading made (cp x "$1" with a path of 20,000 levels) spent it all and 035b9ee's deny after it (rm -rf L/<state>
+// through a link to .git) was lost; now the work budget is swapped for one of RECHECKS's size while such a command is checked, and RECHECKS is
+// charged what that one spent: 035b9ee's commands, which shell.mjs keeps besides this run's, are checked on the work budget alone. PATHS and
+// JOINS, which 035b9ee's checks spend too, are swapped the same way for pools of a quarter of their size, per pass
+let repaths = PATHS >> 2, rejoins = JOINS >> 2;
+function* metered(commands) {
+  for (const c of commands) {
+    if (!c.again) { yield c; continue; }
+    if (rechecks.left < 0) { limit('work budget'); continue; }
+    const saved = [work, paths, joins], start = rechecks.left * 5;
+    work = { left: start }; paths = repaths; joins = rejoins;
+    try { yield c; } finally {
+      if (work.left < 0) limit('work budget');
+      rechecks.left -= Math.ceil((start - work.left) / 5) || 0;
+      repaths = paths; rejoins = joins;
+      [work, paths, joins] = saved;
+    }
+  }
+}
+/** B2 (fix round 1): before c is checked, the child shells (sub, shell.mjs) the commands before it ran in and c does not are left, each restoring
+ *  what save() gave when it was entered (restore), and the ones c runs in entered: stack holds [child shell, saved] from the outermost */
+function shells(c, stack, save, restore) {
+  const chain = [];
+  for (let s = c.sub; s; s = s.up) chain.push(s);
+  chain.reverse();
+  let k = 0;
+  while (k < stack.length && k < chain.length && stack[k][0] === chain[k]) k++;
+  while (stack.length > k) restore(stack.pop()[1]);
+  for (; k < chain.length; k++) stack.push([chain[k], save()]);
+}
 // r12 (run 20261207-1645-6974, review round 12): Before (Ledger r11-r11d), the commands of a reading only this run makes (zsh's second reading,
 // all of a text 035b9ee read otherwise) were marked and their expansion and checks spent MORE, and 035b9ee's reading was merged in here; now
 // classifyText classifies 035b9ee's reading in a pass of its own first, so this one spends the work budget on every command, as 035b9ee did
 function classifyCommands(cmd, ctx, cwd) {
-  const { commands, text, functions, deep: unread } = commandsOf(cmd, work);
-  if (work.left < 0) limit('work budget'); // G22: expansion stopped; every command parsed is still classified below
+  const { commands, text, functions, deep: unread } = commandsOf(cmd, work, 0, undefined, redo);
+  if (work.left < 0 || redo.left < 0) limit('work budget'); // T1: or the re-reading of substituted arguments (REDO) // G22: expansion stopped; every command parsed is still classified below
   // U1 r2 (run 20261207-1645-6974, review round 2): Before, a body nested past the levels commandsOf reads passed with no trace (six evals
   // before a force push to main); now the classification is cut short as at the work budget: the scan decides, else a fail-closed ask. Past
   // the budget only the budget is named, as it cuts the classification short already (a blowup's body calls itself)
@@ -625,6 +918,23 @@ function classifyCommands(cmd, ctx, cwd) {
   // (./ and // gone) and through links. A redirect writes one file, so only the run state itself (runs/, current) counts for it, as for
   // Write and Edit
   let at = cwd, atNames = null, clear = [new Set(), new Set()];
+  // B2 and M1 (fix round 1 of run 20261211-1105-e734): pre: what the folders a relative cd named since the directory became unknown hold, judged by
+  // name (null: the directory is known, or no cd since): git, a .git segment, and state, one and then a make-it-ship segment after it. Before, a
+  // path relative to an unknown directory was tested as written (f(){ cd "$1"; rm -rf make-it-ship; }; f .git passed); now one that, joined to
+  // them, may be the run state counts as it. A cd after noglob, nocorrect or - moves zsh's shell, not bash's: the directory is kept (bash) and the
+  // folder is unknown too (zsh), judged by name as may be below .git (git), as U5 judges what -execdir runs
+  let pre = null;
+  // fix round 2 (D-20261211-f860): alt: the folder a cd, pushd or popd only this run reads (again) may have moved the shell to, judged by name as
+  // may be below .git, as pre is (null: none). Before, such a command moved the directory 035b9ee's commands are judged in (f(){ "$@"; }; cd .git;
+  // f eval 'pushd /tmp; popd'; rm -rf <name> passed); now it moves nothing 035b9ee followed, and alt judges what follows by name besides
+  let alt = null, mine = false;
+  const byName = (s, n) => s !== null && (gitThenState(n) || s.state || (s.git && STATE_SEGMENT.test(n)));
+  const named = (h) => {
+    if ((pre === null && alt === null) || isAbsolute(h)) return [];
+    const n = h.length > LONG ? h : normalPath(h);
+    return byName(pre, n) || byName(alt, n) ? [STATE_FORM] : [];
+  };
+  const preStep = (h) => { pre = { git: pre.git || GIT_SEGMENT.test(h), state: pre.state || (pre.git && STATE_SEGMENT.test(h)) || gitThenState(h) }; clear = [new Set(), new Set()]; };
   // S1 r10 (run 20261207-1645-6974, review round 10): Before, every path was resolved against the shell's directory and tested in three forms,
   // so a cut find's 30,000 words below a cd into 20,000 missing levels took 17 s; now a path is tested as written only where no other form can
   // hold the run state: every run-state pattern needs a segment ending in .git and, after it, one that is make-it-ship (gitThenState), so the
@@ -641,36 +951,94 @@ function classifyCommands(cmd, ctx, cwd) {
     const n = h.length > LONG ? h : normalPath(h);
     if (gitThenState(n)) return true;
     if (at === null || isAbsolute(h)) return false;
-    atNames ??= at.length > SHORT && (paths -= at.length) < 0 ? [true, true] : [GIT_SEGMENT.test(at), gitThenState(at)];
-    return atNames[1] || (atNames[0] && STATE_SEGMENT.test(n));
+    const an = atNames ?? (at.length > SHORT && (paths -= at.length) < 0 ? [true, true] : [GIT_SEGMENT.test(at), gitThenState(at)]);
+    if (!mine) atNames = an;
+    return an[1] || (an[0] && STATE_SEGMENT.test(n));
   };
   const forms = (p, look = true) => {
-    const h = expandHome(p), once = look === 'once', left = once ? looks : work.left;
-    if (left < 0 && !(once && followed) && !names(h)) return [p];
+    const h = expandHome(p), once = look === 'once', left = once ? finds.left : work.left, more = named(h);
+    if (left < 0 && !(once && followed) && !names(h)) return [p, ...more];
     const a = at === null && !isAbsolute(h) ? null : left >= 0 && paths >= 0 ? resolve(at ?? sep, h) : against(at ?? sep, h);
     // r10b (run 20261207-1645-6974, the session after review round 10, concern 1 of its report): Before, a path past PATHS was tested as
     // written only, so a run-state delete after paths that spent PATHS below a long directory (a cd into a.git/ and 20,000 levels, 4,000
     // paths, then cd .git; rm -rf <the name>) was asked where 035b9ee denied it in 4 s; now a path past PATHS whose forms may hold the run
     // state (names) counts as it, as a path past LOOKS counts as written
-    if (a === null) return at !== null && names(h) ? [p, STATE_FORM] : [p];
+    if (a === null) return at !== null && names(h) ? [p, STATE_FORM] : [p, ...more];
     const r = once ? realOnce(a) : real(a);
-    if (left >= 0 && (once ? looks : work.left) === left && (at ?? '').length > SHORT) paths -= a.length; // a cached lookup charged nothing
-    return [p, a, r];
+    if (left >= 0 && (once ? finds.left : work.left) === left && (at ?? '').length > SHORT) paths -= a.length; // a cached lookup charged nothing
+    return [p, a, r, ...more];
   };
   // S1 r10: clear holds, per kind of lookup, the paths found no run state below the current directory, which a later check of that kind cannot
   // find otherwise (its lookup gives the same, and once its budget is spent the path is tested as resolved before): thousands of nests repeat a
   // few, each read again in full before
   const inState = (p, look = true) => {
     const c = clear[look === 'once' ? 1 : 0];
-    if (c.has(p)) return false;
+    if (c.has(p)) return alt !== null && named(expandHome(p)).length > 0; // fix round 2: alt may have come after the path was found clear
     const s = forms(p, look).some((x) => STATE_PATH.test(x) || STATE_DIR.test(x));
-    if (!s) c.add(p);
+    if (!s && !mine) c.add(p);
     return s;
   };
   const managed = ([n, ...args], look = true) => ['rm', 'mv', 'cp', 'rsync', 'ln', 'install'].includes(n) && args.some((a) => STATE_DIR.test(a) || argPaths(a).some((p) => inState(p, look)));
-  for (const { argv: raw, redirects } of commands) {
+  // T2 (run 20261211-1105-e734): what a find runs, read against the run state beyond a top-level command's paths. found: a command whose words,
+  // with what the find finds put as .git, name the run state (rm -rf {}/make-it-ship below a find of .git). U5: -exec and -ok scripts run in the
+  // shell's directory, so a literal cd in one is followed from it as a top-level cd is; -execdir and -okdir (and what follows a cd that is no
+  // literal) run where the file is found, so their commands are judged by name (a make-it-ship below .git) when a starting point's words
+  // name .git, holds a .git entry (one lookup, from FINDS) or is the repository root or one of its ancestors (a comparison of real paths)
+  const KEPT = ['rm', 'mv', 'cp', 'rsync', 'ln', 'install'];
+  const foundState = (c) => KEPT.includes(c.argv[0]) && c.argv.slice(1).some((a) => (FOUND.test(a) || c.loops?.length) && argPaths(a).some((p) => { const x = asGit(p, c.loops); return x !== p && stateWord(x); }));
+  let rootReal = null;
+  const entries = new Map();
+  const nearGit = (own, from) => own.some((st) => {
+    if (/(?:^|\/)\.git(?:\/|$)/i.test(st)) return true;
+    // the shell's directory is unknown, or M2 (fix round 1): the starting point is one the shell expands first ($PWD, $(pwd), ~+): it cannot be
+    // read, judged by name
+    if (from === null || /[$`]|^~[+-]?(?:\/|$)/.test(st)) return true;
+    const r = realOnce(resolve(from, expandHome(st)));
+    rootReal ??= ctx.repoRoot ? realish(ctx.repoRoot) : '';
+    if (rootReal && (r === sep || (rootReal + sep).startsWith(r + sep) || rootReal === r)) return true;
+    if (!entries.has(r)) { finds.left -= REALISH; entries.set(r, finds.left >= 0 && lstatSync(join(r, '.git'), { throwIfNoEntry: false }) !== undefined); }
+    return entries.get(r);
+  });
+  const nearHit = new Map(), findRunsOf = new Map();
+  const execState = (runs) => {
+    let sc, st = null;
+    for (const c of runs) {
+      if (!c || finds.left < 0) continue;
+      if (c.sc !== sc || st === null) { sc = c.sc; st = { dir: c.dir ? null : at, pre: '', free: c.dir === true || at === null }; }
+      const b = c.argv[0] === 'builtin' ? 1 : 0, n = c.argv[b];
+      if (n === 'cd' || n === 'pushd') {
+        const a = c.argv.slice(b + 1), t = a.find((x) => x === '-' || !x.startsWith('-')) ?? '~';
+        if (t === '-' || /[$`]/.test(t)) { st.dir = null; st.pre = ''; st.free = true; continue; }
+        const h = expandHome(t);
+        if (isAbsolute(h)) { st.dir = resolve(h); st.pre = ''; } else if (st.dir !== null) st.dir = resolve(st.dir, h); else st.pre = st.pre ? `${st.pre}/${h}` : h;
+        continue;
+      }
+      // M2 (fix round 1): Before, only rm, mv, cp, rsync, ln and install were judged here, so a find that deletes (cd .git && find <name> -delete,
+      // -execdir find <name> -delete) passed; now such a find is judged like rm, from the starting points it deletes below (findRuns' from)
+      const del = n === 'find' ? c.from ?? [] : null;
+      if (!KEPT.includes(n) && !del?.length) continue;
+      const words = del ?? c.argv.slice(b + 1).flatMap(argPaths);
+      if (st.dir !== null && st.dir !== at) { const sv = [at, atNames, clear]; at = st.dir; atNames = null; clear = [new Set(), new Set()]; try { if (del ? del.some((p) => STATE_DIR.test(p) || inState(p, 'once')) : managed(c.argv, 'once')) return true; } finally { [at, atNames, clear] = sv; } }
+      if (st.dir === null) {
+        if (words.some((p) => stateWord(normalPath(st.pre ? `${st.pre}/${p}` : p)))) return true;
+        if (st.free) {
+          // the starting points are read only for a command whose words name the run state once the folder is .git
+          if (!words.some((p) => stateWord(normalPath(`.git/${st.pre ? `${st.pre}/` : ''}${p}`)))) continue;
+          if (!nearHit.has(c.of)) nearHit.set(c.of, nearGit(findStarts(c.of).own, at));
+          if (nearHit.get(c.of)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const subs1 = [];
+  for (const c of metered(commands)) {
+    shells(c, subs1, () => [at, atNames, clear, pre, alt], (x) => { [at, atNames, clear, pre, alt] = x; });
+    mine = c.again === true;
+    const { argv: raw, redirects } = c;
     // a quoted newline before the command ($'\n'…) is a word of its own (shell.mjs); builtin cd is cd (G25, run 20261126-1721-6473)
     const ws = joined(raw).argv, w = ws[0] === 'builtin' ? ws.slice(1) : ws, [n, ...args] = w, runs = n === 'find' ? findRuns(args) : [];
+    if (n === 'find') findRunsOf.set(raw, runs);
     // U2 r2 (run 20261207-1645-6974, review round 2): Before, a run-state path in what a find runs was not read (find . -maxdepth 0 -exec rm
     // -rf <state> \;); now each command a find runs is checked as a top-level command is (B2 r5: a find among them by what it deletes from).
     // B3 r6 (run 20261207-1645-6974, review round 6): Before, the starting points were checked again for each find that holds them, once per
@@ -688,7 +1056,8 @@ function classifyCommands(cmd, ctx, cwd) {
     // denied them); now those starting points (baseStarts) are looked up from the work budget as 035b9ee did, every other path of a find from LOOKS
     const base = n === 'find' ? baseStarts(args) : [];
     for (const p of base) from.delete(p);
-    if (managed(w) || base.some((p) => inState(p)) || (from && ([...from].some((p) => inState(p, 'once')) || runs.some((c) => c && managed(c.argv, 'once'))))) {
+    if (managed(w) || base.some((p) => inState(p)) || (from && ([...from].some((p) => inState(p, 'once')) || runs.some((c) => c && (managed(c.argv, 'once') || foundState(c)))))
+        || (runs.length && execState(runs))) {
       return deny('run state is managed only by mis.mjs (deleting or moving it destroys the run history)');
     }
     if (redirects.some((t) => forms(t).some((x) => STATE_PATH.test(x)))) return deny('run state is written only by mis.mjs');
@@ -698,7 +1067,9 @@ function classifyCommands(cmd, ctx, cwd) {
     // by name below a .git/ as d033848 did (an expansion glued to it, a bare repository's <name>.git/make-it-ship)
     if (ts.some((t) => inState(t) || GIT_NAMED.test(t))) return deny('run state is written only by mis.mjs');
     const t = n === 'popd' || ts.length > 1 ? '-' : ts[0] ?? (n === 'cd' ? '~' : '-');
-    if (t === '-' || /[$`]/.test(t)) { at = null; continue; }
+    // B2 (fix round 1): noglob cd …: bash's directory stays, zsh's is unknown. Fix round 2: so for every cd, pushd and popd only this run reads
+    if (mine) { alt = { git: true, state: alt?.state === true }; continue; }
+    if (t === '-' || /[$`]/.test(t)) { at = null; pre = { git: false, state: false }; continue; }
     // S2 r10 (run 20261207-1645-6974, review round 10): Before, each cd resolved the whole directory again (25,000 cd steps of one level, 147 KB:
     // 24 s with the second reading below); now a relative target is appended as written, which resolves the same, as every check resolves the
     // directory with the path it tests, and an absolute one is resolved alone (its own length, so no budget). S2 r11 (run 20261207-1645-6974,
@@ -709,7 +1080,9 @@ function classifyCommands(cmd, ctx, cwd) {
     // drops segments and keeps the rest in order, so it can only hold more than the directory does (read again, a step below a long directory
     // spent PATHS each, and 160,000 cd . took every later path for the run state)
     const h = expandHome(t);
-    if (isAbsolute(h)) { at = resolve(h); atNames = null; } else if (at !== null) { at = PLAIN.test(h) ? `${at}${sep}${h}` : resolve(at, h); if (atNames) atNames = [atNames[0] || GIT_SEGMENT.test(h), atNames[1] || (atNames[0] && STATE_SEGMENT.test(h)) || gitThenState(h)]; }
+    if (isAbsolute(h)) { at = resolve(h); atNames = null; pre = null; } else if (at !== null) { at = PLAIN.test(h) ? `${at}${sep}${h}` : resolve(at, h); if (atNames) atNames = [atNames[0] || GIT_SEGMENT.test(h), atNames[1] || (atNames[0] && STATE_SEGMENT.test(h)) || gitThenState(h)]; }
+    if (pre !== null && !isAbsolute(h)) preStep(h);
+    if (alt !== null) alt = isAbsolute(h) ? { git: true, state: false } : { git: true, state: alt.state || STATE_SEGMENT.test(h) || gitThenState(h) };
     if (clear[0].size || clear[1].size) clear = [new Set(), new Set()];
   }
   // Careful rules (M6-07, absorbs gstack careful) apply with or without a run; the rest only while a run is active.
@@ -743,7 +1116,10 @@ function classifyCommands(cmd, ctx, cwd) {
   const attended = /attended/i.test(cmd), openai = /\bMIS_OPENAI_BASE_URL=(\S+)/.exec(text)?.[1], misVars = new Set();
   for (const s of text.split(/[;&|\n]/)) for (const v of s.slice(0, s.lastIndexOf('mis.mjs') + 1).matchAll(/(?<![^\s(])(\w+)\+?=/g)) misVars.add(v[1]);
   const hidden = commands.some(({ env: e = [] }) => e.some((x) => /^[A-Za-z_]\w*=$/.test(x))); // an empty-valued X=, for an empty program word below
-  for (const { argv: raw, redirects, inputs, env = [], chdir } of commands) {
+  const subs2 = [];
+  for (const c of metered(commands)) {
+    shells(c, subs2, () => [dir, made, missing, lost], (x) => { [dir, made, missing, lost] = x; });
+    const { argv: raw, redirects, inputs, env = [], chdir } = c;
     const { argv: ws, dropped } = joined(raw);
     if (['cd', 'pushd', 'popd'].includes(ws[0])) {
       // S2 r10: Before, each cd resolved the whole directory again; now an absolute target is resolved alone, one of plain names is joined to a
@@ -752,6 +1128,9 @@ function classifyCommands(cmd, ctx, cwd) {
       // that spent it (cd . 200,000 times in a real folder, then cd ../../..) cp -r x/.git realdir looked realdir up in the stale directory and
       // passed, and a stored command was read from it, where 035b9ee denied both; now it is resolved as 035b9ee resolves every cd target (at
       // 035b9ee's cost, the directory's length a step), and only what 035b9ee loses is lost (cd -, $X, a backtick, pushd, popd)
+      // B2 (fix round 1): noglob cd …: bash's directory stays. Fix round 2 (D-20261211-f860): so it does for every cd, pushd and popd only this run
+      // reads (again): dir and lost stay as 035b9ee had them
+      if (c.again) continue;
       const x = ws[0] === 'cd' && ws[1] && ws[1] !== '-' && !/[$`]/.test(ws[1]) ? ws[1].replace(/^~/, homedir()) : null;
       const to = x === null ? null : isAbsolute(x) ? resolve(x) : made && PLAIN.test(x) ? `${dir === sep ? '' : dir}${sep}${x}` : resolve(dir, x);
       if (to === null) lost = true; else { dir = to; made = true; missing = null; }
@@ -765,6 +1144,7 @@ function classifyCommands(cmd, ctx, cwd) {
       const k = ws.findIndex((w) => w !== '');
       const rest = k < 0 ? allow : attempt(() => classifyBash(ws.slice(k).map((w) => `'${w.replace(/'/g, `'\\''`)}'`).join(' '), ctx, dir));
       if (rest.decision === 'deny') return rest;
+      if (c.only) continue; // M1 (fix round 1): a command read for its denies only (shell.mjs)
       // G21 (b): in a run the form may be mis approve plan: its own ask is marked, or the marker joins an earlier command's ask
       if (verdict.decision === 'allow' && hidden) verdict = marked(ask('a command whose name the guard reads as empty (an array assignment it cannot follow, such as M=(…); $M …): it could run anything, mis approvals included — needs your approval'), ctx.activeRun);
       else if (ctx.activeRun && hidden) verdict = also(verdict);
@@ -783,7 +1163,7 @@ function classifyCommands(cmd, ctx, cwd) {
     let r = pick([() => careful(ws, ctx, dir, functions), () => otherModelTeam(m, team), () => browserLaunchOverride(m, launch), () => misInner(m, skill, ctx, dir),
       () => storedMis(m, ctx, dir, openai, env, () => lost || chdir || (dir !== cwd && (missing ??= dir.length > LONG || !existsSync(dir)))), () => externalMis(m, dir, openai, env), () => unresolvedSub(m, positional, ctx.activeRun),
       () => hiddenUnattended(m, fromVar, attended), () => outsideRepoMis(misSub(ws, functions)), () => lastingChange(ws, misSub(ws, functions), xargs, outputs(redirects, inputs), dir, ctx),
-      () => gitFile(ws, redirects, inputs, dir, !moves), () => (ctx.activeRun ? runOnly(ws, ctx, functions) : allow)]);
+      () => gitFile(ws, redirects, inputs, dir, !moves), () => (ctx.activeRun ? runOnly(ws, ctx, functions) : allow), () => findPushes(findRunsOf.get(raw), ctx)]);
     // bash and zsh drop an empty unquoted expansion: '' here or $X that this command sets empty anywhere, and before the program or
     // between git and its subcommand also a word that may be empty (unexpanded, G12). A careful rule's deny on the words without them
     // wins (G18); the other rules keep the words (mis $S plan with S=(approve) still asks as before)
@@ -821,6 +1201,7 @@ function classifyCommands(cmd, ctx, cwd) {
     if (ctx.activeRun && ((continued && joinedMarked()) || expanded
         || ((caught.length > errs || (m && xargs)) && (/\bapprove\b/.test(ws.join(' ')) || m?.length === 0)))) r = also(r);
     if (r.decision === 'deny') return r;
+    if (c.only) continue; // M1 (fix round 1): a command read for its denies only (shell.mjs)
     if (r.decision === 'ask' && verdict.decision === 'allow') verdict = r;
     else if (r.planApproval) verdict = also(verdict);
   }
@@ -919,6 +1300,23 @@ function careful(ws, ctx, dir, functions) {
     if (recursive && targets.some((t) => dangerousRmTarget(t, dir, ctx.repoRoot))) return ask('recursive delete outside the repository');
   }
   return allow;
+}
+
+/** T2 (b) (run 20261211-1105-e734): Before, a push a find ran (find . -exec git push --force origin main \;) was not read by classify(), only by the scan;
+ *  now each git command among what it runs gets the push rule of a top-level one: a force push to the default branch is denied, and in a run any other
+ *  push asks (outside one it is allowed unless forced or the pre-push scan found secrets, as careful() has it). Only git commands are read, so the 130,000
+ *  commands a find may run (B3 r5) cost one comparison each */
+function findPushes(runs, ctx) {
+  let found = allow; // M1 (fix round 1): a deny wins over an ask before it (git push --force origin "$1", then the same with $1 substituted)
+  for (const c of runs ?? []) {
+    if (c?.argv[0] !== 'git') continue;
+    const g = gitSub(c.argv);
+    if (g?.sub !== 'push') continue;
+    const r = classifyPush(g.rest, ctx);
+    if (r.decision === 'deny') return r;
+    if (found === allow && (ctx.activeRun || /force/.test(r.reason) || ctx.pushScan?.findings?.length)) found = r;
+  }
+  return found;
 }
 
 function runOnly(ws, ctx, functions) {
@@ -1289,7 +1687,7 @@ const CLAUDE_MD = /^claude(?:\.local)?\.md$/;
 // index read, filters, textconv and merge drivers) and its hooks, anywhere in it (worktrees/<name>/, modules/<name>/): config files, the
 // hooks folder and what is under it. Tried once, from the first .git/ segment, so a word of 48,000 .git/ stays linear (Q13); the reason
 // ends in GIT_RUNS, which lastingChange reads to name git configuration, not a change outside this repository
-const GIT_CONFIG = fromFirst(/(?:^|\/)\.git\//, /^\/?\.git\/(?:[^]*\/)?(?:config(?:\.worktree)?$|hooks(?:\/|$))/), GIT_RUNS = ': git runs the commands it names';
+const GIT_CONFIG = fromFirst(/(?:^|\/)\.git\//, /^\/?\.git\/(?:[^]*\/)?(?:config(?:\.worktree)?$|hooks(?:\/|$))/), GIT_RUNS = ': git runs the commands it names or reads the config files it includes';
 // sm4 (run 20261207-1645-6974): Before, a branch named config or hooks (.git/refs/heads/config, .git/logs/refs/heads/hooks) was taken for
 // them; now not what is in the refs/ or logs/ folder of the .git itself or of a worktrees/<name> in it (a worktree named refs or logs is no
 // such folder). sm4 r1 (run 20261207-1645-6974, review round 1): Before, a submodule's modules/<name>/refs/ and logs/ were left out too, but a
@@ -1388,10 +1786,10 @@ function shellTargets(ws, redirects, dir) {
 /** Run L Q21 (run 20261203-2004-2df0): the write destinations the .git rule judges: shellTargets' (dir null: no file-system reads)
  *  without rm's and truncate's arguments, mv's sources (mv is read as cp), sed's script (its -e, -f, --expression or --file value, else
  *  its first word: an empty one is BSD's -i '' suffix), perl's -e values and rsync's patterns and lists (--exclude .git src/ dst/) */
-function gitTargets(ws, outs, dir, depth = 0) {
+function gitTargets(ws, outs, dir, depth = 0, all = false) {
   const [n, ...rest] = ws;
   if (n === 'rm' || n === 'truncate') return outs;
-  if (n === 'find') return findTargets(rest, outs, dir, depth);
+  if (n === 'find') return findTargets(rest, outs, dir, depth, all);
   const value = { __proto__: null, sed: /^-[nrsuzEa]*[ef]$|^--(?:expression|file)$/, perl: /^-[acnpsStTuUvwWXl]*[eE]$/, rsync: /^(?:-f|--(?:exclude|include|filter|exclude-from|include-from|files-from))$/ }[n];
   const drop = new Set(value ? rest.flatMap((w, i) => (value.test(w) ? [i + 1] : [])) : []);
   if (n === 'sed' && !rest.some((w) => /^-[nrsuzEa]*[ef]|^--(?:expression|file)(?:=|$)/.test(w))) drop.add(rest.findIndex((w) => w && !w.startsWith('-')));
@@ -1403,13 +1801,16 @@ const FPRINT = /^-(?:fprint0?|fprintf|fls)$/;
  *  word, after -ok or -okdir up to a ; word (to the end without one, and then without a last + word: find refuses such a command, so
  *  reading it so only denies more). A find run there is read the same way (execTargets), as deep as a script's find: the outer find
  *  takes the ; or {} + the inner one's -exec would need only under one splitting (B3 r5). One pass over the words */
-function findTargets(args, outs, dir, depth = 0) {
+// T2 (run 20261211-1105-e734): all is lastingChange's reading: Before, what a find ran was read for the .git rule only, which leaves out rm's and
+// truncate's arguments, so find . -exec rm ~/.gitconfig \; (and -exec rm -rf <a skills folder of your Claude Code configuration>) passed the protected-file
+// ask a top-level rm gets; now with all each command it runs is read as shellTargets reads a top-level one
+function findTargets(args, outs, dir, depth = 0, all = false) {
   const t = [...outs];
   for (let i = 0; i < args.length; i++) {
     if (FPRINT.test(args[i])) t.push(...args.slice(i + 1, i + 2));
     else if (/^-(?:exec|execdir|ok|okdir)$/.test(args[i])) { const plus = args[i].startsWith('-exec'); while (++i < args.length && args[i] !== ';' && !(plus && args[i] === '+' && args[i - 1] === '{}')); }
   }
-  for (const c of findCommands(args)) for (const x of execTargets(c, dir, depth)) t.push(x);
+  for (const c of findCommands(args)) for (const x of execTargets(c, dir, depth, all)) t.push(x);
   return t;
 }
 /** O10 r1 (run 20261207-1645-6974, review round 1): Before, the command a find runs (c) was read as written, so a wrapper or a shell in
@@ -1428,8 +1829,8 @@ function findTargets(args, outs, dir, depth = 0) {
  *  now classify() reads it as a find of its own (findTargets), five levels deep as a script, and the scan reads each segment once more from
  *  each -exec, -execdir, -ok or -okdir word after its first up to the next (scanStart skips that word): what a find there runs, at any
  *  level, in one pass */
-function execTargets(c, dir, depth) {
-  const run = (ws) => (ws[0] === 'find' ? ws.flatMap((w, j) => (FPRINT.test(w) ? ws.slice(j + 1, j + 2) : [])) : ws.length ? gitTargets(ws, [], dir) : []);
+function execTargets(c, dir, depth, all = false) {
+  const run = (ws) => (ws[0] === 'find' ? ws.flatMap((w, j) => (FPRINT.test(w) ? ws.slice(j + 1, j + 2) : [])) : ws.length ? (all ? shellTargets(ws, [], dir) : gitTargets(ws, [], dir)) : []);
   // O10 r4 (review round 4): the scan reads c's words as find passes them too, so a word holding ; (GNU's cp ';x' sub/.git) splits nothing
   if (dir === null) {
     const read = (ws) => run(unredirected(ws.slice(scanStart(ws, 0)).map((w, j) => (j ? w : basename(w)))));
@@ -1438,38 +1839,50 @@ function execTargets(c, dir, depth) {
       return [ws, ...at.map((k, j) => ws.slice(k, at[j + 1]))].flatMap(read);
     }));
   }
-  const n = normalize(c, new Map()), find = n.script === undefined && n.argv[0] === 'find';
+  // fix round 5 (spec r5 MINOR-1): a script only after --rcfile f or --init-file f (shell.mjs's late) is read, as findRuns reads it
+  const n0 = normalize(c, new Map()), n = n0.script === undefined && n0.late ? { ...n0, ...n0.late } : n0, find = n.script === undefined && n.argv[0] === 'find';
   if (n.script === undefined && !find) return run(n.argv);
   // U1 r2 (run 20261207-1645-6974, review round 2): Before, a script past these five levels, or one with a body past commandsOf's, was left
   // unread with no trace; now the classification is cut short (the scan decides, else a fail-closed ask; past the budget, named for it).
   // B3 r5: so is a find run directly, which is read below these levels like a top-level one, its -fprint… files also wherever they stand
   // (run), as before this round. n1 r9 (run 20261207-1645-6974, review round 9): Before, a script here wrote nothing, so six finds around
   // sh -c 'cp x/.git d' asked at the depth limit (seven denied); now its words named .git or commondir count, as a cut script's do (B3 r8)
-  if (depth >= 5) { limit(more.left < 0 ? 'work budget' : 'depth limit'); return find ? run(n.argv).concat(gitWords(n.argv)) : gitWords([n.script]); }
+  if (depth >= 5) { limit(finds.left < 0 ? 'work budget' : 'depth limit'); return find ? run(n.argv).concat(gitWords(n.argv)) : gitWords([n.script]); }
   // B3 r6 (run 20261207-1645-6974, review round 6): Before, a find run directly was read again here at each level with no work budget spent;
   // now that spends one unit per 32 words, and once the budget is spent only its -fprint… files are read (run): the classification is cut short
   // B3 r7 (review round 7): Before, a find of under 32 words spent nothing here, and an unread find's cp -r x/.git <folder> was asked where
   // 2e9a638 denied it; now each re-read spends at least one unit, and an unread find's words named .git or commondir count as writes (the
   // stricter choice, as Q34 is for the run state: a find that only reads such a name past the budget is denied, not asked)
   // B3 r8 (run 20261207-1645-6974, review round 8): Before, from the work budget; now from REREADS (see WORK_BUDGET)
-  if (find && (rereads -= reread(n.argv)) < 0) { limit('work budget'); return run(n.argv).concat(gitWords(n.argv)); }
-  if (find) return run(n.argv).concat(findTargets(n.argv.slice(1), [], dir, depth + 1));
+  // T0 (run 20261211-1105-e734): Before, a find read again here spent REREADS and a script MORE; now both spend FINDS (see WORK_BUDGET)
+  if (find && (finds.left -= reread(n.argv)) < 0) { limit('work budget'); return run(n.argv).concat(gitWords(n.argv)); }
+  if (find) return run(n.argv).concat(findTargets(n.argv.slice(1), [], dir, depth + 1, all));
   // Ledger r11 (run 20261207-1645-6974, review round 11): Before, a script was read from the work budget, which 035b9ee never spent on it; now
   // from MORE, past which its words named .git or commondir count as writes, as before past the work budget
   let inner = { commands: [] };
-  // r13: a script whose parse throws is left unread as past MORE (its words named .git or commondir count as writes), its error recorded
-  if (more.left >= 0) try { inner = commandsOf(n.script, more, depth + 1); } catch (e) { caught.push(show(e?.message ?? e, 160)); more.left = -1; limit('work budget'); return gitWords([n.script]); } // r14: as findRuns
-  if (more.left < 0) limit('work budget');
+  // r13: a script whose parse throws is left unread as past MORE (its words named .git or commondir count as writes), its error recorded.
+  // T0: so is one FINDS cannot pay to parse, as in findRuns
+  if (finds.left < n.script.length >> 5) finds.left = -1;
+  if (finds.left >= 0) try { inner = commandsOf(n.script, finds, depth + 1, undefined, redo); } catch (e) { caught.push(show(e?.message ?? e, 160)); finds.left = -1; limit('work budget'); return gitWords([n.script]); } // r14: as findRuns
+  if (finds.left < 0 || redo.left < 0) limit('work budget');
   else if (inner.deep) limit('depth limit');
-  return inner.commands.flatMap((ic) => gitTargets(ic.argv, outputs(ic.redirects, ic.inputs), dir, depth + 1)).concat(more.left < 0 ? gitWords([n.script]) : []);
+  return inner.commands.flatMap((ic) => (all && ic.argv[0] !== 'find' ? shellTargets(ic.argv, outputs(ic.redirects, ic.inputs), dir) : gitTargets(ic.argv, outputs(ic.redirects, ic.inputs), dir, depth + 1, all))).concat(finds.left < 0 ? gitWords([n.script]) : []);
 }
 /** B3 r8 (run 20261207-1645-6974, review round 8): Before, what a cut left unread counted only its whole words named .git or commondir, and
  *  only for a find past the budget, so a script there (one word), a find's script left unread past the work budget (after a blowup) or read
  *  only in part, and a find past five levels (quality o2, security n2) wrote cp x/.git <an existing folder> with no deny; now each of these
  *  counts such words as writes, a word holding a blank (a script) split as the scan splits a segment (the stricter choice, as in B3 r7).
- *  B3 r9: unreadWords splits so the words of a find REREADS cuts too, before its paths are read (findRuns) */
-const unreadWords = (ws) => ws.flatMap((w) => (/\s/.test(w) ? scanWords(w.split(/[\s(){}`;&|]+/)) : [w]));
-const gitWords = (ws) => unreadWords(ws).filter(gitName);
+ *  B3 r9: unreadWords splits so the words of a find REREADS cuts too, before its paths are read (findRuns). T0 (run 20261211-1105-e734):
+ *  Before, a word was split again each time a cut left it unread, and a find's script is left unread under both splittings by three rules
+ *  in each copy of a function body (26 calls of a function whose two finds run a 300 KB script: 156 splits, 1.2 s); now each word is split
+ *  once per classify() call, and what the cuts read from it is kept: its words named .git or commondir and the paths it names (unreadPaths) */
+let unread = new Map();
+const unreadOf = (w) => {
+  if (!unread.has(w)) { const ws = scanWords(w.split(/[\s(){}`;&|]+/)); unread.set(w, { git: ws.filter(gitName), paths: [...new Set(ws.flatMap(argPaths))] }); }
+  return unread.get(w);
+};
+const unreadPaths = (ws) => ws.flatMap((w) => (/\s/.test(w) ? unreadOf(w).paths : argPaths(w)));
+const gitWords = (ws) => ws.flatMap((w) => (/\s/.test(w) ? unreadOf(w).git : gitName(w) ? [w] : []));
 /** The redirect targets a command writes: inputs (shell.mjs) is a subsequence of redirects, so one pass drops each input target once (tr
  *  a b < x > x still writes x) */
 const outputs = (redirects, inputs = []) => { let j = 0; return redirects.filter((t) => (t === inputs[j] ? (j++, false) : true)); };
@@ -1538,9 +1951,10 @@ function lastingChange(ws, m, xargs, redirects, dir, ctx) {
     // 20261207-1645-6974, review round 1): Before, a find's writes came from shellTargets, which reads no find (find . -fprint ~/.gitconfig
     // did not ask); now from findTargets, as for the .git rule. Ledger r11 (run 20261207-1645-6974, review round 11): Before, a find's own
     // targets were looked up from the work budget, which 035b9ee spent only on its redirects (find . -fprint p0 … -fprint p8999, then mis check
-    // with a stored run-state delete through a link to .git: asked where 035b9ee denied it); now they are looked up from MORE
+    // with a stored run-state delete through a link to .git: asked where 035b9ee denied it); now they are looked up from MORE. T0 (run
+    // 20261211-1105-e734): Before, from MORE; now from FINDS, as the find handling that names them (see WORK_BUDGET)
     const check = (ps, b) => { for (const p of ps) { if (b.left < 0) { limit('work budget'); return null; } const w = protectedFile(resolve(dir, expandHome(p)), ctx.sessionRoot ?? ctx.repoRoot, b); if (w) return w; } return null; };
-    return ws[0] === 'find' ? check(redirects ?? [], work) ?? check(findTargets(ws.slice(1), [], dir), more) : check(shellTargets(ws, redirects ?? [], dir), work);
+    return ws[0] === 'find' ? check(redirects ?? [], work) ?? check(findTargets(ws.slice(1), [], dir, 0, true), finds) : check(shellTargets(ws, redirects ?? [], dir), work);
   })();
   // run L r4 §2 (c): git configuration (the repository's, or yours with git config --global) and hooks are no change outside this repository
   const r = why ? ask(`${why} — a lasting change ${why.endsWith(GIT_RUNS) ? 'to git configuration or hooks' : 'outside this repository'}; needs your approval`) : allow;
@@ -1597,12 +2011,12 @@ export function globToRegExp(glob) {
  *  400 folders after a <<$'E' heredoc asked after 15.2-16.3 s, past the hook's 15 s, where 035b9ee asked in 8-9 s); now they last the call */
 function freshPass() {
   caught = [];
-  work = { left: WORK_BUDGET }; more = { left: MORE }; rereads = REREADS; looks = LOOKS; looked = new Map(); paths = PATHS; joins = JOINS; followed = false; level = 0; limits = new Set(); hits = 0; skipped = new Map();
+  work = { left: WORK_BUDGET }; more = { left: MORE }; finds = { left: FINDS }; redo = { left: REDO, each: REREAD }; rechecks = { left: RECHECKS }; scans = { left: SCANS }; looked = new Map(); paths = PATHS; joins = JOINS; repaths = PATHS >> 2; rejoins = JOINS >> 2; followed = false; level = 0; limits = new Set(); hits = 0; skipped = new Map();
 }
 /** The budgets, limits, errors and caches of one classify() call. */
 function fresh() {
   freshPass();
-  roots = new Map(); reads = new Map(); patches = new Map(); dirs = new Map(); browsers = new Map(); ingests = new Map();
+  roots = new Map(); reads = new Map(); patches = new Map(); dirs = new Map(); browsers = new Map(); ingests = new Map(); unread = new Map();
 }
 let first = null;
 /** r12: the first pass of the last classify() call of a Bash text (035b9ee's reading): its decision and reason, the limits it reached, the work

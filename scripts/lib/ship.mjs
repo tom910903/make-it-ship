@@ -16,7 +16,9 @@ export function renderShip({ root, state: s, verdict: v, ctx, changes, debt }) {
   const branch = git(root, 'branch', '--show-current');
   const base = s.baseCommit;
   const commits = base ? git(root, 'log', '--oneline', `${base}..HEAD`) : '';
-  const dirty = git(root, 'status', '--porcelain', '--', '.', ':(exclude)docs/make-it-ship');
+  // qO4 (run 20261211-1105-e734): Before, this status could take index.lock to refresh the index; now it passes --no-optional-locks, as the
+  // status line's does
+  const dirty = git(root, '--no-optional-locks', 'status', '--porcelain', '--', '.', ':(exclude)docs/make-it-ship');
   const changelogTouched = changes.some((c) => /(^|\/)CHANGELOG\.md$/i.test(c.path));
   const ready = v.verdict === 'VERIFIED';
   const tasks = s.plan?.tasks ?? [];

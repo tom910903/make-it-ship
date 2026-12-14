@@ -197,3 +197,16 @@ test('report §8: the decisions the agent took instead of asking, and each confi
   assert.deepEqual(s8.filter((l) => l.includes('확인 창 없이')), ['- 가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 2건 있다.',
     '- 확인 창 없이 기록된 설정 승인(`mis approve config`): t1, configHash `h1` — 승인된 `.make-it-ship.json`에서 필수 check가 빠지거나 바뀌지 않았는지 확인해야 한다.']);
 });
+
+// X8 (run 20261211-1105-e734): Before, the report named no plan amend (mis status names one only for an unattended run); now §8 has one
+// line per amend the caller passes from the run's events, with its time and the new plan's task count, and none without an amend
+test('report §8 (X8): one line per plan amend, in the order given, with its time and task count; none without an amend', () => {
+  const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+  const s = { ...state, plan: { goal: 'Add login', tasks: [{ id: 'T1', title: 'form', status: 'DONE', attempts: 1, acceptance: ['a'] }] } };
+  const amendLines = (amends) => renderReport(TEMPLATE, { state: s, ctx, verdict: verdict(s, ctx), changes: [], amends, guardOn: true, planApprovalOn: true, generatedAt: 'now' })
+    .split('## 8. ')[1].split('## 9. ')[0].split('\n').filter((l) => l.includes('계획 변경(amend)'));
+  const amends = [{ at: '2026-12-11T01:02:03.004Z', type: 'plan', planHash: 'H2', tasks: 2, amended: true }, { at: '2026-12-11T05:06:07.008Z', type: 'plan', planHash: 'H3', tasks: 3, amended: true }];
+  assert.deepEqual(amendLines(amends), ['- 실행 중 계획 변경(amend): 2026-12-11T01:02:03.004Z, 작업 2개', '- 실행 중 계획 변경(amend): 2026-12-11T05:06:07.008Z, 작업 3개']);
+  assert.deepEqual(amendLines([]), []);
+  assert.deepEqual(amendLines(undefined), [], 'a caller that passes none');
+});

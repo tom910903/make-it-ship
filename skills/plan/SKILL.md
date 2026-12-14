@@ -9,7 +9,7 @@ Absorbs: OMC plan, planner, ultragoal · Superpowers writing-plans, executing-pl
 
 `mis` means the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }` (define it in the same Bash call). Prefer the full form: this plugin's PermissionRequest hook approves its own mis commands without a dialog only as one full `node "<absolute path>/scripts/mis.mjs" <args>` command, so the function form brings the dialog each time. No run is started; nothing outside `docs/make-it-ship/` changes.
 
-1. Discover read-only: `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/discover.md` (dispatch `make-it-ship:explorer` for anything larger than a few files).
+1. Discover read-only: `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/discover.md` (it says when to dispatch `make-it-ship:explorer`).
 2. Clarify: if goal, constraints or success criteria are unclear, follow `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/interview.md` (spec or brainstorming mode when the intent is vague or the design is open). `make-it-ship:analyst` can draft the acceptance criteria and gaps.
 3. Write the plan following `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/plan.md` ("Plan documents"): `make-it-ship:planner` may draft it; you own the result. Save it as `docs/make-it-ship/plans/<slug>.md`, then run `mis plan check docs/make-it-ship/plans/<slug>.md` and fix every missing section it lists.
 4. Several independent goals: record them with `mis goal add` as `plan.md` describes ("Several independent goals") and write one plan document per goal.

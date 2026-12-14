@@ -4,7 +4,7 @@ English | [한국어](README.ko.md)
 
 **From an idea to verified code, with a verdict you can trust.**
 
-![version 1.4.1](https://img.shields.io/badge/version-1.4.1-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
+![version 1.4.2](https://img.shields.io/badge/version-1.4.2-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
 
 Make It Ship is a Claude Code plugin that takes an idea, a requirements `.md` or an issue in your git repository and runs it through planning, implementation, **real** verification and review. It ends with one of four verdicts: `VERIFIED`, `PARTIAL`, `BLOCKED` or `FAILED`. The model never picks the verdict. `mis check` runs your project's own test and build commands and records the exit code for the exact code state; `mis verdict` applies fixed rules to that evidence. By default Make It Ship asks you only before what leaves the machine (a push, a PR, a release or tag push, a deploy, content sent to a service outside the ones your company allows) or is hard to undo (discarding work or a branch, `git reset --hard`, `git clean -f`, `git checkout .`, deleting outside the repository, a force push), and not even then when you directly asked for that action in the conversation. Everywhere else the agent takes the recommended default, records it (the report lists these decisions) and goes on, and the plan is approved with no question; `mis setup questions on` turns the questions back on. Claude Code's own permission settings decide each tool call, except that the plugin approves its own safe `mis` commands at the prompt, and `mis setup guard on` adds Make It Ship's own questions before risky actions; its PreToolUse hook (the guard) denies a few careless mistakes either way. After approval nothing waits for you: only `mis block`, for something only you can provide, stops the run.
 
@@ -29,7 +29,7 @@ The repository is private, so your machine needs git access to `github.com/tom91
 /make-it-ship:run Fix the bug where a failed login shows no error message
 ```
 
-On the first run it detects your test and build commands and shows a draft `.make-it-ship.json`; confirm it, because this file decides what must pass. `/make-it-ship:setup doctor` checks the installation, `/make-it-ship:status` shows progress, and `/make-it-ship:help` lists everything.
+On the first run it detects your test and build commands and drafts `.make-it-ship.json`: with questions on you confirm it before it is written, and with questions off (the default) the agent writes it and says so. Check it either way, because this file decides what must pass. `/make-it-ship:setup doctor` checks the installation, `/make-it-ship:status` shows progress, and `/make-it-ship:help` lists everything.
 
 - **One repository only:** add `--scope project` to both commands, run inside that repository.
 - **Update:** automatic once `mis setup --write` has turned on auto-update for the marketplace (Claude Code updates it in the background; the next session uses the new version). When Claude Code's own updater is off, it skips plugin updates too; `mis doctor` warns about that (`plugin-updates`) and names the fix. By hand: `claude plugin marketplace update make-it-ship`, then `claude plugin update make-it-ship@make-it-ship`, then restart. A release reaches users only when `version` in `.claude-plugin/plugin.json` changes.
@@ -151,7 +151,7 @@ Headless screenshots and console errors from your installed browser. In local-on
 
 ### Key `mis` commands
 
-`mis` is `node scripts/mis.mjs` in the plugin; the skills call it for you. `mis help commands` prints all 90 from the code.
+`mis` is the plugin's `scripts/mis.mjs`; the skills call it for you by its absolute path, `node "<plugin root>/scripts/mis.mjs" …`, the only form that is auto-approved. `mis help commands` prints all 90 from the code.
 
 | Command | What it does |
 |---|---|

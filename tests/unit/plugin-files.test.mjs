@@ -809,8 +809,14 @@ test('G4: qa says a tier 5 plan\'s qa-3d-model runs mis 3d inspect --arkit and m
 // under reduced motion; now the 3D checks paragraph names mis 3d godot test and movie for qa-3d-game and qa-3d-motion only (item Q3: no Godot
 // surface), right before the G4 AR sentence, which still ends it, and the 3D and motion lines carry the game exception (item Q17) for a plan
 // whose checks mark qa-3d-game run. Pinned word for word; the ASKS, OLD and 'without a person' checks above read these lines too.
+// qa.md (run 20261211-1105-e734): Before, the movie went into a temporary folder outside the repository; now into a new folder made with
+// mkdtemp outside the repository, the words of qa-3d-motion's how in qa.mjs (mis 3d godot movie refuses an --out another user owns).
 test('G5: qa names the Godot test and movie methods for qa-3d-game and qa-3d-motion only, before the AR sentence, and its 3D and motion lines keep a game\'s play screen moving under reduced motion while its menus and idle screens stand still', () => {
-  const GODOT = ' A Godot game has no surface of its own in `mis qa detect`, so only `qa-3d-game` and `qa-3d-motion` name a Godot method (their `how` gives it in full): `qa-3d-game` runs the project\'s plain test script (it `extends SceneTree` and prints `GODOT TESTS PASSED`) with `mis 3d godot test`, and `qa-3d-motion` records the menus and idle screens with `mis 3d godot movie` (into a temporary folder outside the repository, with the game\'s reduced-motion switch after `--`) and compares the first and the last frame with `mis frames`; the other 3D checks have no Godot method.';
+  const FOLDER = 'a new folder made with mkdtemp outside the repository';
+  const GODOT = ` A Godot game has no surface of its own in \`mis qa detect\`, so only \`qa-3d-game\` and \`qa-3d-motion\` name a Godot method (their \`how\` gives it in full): \`qa-3d-game\` runs the project's plain test script (it \`extends SceneTree\` and prints \`GODOT TESTS PASSED\`) with \`mis 3d godot test\`, and \`qa-3d-motion\` records the menus and idle screens with \`mis 3d godot movie\` (into ${FOLDER}, with the game's reduced-motion switch after \`--\`) and compares the first and the last frame with \`mis frames\`; the other 3D checks have no Godot method.`;
+  assert.ok(read('scripts/lib/qa.mjs').includes(`--out <${FOLDER}>`), 'qa.mjs: qa-3d-motion\'s how names the same folder');
+  // qa.md r0 (run 20261211-1105-e734): the designer agent's Godot line names the same folder (T3 report, concern 3)
+  assert.ok(read('agents/designer.md').includes(`\`mis 3d godot movie\` into ${FOLDER}, then`), 'designer: the same folder');
   const qa = read('skills/run/phases/qa.md').split('\n'), line = (start) => qa.find((l) => l.startsWith(start)) ?? '';
   assert.ok(line('   **3D checks**').includes(`${GODOT} In a tier 5 (AR) plan, `), 'qa: the Godot sentence comes right before the AR sentence');
   const GAME = 'a plan whose `checks` mark `qa-3d-game` run';
@@ -833,8 +839,9 @@ test('G5: the designer has a games item after its 3D lines (logic tests at a fix
   const GAMES = [
     '- Games: the logic tests come first.',
     '  - Logic: the simulation is a pure `step(state, input, dt)` module that imports or calls no renderer, DOM, canvas, `requestAnimationFrame` or `Date.now` and draws randomness from a seed. The render loop (three.js `renderer.setAnimationLoop` or React Three Fiber `useFrame`) adds the real delta to an accumulator and calls `step` at a fixed `DT` of 1/60, with a cap on steps per frame; drawing only reads the state. Tests through the project\'s runner call `step` directly with scripted inputs per tick and assert on score, collisions, win or loss and bounds. They also check that the same seed and inputs give the same state, that the same number of fixed steps gives the same state whatever the frame rate (a loop test feeds 30 Hz and 144 Hz deltas for the same time: their step counts differ by at most one, from floating-point accumulation), and that the reduced-motion flag turns off shake, the automatic camera and flashes while play goes on.',
-    '  - Physics, stepped once per fixed step: `@dimforge/rapier3d-compat` (`await RAPIER.init()` first; `world.timestep` is 1/60 by default; `world.step()`); cannon-es (`world.step(1/60)`; `fixedStep()` keeps track of the time since its last call, so a test calls `world.step`; the three.js manual calls cannon-es no longer maintained); `@react-three/rapier` (`<Physics timeStep={1/60}>`, its default fixed step, with interpolation).',
-    '  - Godot: a test script that `extends SceneTree`, runs every check, prints exactly `GODOT TESTS PASSED` as its last line and only then calls `quit(0)`, else `quit(1)`; run it with `mis 3d godot test <project> --script <test.gd>`. This plain script is what `qa-3d-game` runs. GUT (configured through `res://.gutconfig.json`; exit 1 on a failed test; its exit after a script error is undocumented, and manual check 15 observes it) may serve during development but is not the `qa-3d-game` script, since it prints no `GODOT TESTS PASSED` line; gdUnit4 refuses headless mode (exit 103 without `--ignoreHeadlessMode`, from its source). Menu and idle frames: `mis 3d godot movie` into a temporary folder outside the repository, then `mis frames` on the first and the last .png of its `outputs`, failing when it wrote fewer .png files than `--frames`. The game\'s reduced-motion switch is a game setting plus a user argument after `--`, read with `OS.get_cmdline_user_args()`; write its name in `DESIGN.md`\'s "3D and motion" section.',
+    // N3 (run 20261211-1105-e734): Before, the manual was said to call cannon-es no longer maintained; now apparently so, as the manual words it
+    '  - Physics, stepped once per fixed step: `@dimforge/rapier3d-compat` (`await RAPIER.init()` first; `world.timestep` is 1/60 by default; `world.step()`); cannon-es (`world.step(1/60)`; `fixedStep()` keeps track of the time since its last call, so a test calls `world.step`; the three.js manual says cannon-es is apparently no longer maintained); `@react-three/rapier` (`<Physics timeStep={1/60}>`, its default fixed step, with interpolation).',
+    '  - Godot: a test script that `extends SceneTree`, runs every check, prints exactly `GODOT TESTS PASSED` as its last line and only then calls `quit(0)`, else `quit(1)`; run it with `mis 3d godot test <project> --script <test.gd>`. This plain script is what `qa-3d-game` runs. GUT (configured through `res://.gutconfig.json`; exit 1 on a failed test; its exit after a script error is undocumented, and manual check 15 observes it) may serve during development but is not the `qa-3d-game` script, since it prints no `GODOT TESTS PASSED` line; gdUnit4 refuses headless mode (exit 103 without `--ignoreHeadlessMode`, from its source). Menu and idle frames: `mis 3d godot movie` into a new folder made with mkdtemp outside the repository, then `mis frames` on the first and the last .png of its `outputs`, failing when it wrote fewer .png files than `--frames`. The game\'s reduced-motion switch is a game setting plus a user argument after `--`, read with `OS.get_cmdline_user_args()`; write its name in `DESIGN.md`\'s "3D and motion" section.',
     '  - Characters and style: propose a style you can keep producing (a low-poly toy style, for example) and keep one art style per game, from one source family or one generation method, with its palette and budget in `DESIGN.md`\'s "3D and motion" section and every asset a row in `design/assets.md`. Sources: a stylized character from `<plugin>/templates/blender/stylized_character.py`, copied into the repository and run with `mis 3d blender <the copy> --out <dir>`; MakeHuman or MPFB output (CC0 when made from their core assets; MPFB is a Blender add-on, so installing it follows the implement phase\'s install rule); CC0 packs from Kenney (the user downloads them) or Quaternius (only packs marked CC0: a QAL pack fails `mis 3d assets`); the user\'s files. Adapt a CC0 character in Blender (colors, clothes, props) to fit the style. Fill motion from CC0 animation libraries for the same skeleton (only those marked CC0), the engine\'s procedural motion (IK, look-at, sway) and simple motions keyed by script.',
   ].join('\n');
   const GAMES_DE = '- **Games**: on the web, three.js or React Three Fiber with Rapier or cannon-es for physics; native, Godot; Unity or Unreal only when the project already uses them. The art style, palette and budget go in `DESIGN.md`\'s "3D and motion" section. Reduced motion: the play screen keeps moving, with shake, the automatic camera and flashes off, and the menus and idle screens stand still.';
@@ -858,8 +865,10 @@ test('G5: the designer has a games item after its 3D lines (logic tests at a fix
 // exports <out>/character.glb, with only the calls run-n/docs-check-blender.md documents for the Blender 5.3 API. No Blender runs: the file
 // is read once and each contract item matched with a regex over its code, # comments and blank lines dropped (the template keeps # out of
 // its strings), and its header (the lines before the first import) checked for the version, the pages and the marks; all misses at once.
+// N4 (run 20261211-1105-e734): Before, neither mode_set call was checked and the header named no minimum version; now each raises unless
+// it returns {'FINISHED'}, as the export does, and the header names Blender 4.4 or later (slotted actions).
 const CHARACTER = 'templates/blender/stylized_character.py';
-test('G5: the stylized character template reads --out after --, links the armature and makes it active before the mode_set poll, makes six bones, binds each part rigidly (1.0 REPLACE vertex group, Armature modifier, parent), keys idle, walk and jump into their own slots and NLA strips, reads .fcurves only on a channelbag, uses no primitive operator, exports the GLB with its FINISHED check, imports only what it may, and its header names the pages and marks what the docs leave open', () => {
+test('G5: the stylized character template reads --out after --, links the armature and makes it active before the mode_set poll, makes six bones between two mode_set calls each checked for FINISHED, binds each part rigidly (1.0 REPLACE vertex group, Armature modifier, parent), keys idle, walk and jump into their own slots and NLA strips, reads .fcurves only on a channelbag, uses no primitive operator, exports the GLB with its FINISHED check, imports only what it may, and its header names Blender 4.4 or later, the pages and marks what the docs leave open', () => {
   const src = read(CHARACTER), code = src.replace(/[ \t]*#.*$/gm, '').replace(/\n\s*\n/g, '\n');
   const head = src.slice(0, src.search(/^import /m)).replace(/^# ?/gm, '').replace(/\s+/g, ' ');
   // the steps in order, each found after the one before
@@ -870,8 +879,8 @@ test('G5: the stylized character template reads --out after --, links the armatu
     ['every object removed', /^for ob in list\(bpy\.data\.objects\):\n\s+bpy\.data\.objects\.remove\(ob, do_unlink=True\)$/m],
     ['the armature made', /^arm = bpy\.data\.armatures\.new\("\w+"\)\nrig = bpy\.data\.objects\.new\("\w+", arm\)$/m],
     ['the armature linked to the scene collection, made the active object and selected', /^scene\.collection\.objects\.link\(rig\)\nbpy\.context\.view_layer\.objects\.active = rig\nrig\.select_set\(True\)$/m],
-    ['Edit Mode entered only after mode_set.poll() passes', /^if not bpy\.ops\.object\.mode_set\.poll\(\):\n\s+raise \w+\([^\n]*\)\nbpy\.ops\.object\.mode_set\(mode='EDIT'\)$/m],
-    ['a deforming bone per part (head and tail from PARTS, its parent), back to Object Mode, six bones asserted', /^for name, \(head, tail, _, parent\) in PARTS\.items\(\):\n\s+(\w+) = arm\.edit_bones\.new\(name\)\n\s+\1\.head, \1\.tail, \1\.use_deform = head, tail, True\n\s+if parent:\n\s+\1\.parent = arm\.edit_bones\[parent\]\nbpy\.ops\.object\.mode_set\(mode='OBJECT'\)\nassert len\(arm\.bones\) == len\(PARTS\)/m],
+    ['Edit Mode entered only after mode_set.poll() passes, raising unless mode_set returns {\'FINISHED\'}', /^if not bpy\.ops\.object\.mode_set\.poll\(\):\n\s+raise \w+\([^\n]*\)\nif bpy\.ops\.object\.mode_set\(mode='EDIT'\) != \{'FINISHED'\}:\n\s+raise RuntimeError\([^\n]*\)$/m],
+    ['a deforming bone per part (head and tail from PARTS, its parent), back to Object Mode (raising unless mode_set returns {\'FINISHED\'}), six bones asserted', /^for name, \(head, tail, _, parent\) in PARTS\.items\(\):\n\s+(\w+) = arm\.edit_bones\.new\(name\)\n\s+\1\.head, \1\.tail, \1\.use_deform = head, tail, True\n\s+if parent:\n\s+\1\.parent = arm\.edit_bones\[parent\]\nif bpy\.ops\.object\.mode_set\(mode='OBJECT'\) != \{'FINISHED'\}:\n\s+raise RuntimeError\([^\n]*\)\nassert len\(arm\.bones\) == len\(PARTS\)/m],
     ['a box per part from create_cube with its size given, its own object linked to the scene collection', /^for name, \(head, tail, \(width, depth\), _\) in PARTS\.items\(\):\n[\s\S]*?^\s+bmesh\.ops\.create_cube\(bm, size=1\.0, matrix=[^\n]+\n\s+me = bpy\.data\.meshes\.new\(name\)\n\s+bm\.to_mesh\(me\)\n\s+bm\.free\(\)\n\s+ob = bpy\.data\.objects\.new\(name, me\)\n\s+scene\.collection\.objects\.link\(ob\)$/m],
     ['all its vertices in the vertex group named after its bone, at 1.0 with REPLACE', /^\s+vg = ob\.vertex_groups\.new\(name=name\)\n\s+vg\.add\(list\(range\(len\(me\.vertices\)\)\), 1\.0, 'REPLACE'\)$/m],
     ['an Armature modifier whose object is the armature, and the armature as parent', /^\s+(\w+) = ob\.modifiers\.new\("Armature", 'ARMATURE'\)\n\s+\1\.object = rig\n\s+ob\.parent = rig$/m],
@@ -907,7 +916,7 @@ test('G5: the stylized character template reads --out after --, links the armatu
     ['ACTIONS: idle over 40 frames, walk over 24, jump over 30', !!acts && [acts[1], acts[2], acts[3]].map(span).join() === '40,24,30'],
     ['ASCII only (the syntax test opens it in the locale\'s encoding)', !/[^\x00-\x7f]/.test(src)],
   ]) if (!ok) missing.push(what);
-  for (const s of ['Checked against the Blender 5.3 API (4.4 to 5.2 not checked)', 'read on 2026-12-03', '--python-exit-code 1',
+  for (const s of ['Needs Blender 4.4 or later (slotted actions)', 'Checked against the Blender 5.3 API (4.4 to 5.2 not checked)', 'read on 2026-12-03', '--python-exit-code 1',
     'https://docs.blender.org/api/current/<page>.html', 'https://docs.blender.org/manual/en/latest/<page>.html', 'https://developer.blender.org/docs/release_notes/',
     '[source only] mode_set in background mode', '[source only] the skin needs both the Armature modifier and the armature as parent',
     '[source only] an NLA strip needs its slot and no mute', "[source only] the identifier 'GLB'", "[not documented] the meaning of create_cube's size",
@@ -1136,4 +1145,53 @@ test('G47-5: the record checks also count answered interview items, notes and de
   const resume = read('skills/resume/SKILL.md').split('\n'), at = resume.findIndex((l) => l.startsWith('   - AWAITING_APPROVAL in'));
   assert.equal(resume[at], "   - AWAITING_APPROVAL in Standard or Full, first: when this session has not checked the run's newest `plan-critic` record itself, as plan-critique step 2 does (a resumed session never has), dispatch a fresh critic once, with that phase's step 1 brief and its record command (`${CLAUDE_PLUGIN_ROOT}/skills/run/phases/plan-critique.md`), and handle its review as that phase's steps 2 and 3 say, before `mis approve plan` or an unattended run's `mis task <id> start` records the approval: it must not rest on a record no session checked.");
   assert.ok(resume[at + 1].startsWith('   - AWAITING_APPROVAL: present the plan again and run `mis approve plan`;'), 'right before the approval bullet');
+});
+
+// G47-6 and G47-7 (run 20261211-1105-e734): Before, the team skill's verify stage did not say that its reviewers get the record command
+// of review.md's step 3, which applies since its Stage 1 starts a run with mis start; and the plan skill dispatched the explorer by a rule
+// of its own (anything larger than a few files), unlike discover.md's step 1. Now the team skill says it, and the plan skill defers to
+// discover.md for when to dispatch the explorer.
+test('G47-6 and G47-7: the team skill gives its reviewers the record command; the plan skill leaves when to dispatch the explorer to discover.md', () => {
+  assert.ok(read('skills/team/SKILL.md').includes("\nExactly the verify and review phases: `mis check <name>` for every required check in the main tree (worker or worktree evidence does not cover merged code), the reviewers from `skills/run/phases/review.md` (Stage 1 started a run with `mis start`, so each reviewer's brief gives the record command, as review.md's step 3 says), then `mis verdict`."), 'team: Stage 3');
+  const plan = read('skills/plan/SKILL.md');
+  assert.ok(plan.includes('\n1. Discover read-only: `${CLAUDE_PLUGIN_ROOT}/skills/run/phases/discover.md` (it says when to dispatch `make-it-ship:explorer`).\n'), 'plan: step 1');
+  assert.doesNotMatch(plan, /a few files/, 'plan: no rule of its own');
+});
+
+// Agent models and effort per role (run 20261211-1105-e734, T7): Before, no agent named a model or an effort and all inherited the session's; now each one pins both, Claude aliases only (the organization restricts fable).
+const AGENT_MODELS = {
+  opus_high: ['analyst', 'architect', 'planner', 'critic', 'product-reviewer', 'spec-reviewer', 'quality-reviewer', 'debugger', 'tracer'],
+  opus_max: ['security-reviewer'],
+  sonnet_medium: ['implementer', 'executor', 'designer', 'test-engineer', 'code-simplifier', 'writer', 'qa-tester', 'scientist', 'document-specialist', 'git-master'],
+  haiku_low: ['explorer'],
+};
+test('every agents/*.md has exactly one model and one effort that fit its role', () => {
+  const want = {};
+  for (const [k, names] of Object.entries(AGENT_MODELS)) for (const n of names) want[n] = k.replace('_', ' ');
+  const got = {};
+  for (const f of readdirSync(join(ROOT, 'agents')).filter((x) => x.endsWith('.md'))) {
+    const fmText = read(`agents/${f}`).match(/^---\n([\s\S]*?)\n---\n/)[1];
+    const models = fmText.match(/^model:.*$/gm) || [];
+    const efforts = fmText.match(/^effort:.*$/gm) || [];
+    assert.equal(models.length, 1, `${f}: exactly one model line`);
+    assert.equal(efforts.length, 1, `${f}: exactly one effort line`);
+    const model = models[0].slice('model:'.length).trim();
+    const effort = efforts[0].slice('effort:'.length).trim();
+    assert.ok(['opus', 'sonnet', 'haiku'].includes(model), `${f}: model ${model} is a Claude alias`);
+    assert.ok(['low', 'medium', 'high', 'xhigh', 'max'].includes(effort), `${f}: effort ${effort}`);
+    got[f.replace(/\.md$/, '')] = `${model} ${effort}`;
+  }
+  assert.deepEqual(got, want);
+});
+test('reference.md and reference.ko.md give each role model and effort and the override variables with the same code spans', () => {
+  const spans = ['`CLAUDE_CODE_SUBAGENT_MODEL_FORCE`', '`CLAUDE_CODE_SUBAGENT_MODEL`', '`CLAUDE_CODE_EFFORT_LEVEL`', '`model`', '`effort`'];
+  for (const doc of ['docs/reference.md', 'docs/reference.ko.md']) {
+    const text = read(doc);
+    for (const s of spans) assert.ok(text.includes(s), `${doc} has ${s}`);
+    for (const [k, names] of Object.entries(AGENT_MODELS)) {
+      const [model, effort] = k.split('_');
+      const line = text.split('\n').find((l) => l.includes(`\`${model}\``) && l.includes(`\`${effort}\``) && names.every((n) => l.includes(`\`${n}\``)));
+      assert.ok(line, `${doc}: one line gives ${model} ${effort} for ${names.join(', ')}`);
+    }
+  }
 });

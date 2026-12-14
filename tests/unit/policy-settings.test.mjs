@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,7 +15,7 @@ process.env.MIS_STATE_HOME = join(HOME, '.make-it-ship');
 const REPO = join(HOME, 'work', 'repo');
 mkdirSync(REPO, { recursive: true });
 
-const { classify, guardBasePass, guardErrors, guardLimits, NON_SENSITIVE_CONFIG } = await import('../../scripts/lib/policy.mjs');
+const { classify, denyScan, guardBasePass, guardErrors, guardLimits, NON_SENSITIVE_CONFIG } = await import('../../scripts/lib/policy.mjs');
 const { CONFIG_KEYS } = await import('../../scripts/lib/commands-setup.mjs');
 
 const M = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
@@ -249,15 +249,17 @@ test('B3 r8: after nests that spend the find budget or a blowup, cp x/.git into 
 // B3 r8b (run 20261207-1645-6974, review round 8, the session): Before, a find with a find it cut short among what it runs had its paths
 // checked only as written (looking them up spent the work budget other readers share), so a run-state delete through an existing link to
 // .git inside it, after nests that spend the find budget, was asked where 2e9a638 and 23c0977 denied it; now each distinct path there is
-// looked up once per classify() call, from a small allowance of its own, so the link is followed again
-test('B3 r8b: after nests that cut a find short, a run-state delete through an existing link to .git inside a find run by a find is denied with and without a run', () => {
+// looked up once per classify() call, from a small allowance of its own, so the link is followed again. T0 (run 20261211-1105-e734): Before,
+// that allowance (LOOKS) was apart from what the nests spent (REREADS); now the nests and the lookups spend FINDS alike, so after these nests
+// the link is not followed: asked (fail closed) with the limit listed, where it was denied (a form that reaches a limit is no plain form)
+test('B3 r8b, T0: after nests that spend the find budget, a run-state delete through an existing link to .git inside a find run by a find is asked with and without a run', () => {
   mkdirSync(join(REPO, '.git'), { recursive: true });
   symlinkSync(join(REPO, '.git'), join(REPO, 'L'));
   const nests = Array(6000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), st = ['L', 'make-it-ship'].join('/'), bad = [];
   for (const cmd of [`${nests}; find . -exec find ${st} -delete ';x' ';'`, `${nests}; find . -exec find . -maxdepth 0 -exec rm -rf ${st} ';x' ';'`]) {
     for (const c of both) {
       const r = classify(bash(cmd), c);
-      if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-70)} → ${JSON.stringify(r).slice(0, 140)}`);
+      if (r.decision !== 'ask' || !/stopped checking/.test(r.reason) || guardLimits().join() !== 'work budget') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-70)} → ${JSON.stringify(r).slice(0, 140)} [${guardLimits()}]`);
     }
   }
   assert.deepEqual(bad, []);
@@ -269,8 +271,9 @@ test('B3 r8b: after nests that cut a find short, a run-state delete through an e
 // units from LOOKS, so it is denied with and without a run, also after 4,000 short paths (about 150,000 units here; 2e9a638 denied it too),
 // while 1,000 paths of 100 missing levels before the link cost more than LOOKS and leave it unfollowed (a fail-closed ask at the work budget).
 // LOOKS and its cache are renewed at each classify() call: the link made after a call that looked its path up and spent LOOKS is followed by
-// the next
-test('B3 r9: after nests that cut a find short, a run-state delete through a link to .git after 1,000 other paths is denied with and without a run; past LOOKS the link is not followed; LOOKS and its cache are renewed at each call', () => {
+// the next. T0 (run 20261211-1105-e734): Before, the nests spent REREADS and these lookups LOOKS; now both spend FINDS, which the nests spend,
+// so the link is not followed after 1,000 or 4,000 other paths either: asked (fail closed) with the limit listed, where it was denied
+test('B3 r9, T0: after nests that spend the find budget, a run-state delete through a link to .git after other paths is asked with and without a run, as after deep paths', () => {
   mkdirSync(join(REPO, '.git'), { recursive: true });
   const nests = Array(4000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), st = ['L9', 'make-it-ship'].join('/'), bad = [];
   const ps = (k) => Array.from({ length: k }, (_, i) => `p${i}`).join(' '), deep = Array.from({ length: 1000 }, (_, i) => `p${i}/${'a/'.repeat(100)}z`).join(' ');
@@ -283,26 +286,29 @@ test('B3 r9: after nests that cut a find short, a run-state delete through a lin
       }
     }
   };
-  // no link yet: its path, looked up first, is no run state, and the deep paths after it spend LOOKS
+  // no link yet, and the nests spend FINDS: no path is looked up
   want('ask', [`${nests}; find . -exec find ${st} ${deep} -delete ';x' ';'`], [both[0]]);
   symlinkSync(join(REPO, '.git'), join(REPO, 'L9'));
-  want('deny', [del(ps(1000)), rm(ps(1000)), del(ps(4000))]);
-  want('ask', [del(deep)], [both[0]]); // the same in both: LOOKS is no rule of a run
+  want('ask', [del(ps(1000)), rm(ps(1000)), del(ps(4000))]);
+  want('ask', [del(deep)], [both[0]]); // the same in both: FINDS is no rule of a run
   assert.deepEqual(bad, []);
 });
 
 // B3 r9 (run 20261207-1645-6974, review round 9, the spec review's second MAJOR): Before, a find the find budget cut counted the paths its
 // words name as written, so its sh -c script was one word: after 4,000 short nests a run-state delete there through an existing link to .git,
 // or relative to cd .git, was asked (silent with the guard off) where 2e9a638 denied it; now a word of it holding a blank is split as a script
-// a cut leaves unread is (gitWords) before its paths are read, so both are denied with and without a run
-test('B3 r9: after nests that cut a find short, a run-state delete in its sh -c script through a link to .git or below cd .git is denied with and without a run', () => {
+// a cut leaves unread is (gitWords) before its paths are read, so both are denied with and without a run. T0 (run 20261211-1105-e734):
+// Before, the link was looked up from LOOKS after the nests spent REREADS; now both spend FINDS, so the delete through the link is asked (fail
+// closed) with the limit listed, where it was denied; below cd .git the split word names the run state with no lookup and is still denied
+test('B3 r9, T0: after nests that spend the find budget, a run-state delete in a cut find\'s sh -c script below cd .git is denied, and through a link to .git asked, with and without a run', () => {
   mkdirSync(join(REPO, '.git'), { recursive: true });
   symlinkSync(join(REPO, '.git'), join(REPO, 'L9s'));
   const nests = Array(4000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), m = ['make', 'it', 'ship'].join('-'), bad = [];
-  for (const cmd of [`${nests}; find . -exec find . -exec sh -c 'rm -rf L9s/${m}' ';x' ';'`, `${nests}; cd .git && find . -exec find . -exec sh -c 'rm -rf ${m}' ';x' ';'`]) {
+  for (const [cmd, d, why] of [[`${nests}; find . -exec find . -exec sh -c 'rm -rf L9s/${m}' ';x' ';'`, 'ask', /stopped checking/],
+    [`${nests}; cd .git && find . -exec find . -exec sh -c 'rm -rf ${m}' ';x' ';'`, 'deny', /run state is managed only by mis\.mjs/]]) {
     for (const c of both) {
       const r = classify(bash(cmd), c);
-      if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason) || guardLimits().join() !== 'work budget') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-70)} → ${JSON.stringify(r).slice(0, 140)} [${guardLimits()}]`);
+      if (r.decision !== d || !why.test(r.reason) || guardLimits().join() !== 'work budget') bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-70)} → ${JSON.stringify(r).slice(0, 140)} [${guardLimits()}]`);
     }
   }
   assert.deepEqual(bad, []);
@@ -310,15 +316,19 @@ test('B3 r9: after nests that cut a find short, a run-state delete in its sh -c 
 
 // S1 r10 (run 20261207-1645-6974, review round 10): the paths found no run state are kept per kind of lookup: after a blowup spends the work
 // budget, rm -rf of a path through a link to .git is checked as written (its lookup skipped), and the same path in a find the find budget cut
-// is still looked up from LOOKS, so the delete through the link is denied with and without a run
-test('S1 r10: a path cleared past the work budget is still looked up in a find the find budget cut, so a delete through a link to .git there is denied', () => {
+// is still looked up from LOOKS, so the delete through the link is denied with and without a run. T0 (run 20261211-1105-e734): Before, the
+// nests spent REREADS and the lookup LOOKS; now both spend FINDS, so after the nests the link is not followed: asked (fail closed), where it was
+// denied. Without the nests FINDS pays for the lookup, so the path cleared past the work budget is still followed there and denied
+test('S1 r10, T0: a path cleared past the work budget is still looked up in a find run by a find while the find budget lasts (denied); after nests that spend it, asked', () => {
   mkdirSync(join(REPO, '.git'), { recursive: true });
   symlinkSync(join(REPO, '.git'), join(REPO, 'L10'));
   const nests = Array(4000).fill(`${'find . -exec '.repeat(5)}true${" ';x'".repeat(5)}`).join('; '), st = ['L10', 'make-it-ship'].join('/'), bad = [];
-  const cmd = `f(){ ${'f;'.repeat(14)} }; f; rm -rf ${st}; ${nests}; find . -exec find ${st} -delete ';x' ';'`;
-  for (const c of both) {
-    const r = classify(bash(cmd), c);
-    if (r.decision !== 'deny' || !/run state is managed only by mis\.mjs/.test(r.reason)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${JSON.stringify(r).slice(0, 140)}`);
+  for (const [cmd, d, why] of [[`f(){ ${'f;'.repeat(14)} }; f; rm -rf ${st}; ${nests}; find . -exec find ${st} -delete ';x' ';'`, 'ask', /stopped checking/],
+    [`f(){ ${'f;'.repeat(14)} }; f; rm -rf ${st}; find . -exec find ${st} -delete ';x' ';'`, 'deny', /run state is managed only by mis\.mjs/]]) {
+    for (const c of both) {
+      const r = classify(bash(cmd), c);
+      if (r.decision !== d || !why.test(r.reason)) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(-50)} → ${JSON.stringify(r).slice(0, 140)}`);
+    }
   }
   assert.deepEqual(bad, []);
 });
@@ -646,4 +656,37 @@ test('r13: the second pass keeps what the first looked up on disk: mis health in
   try { classify({ ...bash(cmd), cwd: R }, { ...both[1], repoRoot: R }); } finally { process.env.PATH = path; }
   assert.equal(guardBasePass().apart, true, 'the second pass ran');
   assert.equal(readFileSync(count, 'utf8').split('\n').filter(Boolean).length, 20);
+});
+
+// T0 (run 20261211-1105-e734, D-20261210-62ed): Before, run 1's find handling read a find's scripts from MORE, read finds again from REREADS
+// and looked the paths of finds up from LOOKS, 550,000 units in all, so a crafted command under ARG_MAX added 3.7-5.3 s to 035b9ee's own checks
+// and pushed its deny past the hook's 15 s; now all of it spends FINDS, a budget of its own of 10,000 units (a script parses one per 32
+// characters), renewed at each pass and call. The witness, rm -rf L/<state> in a find's sh -c script through a link L to .git, only a read
+// script can deny: the deny-only scan follows no link. After a script of 9,000 units it is read and denied; after one of 10,000 it is read but
+// its lookups are not paid for, after one of 10,001 (which FINDS cannot pay to parse) or nested finds around long scripts it is left unread:
+// asked (fail closed) with the limit listed. A .git word in a script left unread still counts as a write
+test('T0: find handling spends FINDS (10,000 units): within it a run-state delete through a link to .git in a find\'s script is denied, past it the script is asked, and its .git word still denies', () => {
+  const R = realpathSync(mkdtempSync(join(HOME, 'work', 't0-'))), X = "'", bad = [];
+  try {
+    spawnSync('git', ['init', '-q'], { cwd: R });
+    symlinkSync(join(R, '.git'), join(R, 'L'));
+    const witness = `find . -exec sh -c ${X}rm -rf L/${STATE_NAME}${X} ${X};${X}`, copy = `find . -exec sh -c ${X}cp x/.git realdir${X} ${X};${X}`;
+    // a find whose script parses the given units (32 characters each); five nested finds around a script of 10,000 commands, four times
+    const spend = (units) => `find . -exec sh -c ${X}echo ${'a'.repeat(32 * units - 5)}${X} ${X};${X}`;
+    const nests = Array(4).fill(`${'find . -exec '.repeat(5)}sh -c ${X}echo ${':;'.repeat(10000)}${X}${` ${X};x${X}`.repeat(5)}`).join('; ');
+    const want = (d, why, limits, cmds) => {
+      for (const cmd of cmds) {
+        for (const c of both) {
+          const r = classify({ ...bash(cmd), cwd: R }, { ...c, repoRoot: R, inRepo: true });
+          if (r.decision !== d || !why.test(r.reason) || guardLimits().join() !== limits) bad.push(`${c.activeRun ? 'run' : 'no run'}: ${cmd.slice(0, 30)}…${cmd.slice(-40)} → ${JSON.stringify(r).slice(0, 120)} [${guardLimits()}]`);
+        }
+      }
+    };
+    assert.equal(denyScan(witness, 'feature'), null, 'the scan follows no link');
+    want('ask', /stopped checking/, 'work budget', [`${spend(10000)}; ${witness}`, `${spend(10001)}; ${witness}`, `${nests}; ${witness}`]);
+    want('deny', /named \.git or commondir/, 'work budget', [`${spend(10001)}; ${copy}`, `${nests}; ${copy}`]);
+    // FINDS is renewed at each call: the witness alone, or after a script of 9,000 units, is read and denied with no limit reached
+    want('deny', /run state is managed only by mis\.mjs/, '', [witness, `${spend(9000)}; ${witness}`]);
+    assert.deepEqual(bad, []);
+  } finally { rmSync(R, { recursive: true, force: true }); }
 });

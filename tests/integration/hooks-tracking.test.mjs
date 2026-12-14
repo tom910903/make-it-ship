@@ -52,6 +52,22 @@ test('SubagentStart/Stop count running agents, 5+ minutes is stale, the status l
   assert.ok(!existsSync(join(h, 'agents', 'S')), 'session end clears the tracking');
 });
 
+// Q12 (run 20261211-1105-e734): Before, an agent the session stopped with TaskStop got no SubagentStop, so its tracking file stayed and the
+// HUD counted it (stale after 5 minutes, dropped after 6 hours) next to the agent that replaced it; now PostToolUse on TaskStop removes the
+// file its task_id (or the deprecated shell_id) names. An agent cancelled in the UI makes no tool call and still falls back to those rules
+test('Q12: a TaskStop of a running agent removes its tracking record, an unknown id changes nothing, and the hook is registered for TaskStop', () => {
+  const dir = makeRepo(), h = home(), E = { MIS_STATE_HOME: h };
+  for (const id of ['a1', 'a2', 'a3']) hook('SubagentStart', { session_id: 'S', agent_id: id, agent_type: 'make-it-ship:implementer', cwd: dir }, E);
+  assert.equal(hook('PostToolUse', { session_id: 'S', cwd: dir, tool_name: 'TaskStop', tool_input: { task_id: 'a1' }, tool_response: {} }, E).code, 0);
+  assert.ok(!existsSync(join(h, 'agents', 'S', 'a1')), 'task_id');
+  hook('PostToolUse', { session_id: 'S', cwd: dir, tool_name: 'TaskStop', tool_input: { shell_id: 'a2' }, tool_response: {} }, E);
+  assert.ok(!existsSync(join(h, 'agents', 'S', 'a2')), 'the deprecated shell_id');
+  assert.equal(hook('PostToolUse', { session_id: 'S', cwd: dir, tool_name: 'TaskStop', tool_input: { task_id: 'b9' }, tool_response: {} }, E).code, 0);
+  assert.ok(existsSync(join(h, 'agents', 'S', 'a3')), 'another agent stays');
+  const post = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.PostToolUse[0].matcher;
+  assert.ok(post.split('|').includes('TaskStop'), post);
+});
+
 test('SubagentStop outside a git repository skips the deliverables check without recording a hook error', () => {
   const dir = mkdtempSync(join(tmpdir(), 'mis-nogit-')), h = home();
   const r = hook('SubagentStop', { session_id: 'S', agent_id: 'a1', cwd: dir, last_assistant_message: 'Created src/missing.js' }, { MIS_STATE_HOME: h });
@@ -76,11 +92,15 @@ test('SubagentStop blocks once when files the agent reports creating are missing
   assert.deepEqual(missingDeliverables('Added Node.js support and wrote a socket.io client.', dir, dir), [], 'names are not files');
 });
 
-// G41 (run 20261202-0757-da3c), quality review M4: the hook reads this machine's managed settings file, whose ask rules may cover git status
-test('PermissionRequest hook allows plain read-only Bash, says nothing otherwise, fails open', { skip: existsSync(MANAGED_SETTINGS[process.platform] ?? MANAGED_SETTINGS.linux) && 'a Claude Code managed settings file is on this machine' }, () => {
+// G41 (run 20261202-0757-da3c), quality review M4: the hook reads this machine's managed settings file, whose ask rules may cover git status.
+// L7c (run 20261211-1105-e734): Before, such a file skipped the whole test; now only the git status allow waits on its absence, and the
+// rest (nothing said for the others, fail-open) always runs
+test('PermissionRequest hook allows plain read-only Bash, says nothing otherwise, fails open', () => {
   const dir = makeRepo(), E = { MIS_STATE_HOME: home() };
   const pr = (command) => hook('PermissionRequest', { hook_event_name: 'PermissionRequest', session_id: 'S', cwd: dir, tool_name: 'Bash', tool_input: { command } }, E);
-  assert.deepEqual(pr('git status').json, { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
+  if (!existsSync(MANAGED_SETTINGS[process.platform] ?? MANAGED_SETTINGS.linux)) {
+    assert.deepEqual(pr('git status').json, { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
+  }
   for (const c of ['git push', 'ls | sh', 'cat <<EOF\nx\nEOF', 'ls > out', 'rm -rf x']) assert.equal(pr(c).out, '', c);
   const bad = hook('PermissionRequest', '{not json', E);
   assert.equal(bad.code, 0); assert.equal(bad.out, '');
@@ -348,11 +368,13 @@ test('mis setup routing shows a diff and writes nothing; --write replaces the se
   assert.equal(mis(dir, ['setup', 'other']).code, 1);
 });
 
+// G47-8 (run 20261211-1105-e734): Before, disciplineText took an unused pluginRoot first; now it takes only { proactive, questions }
 test('SessionStart discipline has the question format and the next-skill suggestion (proactive can be turned off)', () => {
-  const t = disciplineText(ROOT);
+  const t = disciplineText();
   assert.match(t, /restate the decision in one line, give your recommendation and why, then 2-4 concrete options/);
   assert.match(t, /suggest in one line the one skill that fits next/);
-  assert.doesNotMatch(disciplineText(ROOT, { proactive: false }), /fits next/);
+  assert.doesNotMatch(disciplineText({ proactive: false }), /fits next/);
+  assert.match(disciplineText({ questions: true }), /Unclear request: ask before building/);
   const dir = makeRepo(), h = home();
   writeFileSync(join(h, 'config.json'), JSON.stringify({ proactive: false }));
   const r = hook('SessionStart', { source: 'startup', cwd: dir }, { MIS_STATE_HOME: h });

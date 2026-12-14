@@ -1,7 +1,7 @@
 // Memory summarizer (user decision 2026-11-10): a fake `claude` stands in for the model (MIS_MEMORY_CLAUDE, test only).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { makeRepo } from '../helpers.mjs';

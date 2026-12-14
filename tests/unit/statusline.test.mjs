@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { renderHud, renderExtras } from '../../scripts/statusline.mjs';
+import { agentInfo, renderHud, renderExtras } from '../../scripts/statusline.mjs';
 import { ONE_ROW_ITEMS, PRESETS } from '../../scripts/lib/hud-items.mjs';
 import { fakeHome, makeRepo, mis, ROOT, write } from '../helpers.mjs';
 
@@ -251,6 +251,73 @@ test('agents-list: a row per running subagent (type without the plugin prefix, r
     ' · main\n├─ explorer 2m5s\n└─ agent 13s\nOpus');
   assert.equal(renderExtras({ items: ['agents-list'], agentList: [a('a', 4), a('b', 3), a('c', 2), a('d', 1), a('e', 0)], now }), '\n├─ a 4s\n├─ b 3s\n├─ c 2s\n└─ +2 more');
   assert.equal(renderExtras({ items: ['agents-list', 'model'], model: 'Opus', agentList: [], now }), ' · Opus');
+});
+
+// T8 (run 20261211-1105-e734): Before, a row held the agent's type and running time; now also its model, effort and activity, read from its transcript's tail and meta.json.
+const subagent = (id, lines, meta) => {
+  const root = mkdtempSync(join(tmpdir(), 'mis-agent-')), t = join(root, 'S.jsonl'), d = join(root, 'S', 'subagents');
+  mkdirSync(d, { recursive: true });
+  if (lines) writeFileSync(join(d, `agent-${id}.jsonl`), lines.map((o) => (typeof o === 'string' ? o : JSON.stringify(o))).join('\n') + '\n');
+  if (meta) writeFileSync(join(d, `agent-${id}.meta.json`), JSON.stringify(meta));
+  return t;
+};
+const asst = (model, effort, ...tools) => ({ type: 'assistant', ...(effort ? { effort } : {}), message: { model, content: tools.map(([name, input]) => ({ type: 'tool_use', name, input })) } });
+
+test('agents-list rows: model, effort, running time and activity from the subagent transcript, plain without one', () => {
+  const now = 1_000_000_000_000, a = (info) => ({ type: 'make-it-ship:implementer', startedAt: now - 754_000, info });
+  const row = (info) => renderExtras({ items: ['agents-list'], agentList: [a(info)], now }).split('\n')[1];
+  assert.equal(row({ model: 'sonnet 5.5', effort: 'medium', activity: 'Implement T7 agent models per role' }), '└─ implementer sonnet 5.5 medium 12m34s Implement T7 agent models per role');
+  assert.equal(row(null), '└─ implementer 12m34s');
+  assert.equal(row(undefined), '└─ implementer 12m34s');
+  // only the first three rows read files
+  assert.equal(agentInfo(join(tmpdir(), 'none', 'S.jsonl'), 'S', 'x'), null, 'no files: today\'s row');
+  assert.equal(agentInfo(undefined, 'S', 'x'), null);
+  assert.equal(agentInfo(join(tmpdir(), 'S.jsonl'), '../x', 'x'), null);
+});
+
+test('agentInfo: short model form, the newest model and effort win, synthetic lines and missing effort are skipped, meta.json fills the gaps', () => {
+  const t = subagent('a1', [
+    asst('claude-opus-4-8', 'high', ['Read', { file_path: '/x' }]), '{not json',
+    asst('claude-sonnet-5-5', 'medium', ['Bash', { description: 'Run the unit tests', command: 'npm test' }]),
+    asst('<synthetic>', undefined),
+    asst('claude-sonnet-5-5', undefined),
+    '{"type":"user"', // an unfinished last line
+  ], { model: 'haiku', effort: 'low', description: 'Task text' });
+  assert.deepEqual(agentInfo(t, 'S', 'a1'), { model: 'sonnet 5.5', effort: 'medium', activity: 'Run the unit tests' });
+  const odd = subagent('a2', [asst('gpt-x 1', 'max')]);
+  assert.deepEqual(agentInfo(odd, 'S', 'agent-a2'), { model: 'gpt-x 1', effort: 'max', activity: '' }, 'an id starting with agent- is not prefixed twice; another model id as written');
+});
+
+test('agentInfo: the activity is the tool description, else the Agent call description from meta.json, else the tool name; a command is never shown', () => {
+  const meta = { model: 'sonnet', effort: 'medium', description: 'Restart T1 guard' };
+  const bash = ['Bash', { command: 'rm -rf secret-path' }];
+  assert.deepEqual(agentInfo(subagent('b1', [asst('claude-sonnet-5-5', 'medium', ['Bash', { description: 'List files', command: 'ls' }])], meta), 'S', 'b1').activity, 'List files');
+  assert.equal(agentInfo(subagent('b2', [asst('claude-sonnet-5-5', 'medium', bash)], meta), 'S', 'b2').activity, 'Restart T1 guard');
+  assert.equal(agentInfo(subagent('b3', [asst('claude-sonnet-5-5', 'medium', bash)]), 'S', 'b3').activity, 'Bash');
+  assert.deepEqual(agentInfo(subagent('b4', [], meta), 'S', 'b4'), { model: 'sonnet', effort: 'medium', activity: 'Restart T1 guard' }, 'no assistant line yet: meta.json');
+  assert.deepEqual(agentInfo(subagent('b5', ['garbage'], meta), 'S', 'b5'), { model: 'sonnet', effort: 'medium', activity: 'Restart T1 guard' });
+});
+
+test('agentInfo: escape sequences leave no residue, control and bidi characters go, a long Korean text is cut at 48 columns', () => {
+  const evil = '\x1b[31mred\x1b[0m \x1b]0;title\x07ok\x1b]8;;http://x\x1b\\link\u202e\u2066\x07\x7f\x85 done\tnow';
+  const info = agentInfo(subagent('c1', [asst('claude-sonnet-5-5\x1b[31m', 'medium\x1b[1m', ['Bash', { description: evil }])]), 'S', 'c1');
+  assert.equal(info.activity, 'red oklink done now');
+  assert.equal(info.effort, 'medium');
+  assert.doesNotMatch(JSON.stringify(info), /\[\d+m|\]0;|\]8;|\\u001b|\\u202e/);
+  // review round 1 (spec and quality MINOR): U+061C, the Arabic letter mark, is a bidi control too
+  assert.equal(agentInfo(subagent('c3', [asst('claude-sonnet-5-5', 'low', ['Bash', { description: 'a\u061cb' }])]), 'S', 'c3').activity, 'ab');
+  const ko = '가나다라마바사아자차카타파하'.repeat(3);
+  const long = agentInfo(subagent('c2', [asst('claude-sonnet-5-5', 'low', ['Bash', { description: ko }])]), 'S', 'c2').activity;
+  assert.equal(long, `${[...ko].slice(0, 23).join('')}…`, '23 wide characters and the ellipsis make 47 columns; the next wide one would pass 48');
+});
+
+test('agentInfo reads only the last 64 KB: a model before it is not shown, and the first partial line is dropped', () => {
+  const pad = Array.from({ length: 40 }, () => ({ type: 'user', text: 'y'.repeat(2000) }));
+  const t = subagent('d1', [asst('claude-opus-4-8', 'max', ['Read', {}]), ...pad, 'tail']);
+  assert.ok(statSync(join(dirname(t), 'S', 'subagents', 'agent-d1.jsonl')).size > 64 * 1024);
+  assert.equal(agentInfo(t, 'S', 'd1'), null, 'opus and max only before the tail: not shown (no meta.json either)');
+  const small = subagent('d2', [asst('claude-opus-4-8', 'max')]);
+  assert.equal(agentInfo(small, 'S', 'd2').model, 'opus 4.8', 'a small file is read from its first line');
 });
 
 test('think follows the transcript (the latest reply thought) and falls back to the thinking setting; duration is colored by session health', () => {

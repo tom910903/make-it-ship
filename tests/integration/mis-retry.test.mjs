@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { makeRepo, write, mis, passingReview } from '../helpers.mjs';
+import { makeRepo, mis, passingReview } from '../helpers.mjs';
 import { stateRoot, loadRun, readEvents } from '../../scripts/lib/state.mjs';
 
 const CFG = { version: 1, checks: { unit: { argv: ['node', '-e', '0'] } }, limits: { maxAttemptsPerTask: 2, maxRuntimeMinutes: 30 } };

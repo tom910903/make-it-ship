@@ -22,7 +22,9 @@ const GIT_READ = new Set(['status', 'log', 'diff', 'show', 'rev-parse', 'ls-file
 const GIT_BRANCH_FLAGS = new Set(['-a', '-r', '-v', '-vv', '--list', '--show-current', '--all', '--remotes', '--verbose']);
 // B1 r5 (run 20261207-1645-6974, review round 5): Before, -rm was missing, so find . -rm was approved with no dialog; now it is here, since
 // bfs (the Bash tool's find) takes it as -delete
-const FIND_ACTIONS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-rm', '-fprint', '-fprint0', '-fprintf', '-fls']);
+// T2 (run 20261211-1105-e734): Before, -printf and -files0-from did not count; now they do (a find that takes a list the guard never reads, or whose
+// -printf value the guard reads as a value of its own, is no read)
+const FIND_ACTIONS = new Set(['-exec', '-execdir', '-ok', '-okdir', '-delete', '-rm', '-fprint', '-fprint0', '-fprintf', '-fls', '-printf', '-files0-from']);
 
 /** One read-only command with no shell metacharacters, wrappers, assignments, redirects or heredocs. */
 export function readOnlyCommand(cmd) {

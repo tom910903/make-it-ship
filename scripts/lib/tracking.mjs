@@ -36,12 +36,12 @@ export function agentCounts(sid, now = Date.now()) {
   return { running, stale };
 }
 
-/** Running agents of a session for the HUD rows, oldest first: [{type, startedAt}]; orphans and files gone mid-read are skipped. */
+/** Running agents of a session for the HUD rows, oldest first: [{id, type, startedAt}], id the agent id as its file name; orphans and files gone mid-read are skipped. */
 export function agentList(sid, now = Date.now()) {
   const d = agentsDir(sid);
   if (!existsSync(d)) return [];
   return readdirSync(d).flatMap((f) => {
-    try { return [{ type: readFileSync(join(d, f), 'utf8'), startedAt: statSync(join(d, f)).mtimeMs }]; } catch { return []; }
+    try { return [{ id: f, type: readFileSync(join(d, f), 'utf8'), startedAt: statSync(join(d, f)).mtimeMs }]; } catch { return []; }
   }).filter((a) => now - a.startedAt <= ORPHAN_MS).sort((a, b) => a.startedAt - b.startedAt);
 }
 

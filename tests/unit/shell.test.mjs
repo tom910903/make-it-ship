@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseShell, commandsOf } from '../../scripts/lib/shell.mjs';
+import { parseShell, commandsOf, normalize, decodeAnsiC, WRAPPERS as WRAP, KEYWORDS } from '../../scripts/lib/shell.mjs';
 import { classify, denyScan, WORK_BUDGET } from '../../scripts/lib/policy.mjs';
 
 const argvs = (src) => parseShell(src).commands.map((c) => c.argv);
@@ -281,4 +281,140 @@ test('S10-S12 r10: function definitions, a double-quoted word\'s $( and backtick
   assert.deepEqual(read('echo "`a $(b)` c `d"'), [[['b'], ['a', '$(…)'], ['echo', '`a $(b)` c `d']], []]);
   assert.deepEqual(read('echo "$(a) $($( x"'), [[['a'], ['echo', '$(a) $($( x']], []]);
   assert.deepEqual(read('cat <<A; cmd2 <<B\na\nA\nb\nB\nls'), [[['cat', '<<a'], ['cmd2', '<<b'], ['ls']], []]);
+});
+
+// (c) (run 20261211-1105-e734): Before, one decoder served both shells: an escape it does not know lost its backslash (\q is q) and \cX was a
+// control character. Now decodeAnsiC(text, shell) reads as that shell does (checked in /bin/bash 3.2 and /bin/zsh 5.9 with echo and od): bash keeps
+// the backslash of \q, \$ and \8, zsh drops it and reads \c as c; both read the escapes they know; no shell is the words' reading of parseShell
+test('(c) decodeAnsiC: bash keeps the backslash of an unknown escape, zsh drops it and reads \\c as c', () => {
+  const B = '\\';
+  const got = (t) => ['bash', 'zsh', undefined].map((sh) => decodeAnsiC(t, sh));
+  assert.deepEqual(got(`E${B}qOF`), [`E${B}qOF`, 'EqOF', 'EqOF']);
+  assert.deepEqual(got(`E${B}$OF`), [`E${B}$OF`, 'E$OF', 'E$OF']);
+  assert.deepEqual(got(`E${B}8OF`), [`E${B}8OF`, 'E8OF', 'E8OF']);
+  assert.deepEqual(got(`E${B}cOF`), ['E\x0fF', 'EcOF', 'E\x0fF']);
+  assert.deepEqual(got(`E${B}x41${B}n${B}${B}${B}'${B}"${B}?F`), Array(3).fill(`EA\n${B}'"?F`));
+});
+
+// (f), (a), m1 (run 20261211-1105-e734): what normalize tells about the command word, and how commandsOf reads it again
+test('(f) normalize strips noglob, nocorrect, - and builtin and skips coproc; the command word and where it starts are kept as written', () => {
+  for (const w of ['noglob', 'nocorrect', '-', 'builtin']) assert.deepEqual([w in WRAP, normalize([w, 'git', 'status'], new Map()).argv], [true, ['git', 'status']], w);
+  assert.ok(KEYWORDS.includes('coproc'));
+  assert.deepEqual(normalize(['coproc', 'git', 'status'], new Map()).argv, ['git', 'status']);
+  const n = normalize(['K=1', 'nice', '-n', '5', '/usr/bin/git', 'status'], new Map());
+  assert.deepEqual([n.argv, n.word, n.head, n.all[n.head]], [['git', 'status'], '/usr/bin/git', 1, 'nice']);
+  assert.deepEqual(normalize(['sh', '-c', 'echo $0 $1', 'a', 'b'], new Map()).rest, ['a', 'b']);
+});
+
+test('(a) commandsOf reads a command that a function\'s arguments make: its script, the function it names, and what follows an sh -c script', () => {
+  const read = (src, ...rest) => commandsOf(src, ...rest).commands.map((c) => c.argv.join(' '));
+  assert.ok(read('f(){ "$@"; }; f f git status').includes('git status'));
+  assert.ok(read("f(){ \"$@\"; }; f sh -c 'git status'").includes('git status'));
+  assert.ok(read("f(){ \"$@\"; }; f eval 'git status'").includes('git status'));
+  assert.ok(read("g(){ git \"$1\"; }; f(){ \"$@\"; }; f g status").includes('git status'));
+  assert.deepEqual(read('f(){ echo "$@"; }; f git status').filter((c) => c === 'git status'), []);
+  // sh -c: $0 is the first word after the script, $1 and on the next, $@ and $* all but $0
+  assert.ok(read('sh -c \'echo "$0" "$1" "$@"\' a b c').includes('echo a b b c'));
+  assert.ok(read("sh -c 'cp x \"$1\"' _ sub/dir").includes('cp x sub/dir'));
+  assert.ok(read("sh -c 'f \"$1\"' _ y; f(){ echo ok; }").includes('echo ok'));
+  assert.deepEqual(read("sh -c 'echo \"$1\"'"), ['echo $1', 'sh -c echo "$1"'], 'no words after the script, nothing to substitute');
+});
+
+test('m1: a function is looked up by the word as written (a slash, quotes or a wrapper name), an alias named in its value by its first word that is no assignment', () => {
+  const read = (src) => { const r = commandsOf(src); return [r.deep, r.commands.map((c) => c.argv.join(' '))]; };
+  assert.ok(read('./x(){ cp a "$1"; }; ./x s')[1].includes('cp a s'));
+  assert.ok(read('f(){ cp a "$1"; }; "f" s')[1].includes('cp a s'));
+  assert.ok(read('nice(){ cp a "$1"; }; nice s')[1].includes('cp a s'));
+  assert.ok(read('f(){ cp a "$1"; }; alias f=true; f s')[1].includes('cp a s'), 'both bodies are kept on one line');
+  assert.equal(read('git(){ /usr/bin/git "$@"; }; git status')[0], false, 'no function is named /usr/bin/git');
+  assert.equal(read("alias ls='LC_ALL=C ls -G'; ls")[0], false, 'an alias of its own name behind an assignment is no recursion');
+  assert.equal(read('ls(){ exec ls "$@"; }; ls')[0], true, 'exec ls runs the function again (zsh): the depth limit');
+  assert.equal(read('cd(){ builtin cd "$@"; }; cd /tmp')[0], false, 'builtin runs no function');
+  assert.equal(read('f(){ noglob f "$@"; }; f x')[0], true, 'noglob keeps the call');
+});
+
+// (a) (run 20261211-1105-e734): the re-reading spends redo, never budget; past redo it stops and redo.left is below zero
+test('(a) the re-reading draws from redo: past it nothing more is read again, and the work budget is not spent on it', () => {
+  const calls = (n) => `f(){ "$@"; }; ${Array.from({ length: n }, () => 'f f git status').join('; ')}`;
+  const redo = { left: 40, each: 4 }, work = { left: 1e9 };
+  const r = commandsOf(calls(100), work, 0, undefined, redo);
+  assert.ok(redo.left < 0, 'redo is spent');
+  assert.ok(r.commands.filter((c) => c.argv.join(' ') === 'git status').length < 100, 'the re-reading stopped');
+  const big = { left: 1e9 }, w2 = { left: 1e9 }, again = commandsOf(calls(100), w2, 0, undefined, big);
+  assert.equal(again.commands.filter((c) => c.argv.join(' ') === 'git status').length, 100);
+  assert.ok(big.left < 1e9 && w2.left < 1e9);
+  const one = { left: 1e9 }, w3 = { left: 1e9 };
+  commandsOf('f(){ echo "$@"; }; f a b c', w3, 0, undefined, one);
+  assert.equal(one.left, 1e9, 'a call whose arguments make no command spends nothing of it');
+});
+
+// B1 (fix round 1 of run 20261211-1105-e734): what this run's reading spends comes from redo alone, so the work budget a text spends is what
+// 035b9ee's commandsOf spent on it (the figures below, measured on 035b9ee and f8e49bd alike), whether redo is spent before it starts or not
+test('B1: commandsOf spends of the work budget what 035b9ee spent (calls through noglob, coproc, a slash, an alias on its line, re-read words)', () => {
+  const D = `${'a/'.repeat(2000)}x`, body = ':; '.repeat(1000), q = (s) => `'${s}'`;
+  const forms = [`sh -c ${q('cp x "$1"')} _ ${D}`, `f(){ "$@"; }; f f cp x ${D}`, `f(){ "$@"; }; f eval cp x ${D}`, `f(){ "$@"; }; f sh -c ${q('cp x "$1"')} _ ${D}`,
+    ...['noglob f; ', 'coproc f; ', 'nocorrect f; ', '- f; '].map((m) => `f(){ ${body}}; ${m.repeat(200)}`), `./h(){ ${body}}; ${'./h; '.repeat(200)}`,
+    `f(){ ${body}}; alias f=true; ${'f; '.repeat(200)}`, `noglob sh -c ${q(':; '.repeat(5000))}`, `f(){ for x do cp a "$x"; done; }; ${'f y; '.repeat(200)}`,
+    `f(){ cp a "$1/b"; }; ${`f ${D}; `.repeat(50)}`, `g(){ :; }; f(){ ${'command '.repeat(1000)}cp x "$1"; }; ${'g\n'.repeat(6000)}f y`];
+  const spent = (f, left) => { const work = { left: 1e9 }; commandsOf(f, work, 0, undefined, { left, each: 100 }); return 1e9 - work.left; };
+  const base = [126, 258, 258, 260, 2250, 2250, 2269, 2219, 125, 716, 469, 1640, 6513, 25142];
+  assert.deepEqual(forms.map((f) => spent(f, 1e9)), base);
+  assert.deepEqual(forms.map((f) => spent(f, -1)), base);
+});
+
+test('B2, M1, M3: coproc and a shell\'s script mark their commands with the child shell; a positional parameter inside a word and a loop\'s variable are replaced; 17 builtin words are left unread', () => {
+  const r = commandsOf("coproc cd x; sh -c 'cd y; ls'; cd z");
+  assert.deepEqual(r.commands.map((c) => [c.argv.join(' '), !!c.sub]), [['coproc cd x', true], ['cd x', true], ['cd y', true], ['ls', true], ['sh -c cd y; ls', false], ['cd z', false]]);
+  const read = (src) => commandsOf(src).commands.map((c) => c.argv.join(' '));
+  assert.ok(read('f(){ cp a "$1/b" "x$2"; }; f s t').includes('cp a s/b xt'));
+  assert.ok(read('f(){ for v; do cp a "$v"; done; }; f s t').includes('cp a s t'));
+  assert.ok(read("sh -c 'for v do cp a \"$v\"; done' _ s").includes('cp a s'));
+  assert.ok(commandsOf('f(){ echo x > "$1"; }; f out').commands.some((c) => c.redirects[0] === 'out'), 'a redirect target too');
+  assert.equal(commandsOf(`${'builtin '.repeat(17)}exec ls`).deep, true);
+  assert.equal(commandsOf(`${'builtin '.repeat(16)}exec ls`).deep, false);
+});
+
+// fix round 2 of run 20261211-1105-e734 (D-20261211-f860): what commandsOf pushes untagged is f8e49bd's reading; this run's is tagged again
+test('fix round 2: a body normalized with zsh\'s wrappers keeps f8e49bd\'s words untagged, and every part of a for-do split is tagged again', () => {
+  const read = (src) => commandsOf(src, { left: Infinity }, 0, undefined, { left: Infinity }).commands.map((c) => `${c.again ? '+' : ''}${c.argv.join(' ')}${c.redirects?.length ? ` > ${c.redirects}` : ''}`);
+  const body = read('g(){ noglob cp x "$1"; }; g y');
+  assert.ok(body.includes('noglob cp x y') && body.includes('+cp x y') && !body.includes('cp x y'), body.join(' | '));
+  const loop = read('for f do X=1 > out; done');
+  assert.deepEqual(loop.filter((c) => !c.startsWith('+')), ['for f do X=1 > out'], loop.join(' | '));
+  assert.deepEqual(read('noglob'), ['noglob'], 'a word f8e49bd did not strip, alone, is its command');
+});
+
+// fix round 3 of run 20261211-1105-e734: a script after bash's --rcfile or --init-file is read as this run's reading (again, from redo), and a positional
+// parameter in any spelling of bash's parameter expansion or zsh's argv is replaced by the parameter's value, the operator not applied
+test('fix round 3: a script after --rcfile f is read again; ${N<op>…}, ${@:N} and zsh\'s argv are replaced, ${#N} is not', () => {
+  const read = (src) => commandsOf(src, { left: Infinity }, 0, undefined, { left: Infinity }).commands.map((c) => `${c.again ? '+' : ''}${c.argv.join(' ')}`);
+  assert.deepEqual(read("bash --rcfile f -c 'cp a b'"), ['+cp a b', 'bash --rcfile f -c cp a b']);
+  assert.deepEqual(read("bash --init-file f -c 'cp a \"$1\"' _ s").filter((c) => c.startsWith('+')), ['+cp a $1', '+cp a s']);
+  for (const [src, want] of [['f(){ cp a "${1:-x}" ${argv[2]}; }; f s t', '+cp a s t'], ['sh -c \'cp a "${@:1}"\' _ s t', '+cp a s t'], ['f(){ cp a $argv; }; f s t', '+cp a s t'],
+    ['f(){ cp a "${2#z}/x"; }; f s t', '+cp a t/x'], ['f(){ for v in "${@:1}"; do cp a "${v%z}"; done; }; f s', '+cp a s']]) assert.ok(read(src).includes(want), `${src}: ${read(src).join(' | ')}`);
+  // fix round 4: rule A over-reads a length too (# is one of the starts), which only adds denies
+  assert.ok(read('f(){ cp a "${#1}"; }; f s').includes('+cp a s'), 'a length is over-read as the argument');
+});
+
+// fix round 4 of run 20261211-1105-e734: --rcfile and --init-file take no value in f8e49bd's reading, and the script after one with a value is this
+// run's (again); rule A reads a word with a start the exact reading may read wrong as the arguments, rule B (shift, set, offsets) from each one on
+test('fix round 4: f8e49bd\'s --rcfile reading is kept; rules A and B over-read positional parameters; ${01} is $1', () => {
+  const read = (src) => commandsOf(src, { left: Infinity }, 0, undefined, { left: Infinity }).commands.map((c) => `${c.again ? '+' : ''}${c.argv.join(' ')}`);
+  assert.deepEqual(read("bash --rcfile -c 'cp a b'"), ['cp a b', 'bash --rcfile -c cp a b']);
+  assert.deepEqual(read("bash --rcfile f -c 'cp a b'"), ['+cp a b', 'bash --rcfile f -c cp a b']);
+  for (const [src, want] of [['f(){ cp a "${1:-${H}}"; }; f s', '+cp a s'], ['f(){ cp a "${(q)1}"; }; f s', '+cp a s'], ['f(){ cp a $argv[$#]; }; f s', '+cp a s'],
+    ['f(){ shift; "$@"; }; f x cp a s', '+cp a s'], ['f(){ "${@:2}"; }; f x cp a s', '+cp a s'], ['sh -c \'set -- s; cp a "$1"\' _ x', '+cp a s'], ['f(){ cp a "${01}"; }; f s', '+cp a s']]) {
+    assert.ok(read(src).includes(want), `${src}: ${read(src).join(' | ')}`);
+  }
+  assert.ok(!read('f(){ echo "$1"; }; f a b').some((c) => c.startsWith('+echo a b')), 'a word the exact reading reads is not over-read where the arguments do not move');
+});
+
+test('fix round 6: a re-reading that REDO cannot pay to parse is left unread, the limit recorded, and the base reading of the same text is unchanged', () => {
+  const src = `echo ${'a '.repeat(40000)}`;
+  const redo = { left: 100, each: 1 };
+  const r = commandsOf(src, redo, 1, new Map(), redo);
+  assert.deepEqual(r.commands, []);
+  assert.ok(redo.left < 0);
+  const base = commandsOf(src, { left: 100 }, 1, new Map(), { left: 100, each: 1 });
+  assert.equal(base.commands.length, 1);
 });

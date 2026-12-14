@@ -6,7 +6,7 @@ import { dirname, extname, join, posix, relative, resolve, sep } from 'node:path
 import { CATEGORIES, WIKI_DIR, allPages, deletePage, ingest, lint, query, readIndex, readPage, slug } from '../../lib/wiki.mjs';
 import { readTrace } from '../../lib/trace.mjs';
 import { readTimeline, timelineText } from '../../lib/timeline.mjs';
-import { readObservations, searchObservations, sinceMs } from '../../lib/observe.mjs';
+import { searchObservations, sinceMs } from '../../lib/observe.mjs';
 import { memoryRecords } from '../../lib/summarize.mjs';
 import { loadRun, readEvents, stateRoot } from '../../lib/state.mjs';
 import { repoRoot } from '../../lib/tree-hash.mjs';

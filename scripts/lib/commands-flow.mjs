@@ -14,7 +14,7 @@ import { MIS_CLI_ENV } from './cli-util.mjs';
 import { runTree } from './proc.mjs';
 import { loadConfig } from './config.mjs';
 import { shortcutDebt, renderDebt } from './debt.mjs';
-import { scanTree, scanHistory, scanText, describeFindings, kindsWith, redactText } from './redact.mjs';
+import { scanTree, scanHistory, scanText, kindsWith, redactText } from './redact.mjs';
 import { bumpVersion, currentVersion, nextVersion, diffScope, repoMode, LEVELS } from './release.mjs';
 import { QID, validateQuestionLog, deriveProfile } from './questions.mjs';
 import { renderDiagram, esc } from './diagram.mjs';
@@ -135,7 +135,12 @@ function defaultBase(root, cwd) {
 function diffScopeCmd(args, cwd) {
   const root = repoRoot(cwd);
   const base = flag(args, '--base') ?? defaultBase(root, cwd);
-  const changed = gitOut(root, 'diff', '--name-only', base).split('\n').filter(Boolean);
+  // diff-scope (run 20261211-1105-e734): Before, the --base value or the run's baseCommit reached git diff as it was, so one starting with -
+  // was read as an option (--output=x wrote the file x) and one naming no commit gave an empty diff; now both are refused, and git diff gets
+  // the commit id rev-parse verifies (as deps.mjs's baseId, which takes only an object id)
+  const id = base.startsWith('-') ? '' : gitOut(root, 'rev-parse', '--verify', '-q', `${base}^{commit}`);
+  if (!id) fail(`base ${JSON.stringify(base)} is not a commit`);
+  const changed = gitOut(root, 'diff', '--name-only', id).split('\n').filter(Boolean);
   const untracked = gitOut(root, 'ls-files', '-o', '--exclude-standard').split('\n').filter(Boolean);
   const files = [...new Set([...changed, ...untracked])].filter((f) => !f.startsWith(`${REPORT_DIR}/`));
   return { base, ...diffScope(files) };

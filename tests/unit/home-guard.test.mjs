@@ -2,7 +2,7 @@
 // over a file it cannot read as a JSON object (the guard would be dropped with the rest of it).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mis } from '../helpers.mjs';
@@ -15,6 +15,8 @@ const home = (config) => {
   process.env.MIS_STATE_HOME = h;
   return h;
 };
+// M6 (run 20261211-1105-e734): Before, the tests below left config.json at mode 000 in the temp folder; now each gets its mode back
+const unreadable = (t, file) => { const mode = statSync(file).mode & 0o7777; chmodSync(file, 0o000); t.after(() => chmodSync(file, mode)); };
 
 for (const [why, config, on] of [
   ['without config.json (the default)', undefined, false],
@@ -27,8 +29,8 @@ for (const [why, config, on] of [
   ['for invalid JSON', '{"guard":"off"', true],
 ]) test(`the guard is ${on ? 'on' : 'off'} ${why}`, () => { home(config); assert.equal(guardOn(), on); });
 
-test('the guard is on for an unreadable config.json', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, () => {
-  chmodSync(join(home('{"guard":"off"}'), 'config.json'), 0o000);
+test('the guard is on for an unreadable config.json', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, (t) => {
+  unreadable(t, join(home('{"guard":"off"}'), 'config.json'));
   assert.equal(guardOn(), true);
 });
 
@@ -59,10 +61,10 @@ for (const [why, config, on] of [
   ['for invalid JSON', '{"planApproval":"off"', true],
 ]) test(`plan approval is ${on ? 'on' : 'off'} ${why}`, () => { home(config); assert.equal(planApprovalOn(), on); });
 
-test('plan approval is on for an unreadable config.json', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, () => {
-  chmodSync(join(home('{"planApproval":"off"}'), 'config.json'), 0o000);
+test('plan approval is on for an unreadable config.json', { skip: process.getuid?.() === 0 && 'root reads a mode-000 file' }, (t) => {
+  unreadable(t, join(home('{"planApproval":"off"}'), 'config.json'));
   assert.equal(planApprovalOn(), true);
-  chmodSync(join(home('{"questions":"off"}'), 'config.json'), 0o000);
+  unreadable(t, join(home('{"questions":"off"}'), 'config.json'));
   assert.equal(planApprovalOn(), true);
 });
 

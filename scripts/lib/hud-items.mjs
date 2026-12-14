@@ -7,7 +7,7 @@ export const HUD_ITEMS = {
   loop: 'loop iteration / max while a loop runs',
   frozen: 'directory edits are frozen to (mis freeze)',
   agents: 'running subagents of this session (stale after 5 minutes)',
-  'agents-list': 'a row per running subagent with its type and running time (3 at most, then +N more)',
+  'agents-list': 'a row per running subagent with its type, model, effort, running time and current activity (3 at most, then +N more)',
   bg: 'background commands and agents still running (until their completion notice)',
   todo: 'todo list done / total',
   skill: 'last skill used this session',
