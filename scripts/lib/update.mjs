@@ -1,10 +1,11 @@
 // M9-A update check (absorbs OMC session-start update check, gstack-update-check/upgrade/session-update) and
 // SessionStart maintenance (OMC setup-maintenance). Read-only check against the plugin's own source:
-// a marketplace clone already on disk, or the git remote of a git checkout. Nothing about the user's repository is sent.
+// the marketplace's public GitHub plugin.json (one GET; the clone on disk when that fails), or the git remote of a git checkout.
+// Nothing about the user's repository is sent.
 // Fail-open: any error is cached as "no update" and printed nowhere.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { posix, join, relative, resolve, sep } from 'node:path';
 import { claudeDir, globalConfig, readHome, writeHome } from './home.mjs';
 import { applyChanges, cacheInstall, misBlock, MIS_RE, PLUGIN_ROOT, statusLineCommand } from './install.mjs';
 
@@ -43,6 +44,32 @@ async function readSource(src) {
 }
 const versionOf = (text) => { try { return JSON.parse(text).version ?? null; } catch { return text.trim().split('\n')[0] || null; } };
 
+const PLAIN_VERSION = /^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$/;
+
+/**
+ * G54 (run 20261216-0716-90d3): Before, a marketplace install read only the clone on disk, which stays old when Claude Code's
+ * auto-update for a third-party marketplace is off; now the newest version is read from the marketplace's GitHub repository
+ * (one GET of a public plugin.json, the recorded ref else HEAD) and the clone is the fallback on any failure.
+ * @returns {Promise<{latest: string|null, source: string}>}
+ */
+export async function marketplaceLatest(k, { dir = claudeDir(), get = readSource } = {}) {
+  const mroot = join(dir, 'plugins', 'marketplaces', k.marketplace);
+  const entry = readJson(join(mroot, '.claude-plugin', 'marketplace.json'))?.plugins?.find((p) => p.name === k.name);
+  const local = typeof entry?.source === 'string' ? resolve(mroot, entry.source) : null;
+  const fallback = { latest: (local && readJson(join(local, '.claude-plugin', 'plugin.json'))?.version) ?? entry?.version ?? null, source: `marketplace ${k.marketplace}` };
+  const src = readJson(join(dir, 'plugins', 'known_marketplaces.json'))?.[k.marketplace]?.source;
+  const path = typeof entry?.source === 'string' ? posix.normalize(entry.source.replaceAll('\\', '/')).replace(/\/+$/, '') : null;
+  const ref = src?.ref ?? 'HEAD';
+  if (src?.source !== 'github' || !/^[\w.-]+\/[\w.-]+$/.test(src.repo ?? '') || path === null || path.startsWith('..') || path.startsWith('/')
+    || typeof ref !== 'string' || !/^[\w./-]+$/.test(ref) || ref.includes('..')) return fallback;
+  const url = `https://raw.githubusercontent.com/${src.repo}/${ref}/${path === '.' ? '' : `${path}/`}.claude-plugin/plugin.json`;
+  try {
+    const version = JSON.parse(await get(url)).version;
+    if (typeof version === 'string' && PLAIN_VERSION.test(version)) return { latest: version, source: url };
+  } catch { /* offline, timeout or not JSON: the clone answers */ }
+  return fallback;
+}
+
 /** One fresh look at the update source. @returns {{current, latest, updateAvailable, source}} */
 async function lookup() {
   const current = pluginVersion();
@@ -53,12 +80,10 @@ async function lookup() {
   }
   const k = installKind();
   if (k.kind === 'marketplace') {
-    // The marketplace clone Claude Code keeps on disk (refreshed by `claude plugin marketplace update`); no network here.
-    const mroot = join(claudeDir(), 'plugins', 'marketplaces', k.marketplace);
-    const entry = readJson(join(mroot, '.claude-plugin', 'marketplace.json'))?.plugins?.find((p) => p.name === k.name);
-    const local = typeof entry?.source === 'string' ? resolve(mroot, entry.source) : null;
-    const latest = (local && readJson(join(local, '.claude-plugin', 'plugin.json'))?.version) ?? entry?.version ?? null;
-    return { current, latest, updateAvailable: !!latest && semverCmp(latest, current) > 0, source: `marketplace ${k.marketplace}` };
+    // G54 (run 20261216-0716-90d3): Before, only the clone on disk was read; now the marketplace's GitHub remote is read
+    // (5 s timeout; session start reaches it only through the detached refresh) and the clone on disk is the fallback.
+    const { latest, source } = await marketplaceLatest(k);
+    return { current, latest, updateAvailable: !!latest && semverCmp(latest, current) > 0, source };
   }
   if (k.kind === 'git') {
     const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();

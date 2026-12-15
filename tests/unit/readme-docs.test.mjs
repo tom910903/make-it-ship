@@ -1332,13 +1332,14 @@ test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it change
   assert.ok(cfg('docs/reference.ko.md').includes('`parallel.max`(`a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once`)'), 'ko: parallel.max in the config line');
 });
 
-test('README.md and README.ko.md name fast mode and say version 1.5.0, package.json and plugin.json are 1.5.0 and CHANGELOG.md opens with the 1.5.0 entry', () => {
+test('README.md and README.ko.md name fast mode and say version 1.5.1, package.json and plugin.json are 1.5.1 and CHANGELOG.md keeps the 1.5.0 entry below 1.5.1', () => {
   const read = (f) => readFileSync(join(ROOT, f), 'utf8');
   assert.ok(read('README.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.md names fast mode');
   assert.ok(read('README.ko.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.ko.md names fast mode');
-  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.5.0](https://img.shields.io/badge/version-1.5.0-blue)'), `${f}: the badge`);
-  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.5.0', f);
+  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.5.1](https://img.shields.io/badge/version-1.5.1-blue)'), `${f}: the badge`);
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.5.1', f); // G54 (run 20261216-0716-90d3): 1.5.1
   const log = read('CHANGELOG.md'), i = log.indexOf('## 1.5.0 — 2026-12-15\n');
+  assert.ok(log.indexOf('## 1.5.1 — 2026-12-16\n') > 0 && log.indexOf('## 1.5.1 — 2026-12-16\n') < i, 'the 1.5.1 entry is on top');
   assert.ok(i > 0 && i < log.indexOf('## 1.4.2 — 2026-12-11'), 'the 1.5.0 entry is above 1.4.2');
   const entry = log.slice(i, log.indexOf('\n## ', i + 1));
   for (const s of ['`mis start --fast`', '`parallel.max`', 'WIP commit', '`mis worktree unwip`', 'linked checkout', '`make-it-ship:implementer`', '69 s', '45 s', '-35%', '+12.9%', '+1.4%']) assert.ok(entry.includes(s), `the entry says ${s}`);

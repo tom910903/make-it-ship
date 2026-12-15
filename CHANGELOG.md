@@ -2,6 +2,9 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head; `v1.4.0`: the commit after the one that set the version, which fixed the release CI).
 
+## 1.5.1 — 2026-12-16
+- The update check for a marketplace install reads plugin.json from the marketplace's GitHub repository (the ref it was added with, else the default branch) and falls back to the marketplace copy on disk, so the "Make It Ship X is available" notice also reaches machines where Claude Code's auto-update for the marketplace is off. One GET of a public file; no repository data is sent, and session start still never waits on the network.
+
 ## 1.5.0 — 2026-12-15
 - Fast mode: `mis start --fast` (only the exact word; `mis status` shows `Fast:`, the report's decisions list names it) makes the run skill use the parallel phase without asking whenever `mis parallel plan` gives a wave of 2 or more tasks, and `mis worktree add` commits uncommitted changes itself instead of refusing. Plan approval, questions, the guard, `mis check` after each wave, `mis verdict` and the reviews do not change: one full review per required kind after the last wave, by the same rule as every run. A run that is not fast behaves as in 1.4.2.
   - `parallel.max` (`mis config set parallel.max <n>`, default 3) caps a wave at that many tasks, in every run; `mis parallel plan` prints `max`.
