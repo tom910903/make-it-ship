@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, mkdirSync, realpathSync } from 'node:fs';
-import { join, resolve, relative } from 'node:path';
+import { join, resolve, relative, basename, dirname } from 'node:path';
 import { loadConfig, requiredChecks, validateConfig, CONFIG_FILE, UI_CHECKS } from './config.mjs';
 import { createRun, loadRun, saveState, withLock, transition, setCurrent, pidAlive, readEvents, TERMINAL, RUN_ID } from './state.mjs';
 import { evidenceStatus, PLAN_REVIEWS } from './verdict.mjs';
@@ -23,7 +23,7 @@ import { browseDir, stopCheck } from './browse/client.mjs';
 import { REPORT_DIR } from './tree-hash.mjs';
 import { detectConfig, writeConfig, projectType } from './setup.mjs';
 import { shortcutDebt } from './debt.mjs';
-import { planWaves } from './parallel.mjs';
+import { planWaves, overlaps } from './parallel.mjs';
 import { detectQa } from './qa.mjs';
 import { renderShip } from './ship.mjs';
 import { loadRuns, retroMetrics, renderRetro } from './retro.mjs';
@@ -34,7 +34,8 @@ import { alwaysCommands } from './commands-always.mjs';
 import { setupCommands, cancelAll } from './commands-setup.mjs';
 import { isOurStatusLine } from './install.mjs';
 import { readJson, which } from './cli-util.mjs';
-import { claudeDir, guardOn, planApprovalOn } from './home.mjs';
+import { claudeDir, guardOn, planApprovalOn, globalConfig } from './home.mjs';
+import { limitOr } from './loop.mjs';
 import { browseCommands } from './commands-browse.mjs';
 import { teamCommands, excludeWorktrees } from './commands-team.mjs';
 import { skillCommands } from './commands-skill.mjs';
@@ -202,15 +203,18 @@ function start(args, cwd) {
   const input = flag(args, '--input') ?? planDoc;
   // flag() reads only the first of each; a second one left over could carry --unattended past the guard's check of the values
   if (args.includes('--input') || args.includes('--plan')) fail('--input and --plan may each be given once');
-  if (!input) fail('usage: mis start --input <file|text> [--plan <plan.md>] [--unattended]');
+  if (!input) fail('usage: mis start --input <file|text> [--plan <plan.md>] [--unattended] [--fast]');
   // G10: only the exact word the guard asks about turns it on; any other spelling is refused, never read either way
   const odd = args.find((a) => /unattended/i.test(a) && a !== '--unattended');
   if (odd) fail(`${odd}: only the exact word --unattended starts an unattended run`);
-  const unattended = args.includes('--unattended');
+  const unattended = args.includes('--unattended'), fast = args.includes('--fast'); // G45: fast changes no gate, only how many implementers run at once
   const fromDoc = planDoc ? planFromDoc(cwd, planDoc) : null;
   const root = repoRoot(cwd);
   const prev = loadRun(cwd);
   if (prev && !TERMINAL.includes(prev.state.state)) fail(`active run ${prev.state.runId} is ${prev.state.state}; resume it or \`mis cancel\` first`);
+  // G45 (run 20261215-1322-e1d4): Before, a new run could start over the previous run's WIP commit; now it is refused until the commit is off the branch
+  const left = prev ? wipOnBranch(prev.state, root) : [];
+  if (left.length) fail(`run ${prev.state.runId} left WIP commit(s) on the branch (${left.map((w) => w.commit.slice(0, 7)).join(', ')}): run \`mis worktree unwip\`, then mis start again`);
   const cfg = loadConfig(root);
   if (cfg.errors.length) fail(`.make-it-ship.json invalid: ${cfg.errors.join('; ')}`);
   const p = resolve(cwd, input);
@@ -219,8 +223,8 @@ function start(args, cwd) {
     : { kind: 'text', text: input };
   let baseCommit = null;
   try { baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no commits yet */ }
-  const run = createRun(cwd, { input: inp, baseCommit, configHash: cfg.configHash, maxRuntimeMinutes: cfg.config?.limits.maxRuntimeMinutes ?? 120, unattended });
-  const out = { runId: run.state.runId, state: run.state.state, ...(unattended ? { unattended } : {}), config: cfg.exists ? 'ok' : 'missing (run `mis init`)' };
+  const run = createRun(cwd, { input: inp, baseCommit, configHash: cfg.configHash, maxRuntimeMinutes: cfg.config?.limits.maxRuntimeMinutes ?? 120, unattended, fast });
+  const out = { runId: run.state.runId, state: run.state.state, ...(unattended ? { unattended } : {}), ...(fast ? { fast } : {}), config: cfg.exists ? 'ok' : 'missing (run `mis init`)' };
   if (fromDoc) Object.assign(out, setPlan(cwd, fromDoc), { tasks: fromDoc.tasks.map((t) => `${t.id}: ${t.title}`) });
   return out;
 }
@@ -624,7 +628,7 @@ export function verdictContext(run, cwd) {
   const s = run.state;
   const configChangedUnapproved = s.configHash !== cfg.configHash && !(s.approvals ?? []).some((a) => a.action === 'config' && a.configHash === cfg.configHash);
   return { treeHash: tree, configHash: cfg.configHash, required, surfaces, configChangedUnapproved,
-    dependencyChanged: changed.length > 0, changedManifests: changed, undeclared3d, undeclared3dError, configErrors: cfg.errors, configExists: cfg.exists };
+    wipOnBranch: wipOnBranch(s, root).map((w) => w.commit), dependencyChanged: changed.length > 0, changedManifests: changed, undeclared3d, undeclared3dError, configErrors: cfg.errors, configExists: cfg.exists };
 }
 
 function verdictCmd(args, cwd) {
@@ -644,7 +648,7 @@ function verdictCmd(args, cwd) {
 function status(args, cwd) {
   const run = requireRun(cwd);
   if (args.includes('--json')) return { state: run.state };
-  return renderStatus(run.state, { ...verdictContext(run, cwd), guardOn: guardOn(), planApprovalOn: planApprovalOn() });
+  return renderStatus(run.state, { ...verdictContext(run, cwd), guardOn: guardOn(), planApprovalOn: planApprovalOn(), parallelMax: parallelMax() });
 }
 
 function changedFiles(root, base, tree) {
@@ -710,7 +714,7 @@ function report(args, cwd) {
     const gate = gateDecisions(root, s.startedAt);
     // X8 (run 20261211-1105-e734): the plan amends (mis plan set in EXECUTING or VERIFYING), one report line each with its time
     const amends = readEvents(run).filter((e) => e.type === 'plan' && e.amended);
-    writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root),
+    writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx: { ...ctx, parallelMax: parallelMax() }, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root),
       gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, amends, guardOn: guardOn(), planApprovalOn: planApprovalOn(), generatedAt: new Date().toISOString() }));
     s.lastReport = { path: rel, verdict: v.verdict, treeHash: ctx.treeHash };
     return { event: { type: 'report', verdict: v.verdict, path: rel }, result: { path: rel, verdict: v.verdict, reasons: v.reasons, state: s.state } };
@@ -816,28 +820,138 @@ function resume([runId, ...more], cwd) {
 const gitOut = (cwd, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const gitTry = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8' });
 
+// G45 (run 20261215-1322-e1d4): the most tasks one wave holds, so the most implementers at once: the user's parallel.max, else 3
+const parallelMax = () => limitOr(globalConfig().parallel?.max, 3);
+
 function parallel([sub], cwd) {
   if (sub !== 'plan') fail('usage: mis parallel plan');
   const run = requireRun(cwd);
   if (!run.state.plan) fail('no plan');
-  return planWaves(run.state.plan.tasks);
+  const max = parallelMax();
+  return { ...planWaves(run.state.plan.tasks, { max }), max };
 }
 
+// G45 (run 20261215-1322-e1d4): Before, any linked worktree was refused; now the main tree and any other linked checkout (a session or IDE
+// worktree) are allowed and only a task or team worktree is: a branch mis/<x>/<y>, or a folder directly in .worktrees named <runId>-<task>
+// or team-<id>-w<N> (also on a detached HEAD, where the folder name decides)
+const TASK_FOLDER = new RegExp(`^(${RUN_ID.source.slice(1, -1)}-.+|team-${RUN_ID.source.slice(1, -1)}-w\\d+)$`);
 function mainRoot(cwd) {
   const root = repoRoot(cwd);
   if (resolve(root, gitOut(root, 'rev-parse', '--git-dir')) !== resolve(root, gitOut(root, 'rev-parse', '--git-common-dir'))) {
-    fail('run worktree commands from the main working tree, not from a task worktree');
+    const branch = gitTry(root, 'symbolic-ref', '-q', '--short', 'HEAD').stdout.trim();
+    if (/^mis\/[^/]+\/.+$/.test(branch) || (basename(dirname(root)) === '.worktrees' && TASK_FOLDER.test(basename(root)))) {
+      fail('run worktree commands from the main working tree or another checkout, not from a task or team worktree');
+    }
   }
   return root;
 }
 
+// G45 (run 20261215-1322-e1d4): Before, a dirty main tree refused every worktree add and merge; now a fast run reads the tree itself: git status
+// one path at a time (--untracked-files=all finds a named file in a new folder), -z for exact paths
+// G45 (run 20261215-1322-e1d4, review round 1): Before, a submodule with its own untracked or modified content counted as a tracked change that
+// git add -u cannot stage, so every fast add failed and every fast merge refused; now --ignore-submodules=dirty leaves it out (a submodule whose
+// checked-out commit changed still counts)
+function treeStatus(root) {
+  const r = gitTry(root, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=dirty');
+  if (r.status !== 0) fail(`git status failed: ${(r.stdout + r.stderr).trim()}`);
+  const parts = r.stdout.split('\0'), out = [];
+  for (let i = 0; parts[i]; i++) {
+    const [x, y] = parts[i];
+    out.push({ x, y, path: parts[i].slice(3) });
+    if ('RC'.includes(x) || 'RC'.includes(y)) i++; // a rename or copy carries its source as the next entry
+  }
+  return out;
+}
+const planFiles = (s) => (s.plan?.tasks ?? []).flatMap((t) => t.files ?? []);
+const namedUntracked = (st, s) => st.filter((e) => e.x === '?' && overlaps(planFiles(s), [e.path]));
+const trackedChanges = (st) => st.filter((e) => e.x !== '?');
+
+// G45 (run 20261215-1322-e1d4, review round 2): Before, an entry counted only while it was on the HEAD of the checkout that made it and
+// not marked off by unwip, so a WIP commit merged into the caller's branch, or one that came back after an unwip, was missed; now it counts
+// whenever it is an ancestor of the caller's HEAD or of its maker checkout's HEAD (cwd for an entry without root or whose folder is gone)
+const wipRoot = (w, cwd) => (w.root && existsSync(w.root) ? w.root : cwd);
+const wipAt = (r, w) => gitTry(r, 'merge-base', '--is-ancestor', w.commit, 'HEAD').status === 0;
+/** The run's recorded WIP commits (mis worktree add of a fast run) that are on the caller's branch or on the branch of the checkout that made them. */
+export function wipOnBranch(state, cwd) {
+  return (state.wip ?? []).filter((w) => [...new Set([cwd, wipRoot(w, cwd)])].some((r) => wipAt(r, w)));
+}
+const wipResult = (s, root) => wipOnBranch(s, root).map((w) => ({ commit: w.commit, undo: 'mis worktree unwip' }));
+
+/** Fails, naming the paths, when the index has unmerged paths, intent-to-add paths or paths staged and changed again (st: treeStatus). */
+function refuseUnsettled(st, before) {
+  const bad = (re, what) => { const l = st.filter((e) => re.test(e.x + e.y)); if (l.length) fail(`${what}: ${l.map((e) => e.path).join(', ')}; resolve them before ${before}`); };
+  bad(/U|^(AA|DD)$/, 'unmerged paths');
+  bad(/^ A$/, 'intent-to-add paths');
+  bad(/^[MARC][MD]$/, 'paths staged and changed again');
+}
+
+/** A fast add's local WIP commit: the tracked changes, the untracked files a plan task names and an untracked .make-it-ship.json, so the
+ *  task worktrees start from the code and config of the main tree. Returns the record, or null when there is nothing to commit; undo(),
+ *  called when a later step fails, takes the commit off again. Never touches a working-tree file. */
+function wipCommit(s, root, id) {
+  const ops = [['MERGE_HEAD', 'merge'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert'], ['rebase-merge', 'rebase'], ['rebase-apply', 'rebase']];
+  const paths = gitOut(root, 'rev-parse', ...ops.flatMap(([name]) => ['--git-path', name])).split('\n'); // one call, one path per line
+  ops.forEach(([, what], i) => { if (existsSync(resolve(root, paths[i]))) fail(`a ${what} is in progress: finish or abort it before mis worktree add (the WIP commit needs a settled index)`); });
+  const st = treeStatus(root);
+  refuseUnsettled(st, 'mis worktree add (the WIP commit would record the wrong content)');
+  const untracked = [...namedUntracked(st, s).map((e) => e.path), ...st.filter((e) => e.x === '?' && e.path === CONFIG_FILE).map((e) => e.path)];
+  if (!trackedChanges(st).length && !untracked.length) return null;
+  const parent = gitOut(root, 'rev-parse', 'HEAD'), index = gitOut(root, 'write-tree');
+  const undo = () => { gitTry(root, 'read-tree', index); };
+  const run = (...a) => { const r = gitTry(root, ...a); if (r.status !== 0) { undo(); fail(`the WIP commit failed (${a[0] === '-c' ? 'git commit' : `git ${a[0]}`}): ${(r.stdout + r.stderr).trim()}`); } };
+  run('add', '-u');
+  if (untracked.length) run('--literal-pathspecs', 'add', '--', ...new Set(untracked));
+  run('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', `mis: WIP before the worktrees of run ${s.runId}`);
+  const commit = gitOut(root, 'rev-parse', 'HEAD');
+  (s.wip ??= []).push({ commit, parent, index, task: id, root, at: new Date().toISOString() });
+  return { commit, undo: () => { s.wip.pop(); if (!s.wip.length) delete s.wip; gitTry(root, 'reset', '-q', '--soft', parent); undo(); } };
+}
+
+/** mis worktree unwip: takes the run's WIP commits off the current branch (git reset --soft to the parent of the earliest, the index put back
+ *  as it was before it); no working-tree file is touched, so the tree hash and the evidence of mis check stay as they were. */
+function unwip(cwd) {
+  const root = mainRoot(cwd);
+  return mutate(cwd, (run) => {
+    const s = run.state, counted = wipOnBranch(s, root);
+    if (!counted.length) return { result: { unwip: false, message: 'no WIP commit of this run is on the current branch: nothing to do' } };
+    // G45 (review round 2): Before, the entry's maker decided where unwip ran; now it acts on the entries on this checkout's HEAD and refuses only when they are on another checkout's alone
+    const on = counted.filter((w) => wipAt(root, w));
+    if (!on.length) fail(`the WIP commit ${counted[0].commit.slice(0, 7)} is on the branch of ${wipRoot(counted[0], root)}, not of ${root}; run mis worktree unwip there`);
+    if (Object.values(s.worktrees ?? {}).some((w) => !w.merged) && !TERMINAL.includes(s.state)) fail(`a worktree of run ${s.runId} is not merged yet: merge it (mis worktree merge <task>) before mis worktree unwip`);
+    const { parent, index } = on[0], take = gitOut(root, 'rev-list', '--oneline', `${parent}..HEAD`).split('\n').filter(Boolean);
+    // G45 (run 20261215-1322-e1d4, review round 3): Before, the reset took off every commit in parent..HEAD; now it refuses, changing nothing, when
+    // that range holds a commit that is not after the WIP commit (merged in from elsewhere), since the reset would take it off the branch too
+    // shortcut: a worktree added before the WIP commit and merged after it is refused too (its task commits are not after the WIP commit),
+    // upgrade by also allowing <worktree base>..<mergeCommit>^2 of the run's merged worktrees if a run hits it
+    const after = new Set(gitOut(root, 'rev-list', '--ancestry-path', `${on[0].commit}..HEAD`).split('\n').filter(Boolean)).add(on[0].commit);
+    const foreign = gitOut(root, 'rev-list', `${parent}..HEAD`).split('\n').filter((c) => c && !after.has(c));
+    if (foreign.length) fail(`the branch holds ${foreign.length} commit(s) that are not after the WIP commit ${on[0].commit.slice(0, 7)} (merged in from elsewhere): ${gitOut(root, 'log', '--no-walk=unsorted', '--format=%h %s', ...foreign.slice(0, 5)).split('\n').join('; ')}; a reset to its parent would take them off too; nothing changed, take the WIP commit off by hand`);
+    if (gitTry(root, 'cat-file', '-e', `${index}^{tree}`).status !== 0) fail(`the index saved before the WIP commit (${index}) no longer exists (git gc?): nothing changed; undo by hand with \`git reset --soft ${parent}\``);
+    // shortcut: read-tree rebuilds the index from the saved tree, so skip-worktree and assume-unchanged marks set before the WIP commit are
+    // not kept, upgrade by saving them (git ls-files -v) at the WIP commit and setting them again here if a user relies on them
+    refuseUnsettled(treeStatus(root), 'mis worktree unwip (the saved index would replace the staged content)');
+    const reset = gitTry(root, 'reset', '-q', '--soft', parent);
+    if (reset.status !== 0) fail(`git reset failed: ${(reset.stdout + reset.stderr).trim()}; the working tree is untouched, undo by hand with \`git reset --soft ${parent}\``);
+    // G45 (run 20261215-1322-e1d4, review round 1): Before, a failing read-tree told the user to git reset --soft, which does nothing once the reset ran; now it says HEAD is at the parent
+    const read = gitTry(root, 'read-tree', index);
+    if (read.status !== 0) fail(`git read-tree failed: ${(read.stdout + read.stderr).trim()}; HEAD is already at ${parent} and the working tree is untouched: restore the index with \`git read-tree ${index}\` (or \`git reset\` to unstage everything)`);
+    return { event: { type: 'worktree-unwip', to: parent, commits: take.map((l) => l.split(' ')[0]) },
+      result: { unwip: true, commits: take, now: parent, message: `took ${take.length} commit(s) off the branch, now at ${parent.slice(0, 7)}; every change is still in the working tree (the index is as it was before the WIP commit)` } };
+  });
+}
+
 /** mis worktree add|merge <task>: isolate a task on its own branch, then merge it back (aborting cleanly on conflict). */
 function worktree([sub, id], cwd) {
-  if (!['add', 'merge'].includes(sub) || !id) fail('usage: mis worktree <add|merge> <task>');
+  if (sub === 'unwip' && !id) return unwip(cwd);
+  if (!['add', 'merge'].includes(sub) || !id) fail('usage: mis worktree <add|merge> <task> | mis worktree unwip');
   const root = mainRoot(cwd);
   // qO4 (run 20261211-1105-e734): Before, these status checks (here and at merge) could take index.lock to refresh the index; now they
   // pass --no-optional-locks, as the status line's does, so a git the user runs at the same moment does not fail on the lock
-  if (gitOut(root, '--no-optional-locks', 'status', '--porcelain')) fail('main working tree has uncommitted changes; commit them first so task worktrees start from the same code');
+  // G45 (run 20261215-1322-e1d4): Before, every run refused a main tree with uncommitted changes here; now a fast run (its state's fast: true)
+  // checks inside mutate instead: add commits the tracked changes and the files tasks name as a WIP commit, merge refuses only tracked changes
+  // and files tasks name. A run that is not fast checks here, as before.
+  const fast = loadRun(cwd)?.state.fast === true;
+  if (!fast && gitOut(root, '--no-optional-locks', 'status', '--porcelain')) fail('main working tree has uncommitted changes; commit them first so task worktrees start from the same code');
   return mutate(cwd, (run) => {
     const s = run.state;
     runFolder(s); // the worktree folder and branch carry the run id (F4)
@@ -851,20 +965,33 @@ function worktree([sub, id], cwd) {
       excludeWorktrees(root);
       const path = join(root, '.worktrees', `${s.runId}-${id}`);
       const branch = `mis/${s.runId}/${id}`;
+      const wip = fast ? wipCommit(s, root, id) : null;
       const base = gitOut(root, 'rev-parse', 'HEAD');
-      gitOut(root, 'worktree', 'add', '-q', '-b', branch, path, base);
-      s.worktrees[id] = { path, branch, base, merged: false, conflicts: null };
-      return { event: { type: 'worktree-add', task: id, branch }, result: { task: id, path, branch, files: t.files ?? [] } };
+      const added = gitTry(root, 'worktree', 'add', '-q', '-b', branch, path, base);
+      if (added.status !== 0) { wip?.undo(); fail(`git worktree add failed: ${(added.stdout + added.stderr).trim()}`); }
+      s.worktrees[id] = { path, branch, base, root, merged: false, conflicts: null };
+      return { event: { type: 'worktree-add', task: id, branch, ...(wip ? { wip: wip.commit } : {}) }, result: { task: id, path, branch, files: t.files ?? [], ...(s.wip ? { wip: wipResult(s, root) } : {}) } };
     }
     const w = Object.hasOwn(s.worktrees, id) ? s.worktrees[id] : undefined;
     if (!w) fail(`task ${id} has no worktree`);
     if (w.merged) fail(`task ${id} is already merged`);
+    if (w.root && w.root !== root) fail(`task ${id}'s worktree was added from ${w.root}; merge it there, not from ${root}`);
     if (t.status !== 'DONE') fail(`task ${id} is ${t.status}; finish it (mis task ${id} done) before merging`);
     if (gitOut(w.path, '--no-optional-locks', 'status', '--porcelain')) fail(`worktree ${w.path} has uncommitted changes; commit them on ${w.branch} first`);
+    if (fast) {
+      const st = treeStatus(root), bad = [...trackedChanges(st), ...namedUntracked(st, s)];
+      if (bad.length) fail(`main working tree has uncommitted changes (${bad.map((e) => e.path).join(', ')}); commit or move them first so the merge starts from the same code`);
+    }
     const m = gitTry(root, 'merge', '--no-ff', '--no-edit', w.branch);
     if (m.status !== 0) {
       const conflicts = gitOut(root, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
       gitTry(root, 'merge', '--abort');
+      // G45 (run 20261215-1322-e1d4): Before, a merge git refused with no conflicted path (an untracked file it would overwrite) returned an empty
+      // conflict list; now it returns git's message
+      if (!conflicts.length) {
+        const message = (m.stdout + m.stderr).trim();
+        return { event: { type: 'worktree-conflict', task: id, conflicts }, result: { task: id, merged: false, message, next: `git refused the merge with no conflicted path: move the files it names, then mis worktree merge ${id} again` } };
+      }
       w.conflicts = conflicts;
       return { event: { type: 'worktree-conflict', task: id, conflicts }, result: { task: id, merged: false, conflicts,
         next: `resolve in ${w.path} (rebase ${w.branch} on the current branch and fix ${conflicts.join(', ')}), then mis worktree merge ${id}` } };
@@ -1008,7 +1135,8 @@ function cancelRun(cwd) {
   return mutate(cwd, (run) => {
     transition(run.state, 'CANCELLED');
     try { if (readLoop(cwd).active) endLoop(cwd, 'cancelled'); } catch { /* no loop */ }
-    return { event: { type: 'cancel' }, result: { state: 'CANCELLED' } };
+    const wip = wipResult(run.state, repoRoot(cwd)); // G45 (run 20261215-1322-e1d4): the result lists the run's WIP commits still on the branch
+    return { event: { type: 'cancel' }, result: { state: 'CANCELLED', ...(wip.length ? { wip } : {}) } };
   });
 }
 

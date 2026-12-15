@@ -88,7 +88,7 @@ function atomicWrite(file, text) {
 
 const event = (run, ev) => appendFileSync(join(run.dir, 'events.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...ev }) + '\n');
 
-export function createRun(cwd, { input, baseCommit = null, configHash = 'none', maxRuntimeMinutes = 120, unattended = false, now = new Date() }) {
+export function createRun(cwd, { input, baseCommit = null, configHash = 'none', maxRuntimeMinutes = 120, unattended = false, fast = false, now = new Date() }) {
   const root = stateRoot(cwd);
   const runId = newRunId(now);
   const dir = join(root, 'runs', runId);
@@ -99,6 +99,7 @@ export function createRun(cwd, { input, baseCommit = null, configHash = 'none', 
     startedAt: now.toISOString(), deadlineAt: new Date(now.getTime() + maxRuntimeMinutes * 60000).toISOString(),
     plan: null, planHash: null, approvals: [], evidence: [], reviews: [], interview: [], notes: [], blockedReason: null,
     ...(unattended ? { unattended: true } : {}), // G10: set only here, by `mis start --unattended` (the guard asks for it)
+    ...(fast ? { fast: true } : {}), // G45: set only here, by `mis start --fast`
   };
   const run = { root, dir, state };
   atomicWrite(join(dir, 'state.json'), JSON.stringify(state, null, 2));

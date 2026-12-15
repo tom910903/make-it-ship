@@ -1279,3 +1279,67 @@ test('docs/reference (en, ko), the hud skill and the part list: the agents-list 
   assert.match(ref, /agents-list.{0,40}type, `model`, `effort`, running time and current activity/);
   assert.match(refKo, /`agents-list`\(.{0,40}`model`, `effort`, 실행 시간, 현재 작업/);
 });
+
+// 1.5.0 (run 20261215-1322-e1d4, T7): fast mode in the reference, both READMEs, the version files and the changelog
+test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it changes and does not, parallel.max, linked checkouts, the WIP commit, mis worktree unwip, the limits) and the auto-approved worktree unwip with the commit hooks', () => {
+  const read = (f) => readFileSync(join(ROOT, f), 'utf8');
+  const fast = (f) => { const t = read(f), i = t.indexOf(f.endsWith('.ko.md') ? '   **빠른 실행:**' : '   **Fast runs:**'); return i < 0 ? '' : t.slice(i, t.indexOf('\n5. **', i)); };
+  const [en, ko] = [fast('docs/reference.md'), fast('docs/reference.ko.md')];
+  assert.ok(en && ko, 'both references have the Fast runs paragraph');
+  assert.deepEqual(codeSpans(ko), codeSpans(en), 'the same code spans in both languages');
+  const says = [
+    ['`mis start --fast` (only the exact word; `mis status` shows `Fast:` and the report\'s decisions list names it)', '`mis start --fast`(정확한 단어만 인정하며, `mis status`가 `Fast:`를 보여 주고 보고서의 결정 목록에 적힙니다)'],
+    ['the run skill uses the parallel phase without asking whenever `mis parallel plan` gives a wave of 2 or more tasks, and `mis worktree add` commits uncommitted changes itself (the WIP commit) instead of refusing',
+      'run 스킬은 `mis parallel plan`이 작업 2개 이상의 wave를 내면 묻지 않고 병렬 단계를 쓰고, `mis worktree add`는 커밋하지 않은 변경을 거부하는 대신 스스로 커밋합니다(WIP 커밋)'],
+    ['It does not change plan approval, questions, the guard, the reviews (one full review per required kind after the last wave), `mis check` after each wave or `mis verdict`; a run that is not fast still refuses uncommitted changes at `mis worktree add` and `mis worktree merge`.',
+      '계획 승인, 질문, guard, 리뷰(마지막 wave 뒤 필요한 종류마다 전체 리뷰 한 번), 각 wave 뒤의 `mis check`, `mis verdict`는 바꾸지 않습니다. 빠르지 않은 run은 `mis worktree add`와 `mis worktree merge`에서 커밋하지 않은 변경을 여전히 거부합니다.'],
+    ['Every run, fast or not, splits `mis parallel plan` into waves of at most `parallel.max` tasks (`mis config set parallel.max <n>`, a positive whole number, default 3); the plan prints `max`.',
+      '빠른 run이든 아니든 모든 run에서 `mis parallel plan`은 wave를 최대 `parallel.max`개 작업으로 나눕니다(`mis config set parallel.max <n>`, 양의 정수, 기본 3). 계획은 `max`를 출력합니다.'],
+    ['`mis worktree add` and `mis worktree merge` work from the main working tree or from any linked checkout (an IDE worktree, a `mis session` worktree), and are refused from a task or team worktree (a `mis/<x>/<y>` branch, or a folder directly in `.worktrees` named `<runId>-<task>` or `team-<id>-w<N>`); a merge must run in the checkout whose add made the worktree.',
+      '`mis worktree add`와 `mis worktree merge`는 메인 작업 트리나 연결된 어느 checkout(IDE worktree, `mis session` worktree)에서도 동작하며, task나 team worktree(`mis/<x>/<y>` 브랜치, 또는 `.worktrees` 바로 아래의 `<runId>-<task>`나 `team-<id>-w<N>` 폴더)에서는 거부됩니다. merge는 add가 worktree를 만든 checkout에서 해야 합니다.'],
+    ['The WIP commit (a fast add only, after all of add\'s other checks) has the message `mis: WIP before the worktrees of run <id>`. It stages every tracked change, the untracked files a plan task names (a task\'s file or a match of its glob) and an untracked `.make-it-ship.json`; other untracked files stay untracked and block neither add nor merge. `commit.gpgsign` is off for it and the commit hooks run.',
+      'WIP 커밋(빠른 add만, add의 다른 모든 검사 뒤)의 메시지는 `mis: WIP before the worktrees of run <id>`입니다. 추적 중인 변경 전부, 계획의 작업이 이름으로 든 추적 안 된 파일(작업의 파일이거나 glob에 맞는 것), 추적 안 된 `.make-it-ship.json`을 stage하며, 다른 추적 안 된 파일은 그대로 두고 add와 merge를 막지 않습니다. 이 커밋에는 `commit.gpgsign`을 끄고 커밋 훅은 실행합니다.'],
+    ['It is refused, with no commit and no worktree, during a merge, rebase, cherry-pick or revert, with unmerged paths, intent-to-add paths, or paths staged and changed again; a failed commit (a hook, no identity) puts the index back and a failed `git worktree add` undoes the commit.',
+      'merge, rebase, cherry-pick, revert가 진행 중이거나, 병합되지 않은 경로, intent-to-add 경로, stage한 뒤 다시 바뀐 경로가 있으면 커밋도 worktree도 없이 거부합니다. 커밋이 실패하면(훅, 작성자 없음) index를 되돌리고, `git worktree add`가 실패하면 커밋을 취소합니다.'],
+    ['It is local and never pushed; the add\'s result and `mis status` (`WIP:` lines) list each WIP commit still on the branch with `mis worktree unwip` as its undo.',
+      '커밋은 로컬에만 있고 push하지 않으며, add의 결과와 `mis status`(`WIP:` 줄)가 브랜치에 남은 WIP 커밋마다 되돌리는 방법으로 `mis worktree unwip`을 보여 줍니다.'],
+    ['`mis worktree unwip` runs `git reset --soft` to the parent of the earliest WIP commit on the branch and puts the index back as it was before that commit (`git read-tree`), so every change stays in the working tree, files the run created and the committed `.make-it-ship.json` are untracked again, and the tree hash stays the same (the `mis check` evidence stays current).',
+      '`mis worktree unwip`은 브랜치에서 가장 이른 WIP 커밋의 부모로 `git reset --soft`를 하고 index를 그 커밋 전 상태로 되돌리므로(`git read-tree`) 모든 변경이 작업 트리에 남고, run이 만든 파일과 커밋된 `.make-it-ship.json`은 다시 추적되지 않으며, 트리 해시는 그대로입니다(`mis check` 증거가 유효하게 남음).'],
+    ['The merge and task commits after the WIP commit leave the branch too, and it prints every commit it takes off, commits made by hand included.',
+      'WIP 커밋 뒤의 merge와 작업 커밋도 브랜치에서 빠지며, 손으로 만든 커밋을 포함해 빼낸 커밋을 모두 출력합니다.'],
+    // G45 (run 20261215-1322-e1d4, review round 2): unwip acts on this checkout's branch; a WIP commit counts whenever it is on the branch again
+    ['It takes off the WIP commits on this checkout\'s branch; when they are only on the branch of the checkout that made them (not this checkout\'s) it is refused, naming that checkout, and it is refused, naming them, when the branch holds commits that are not after the WIP commit (a branch merged in from elsewhere), since the reset would take those off too. It refuses, changing nothing, an index with unmerged, intent-to-add or staged-and-changed-again paths.',
+      '이 checkout의 브랜치에 있는 WIP 커밋을 빼내며, 그 커밋이 만든 checkout의 브랜치에만 있고 이 checkout의 것이 아니면 그 checkout을 알리며 거부하고, 브랜치에 WIP 커밋 뒤가 아닌 커밋이 있으면(다른 곳에서 병합해 들어온 브랜치) 그 reset이 그 커밋까지 빼내므로 그 커밋을 알리며 거부합니다. 병합되지 않은 경로, intent-to-add 경로, stage한 뒤 다시 바뀐 경로가 index에 있으면 아무것도 바꾸지 않고 거부합니다.'],
+    ['It is refused while a worktree of the run is unmerged unless the run is REPORTED, BLOCKED or CANCELLED, does nothing when no WIP commit is on the branch, and fails, changing nothing, when the saved index was pruned (`git gc --prune=now`), naming `git reset --soft <parent>`.',
+      'run의 worktree가 병합되지 않았으면 run이 REPORTED, BLOCKED, CANCELLED가 아닌 한 거부하고, 브랜치에 WIP 커밋이 없으면 아무것도 하지 않으며, 저장해 둔 index가 정리되었으면(`git gc --prune=now`) 아무것도 바꾸지 않고 실패하면서 `git reset --soft <parent>`를 안내합니다.'],
+    ['Its limit: `skip-worktree` and `assume-unchanged` marks are not kept, since the index is rebuilt from the saved tree. A recorded WIP commit counts whenever it is on the branch (this checkout\'s or the one that made it), also after it came back by a merge or a `git reset`: `mis verdict` is PARTIAL while one does.',
+      '한계: index를 저장한 트리에서 다시 만들기 때문에 `skip-worktree`와 `assume-unchanged` 표시는 유지되지 않습니다. 기록된 WIP 커밋은 브랜치(이 checkout의 것이나 만든 checkout의 것)에 있으면 merge나 `git reset`으로 다시 돌아온 경우에도 셈에 들어가며, 그동안 `mis verdict`는 PARTIAL입니다.'],
+    ['A new `mis start` is refused while a finished run\'s WIP commit is still on the branch (it names `mis worktree unwip`), and `mis cancel` lists those commits.',
+      '끝난 run의 WIP 커밋이 아직 브랜치에 있으면 새 `mis start`는 거부되고(`mis worktree unwip`을 안내), `mis cancel`은 그 커밋을 나열합니다.'],
+    ['Two limits: a gitignored `.make-it-ship.json` is not in the WIP commit, so the task worktrees have no config and an implementer\'s `mis check` there is BLOCKED; and a slow `pre-commit` hook runs while mis holds its state lock, so other mis commands wait up to 30 s (`MIS_LOCK_WAIT_MS`) and then fail.',
+      '한계 둘: git이 무시하는 `.make-it-ship.json`은 WIP 커밋에 없으므로 task worktree에 설정이 없고 거기서 implementer의 `mis check`는 BLOCKED가 됩니다. 느린 `pre-commit` 훅은 mis가 상태 잠금을 쥔 채 실행되므로 다른 mis 명령은 최대 30초(`MIS_LOCK_WAIT_MS`) 기다린 뒤 실패합니다.'],
+    ['A conflict in a fast run goes first to a `make-it-ship:implementer` dispatched into that worktree with the conflicted files, then to the session.',
+      '빠른 run의 충돌은 먼저 충돌한 파일과 함께 그 worktree로 보낸 `make-it-ship:implementer`에게 가고, 그다음 세션에게 갑니다.'],
+  ];
+  for (const [e, k] of says) { assert.ok(en.includes(e), `en: ${e}`); assert.ok(ko.includes(k), `ko: ${k}`); }
+  const mis = (f) => { const t = read(f), i = t.indexOf('\n- **`mis` commands without prompts:**') < 0 ? t.indexOf('\n- **묻지 않는 `mis` 명령:**') : t.indexOf('\n- **`mis` commands without prompts:**'); return t.slice(i + 1, t.indexOf('\n- ', i + 1)); };
+  const [men, mko] = [mis('docs/reference.md'), mis('docs/reference.ko.md')];
+  assert.ok(men.includes('`worktree add`, `worktree merge`, `worktree unwip`, `bench` and `ship`') && mko.includes('`worktree add`, `worktree merge`, `worktree unwip`, `bench`, `ship`'), 'worktree unwip in the approved list');
+  assert.ok(men.includes('`mis worktree unwip` is approved too (it moves this checkout\'s branch and index, nothing is pushed), and a fast `mis worktree add` also runs the `pre-commit`, `prepare-commit-msg`, `commit-msg` and `post-commit` hooks without a dialog.'), 'en: unwip and the four commit hooks');
+  assert.ok(mko.includes('`mis worktree unwip`도 허용합니다(이 checkout의 브랜치와 index만 옮기며 push하지 않음). 빠른 `mis worktree add`는 `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit` 훅도 확인 창 없이 실행합니다.'), 'ko: unwip and the four commit hooks');
+  const cfg = (f) => read(f).split('\n').find((l) => l.startsWith('- `mis config get [key]`'));
+  assert.ok(cfg('docs/reference.md').includes('`parallel.max` (`a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once`)'), 'en: parallel.max in the config line');
+  assert.ok(cfg('docs/reference.ko.md').includes('`parallel.max`(`a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once`)'), 'ko: parallel.max in the config line');
+});
+
+test('README.md and README.ko.md name fast mode and say version 1.5.0, package.json and plugin.json are 1.5.0 and CHANGELOG.md opens with the 1.5.0 entry', () => {
+  const read = (f) => readFileSync(join(ROOT, f), 'utf8');
+  assert.ok(read('README.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.md names fast mode');
+  assert.ok(read('README.ko.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.ko.md names fast mode');
+  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.5.0](https://img.shields.io/badge/version-1.5.0-blue)'), `${f}: the badge`);
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.5.0', f);
+  const log = read('CHANGELOG.md'), i = log.indexOf('## 1.5.0 — 2026-12-15\n');
+  assert.ok(i > 0 && i < log.indexOf('## 1.4.2 — 2026-12-11'), 'the 1.5.0 entry is above 1.4.2');
+  const entry = log.slice(i, log.indexOf('\n## ', i + 1));
+  for (const s of ['`mis start --fast`', '`parallel.max`', 'WIP commit', '`mis worktree unwip`', 'linked checkout', '`make-it-ship:implementer`', '69 s', '45 s', '-35%', '+12.9%', '+1.4%']) assert.ok(entry.includes(s), `the entry says ${s}`);
+});

@@ -77,6 +77,7 @@ export function verdict(state, ctx) {
   for (const [id, w] of Object.entries(state.worktrees ?? {})) {
     if (!w.merged) partial.push(`task ${id} worktree not merged${w.conflicts?.length ? ` (conflicts: ${w.conflicts.join(', ')})` : ''}`);
   }
+  for (const c of ctx.wipOnBranch ?? []) partial.push(`WIP commit ${c.slice(0, 7)} (mis worktree add of a fast run) is still on the branch: run mis worktree unwip`);
   if (ctx.configChangedUnapproved) {
     partial.push(state.state === 'REPORTED'
       ? '.make-it-ship.json changed after the report: a reported run is final (only a later code review reopens it) — start a follow-up run (mis start) to verify with the new config'

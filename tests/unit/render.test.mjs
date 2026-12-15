@@ -210,3 +210,30 @@ test('report §8 (X8): one line per plan amend, in the order given, with its tim
   assert.deepEqual(amendLines([]), []);
   assert.deepEqual(amendLines(undefined), [], 'a caller that passes none');
 });
+
+// G45 (run 20261215-1322-e1d4): a fast run has a Fast: status line and one report decision naming the cap; other runs have neither
+test('a fast run has a Fast: status line and a report decision with the cap; a run that is not fast has neither', () => {
+  const out = renderStatus({ ...state, fast: true }, { ...ctx, parallelMax: 4 });
+  assert.match(out, /^Fast: on, at most 4 implementers at once \(parallel\.max\)/m);
+  assert.doesNotMatch(renderStatus(state, { ...ctx, parallelMax: 4 }), /^Fast:/m);
+  const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+  const rep = (s0) => { const s = { ...s0, plan: { ...s0.plan, tasks: s0.plan.tasks.map((x) => ({ ...x, acceptance: ['a'] })) } }; return renderReport(TEMPLATE, { state: s, ctx: { ...ctx, parallelMax: 4 }, verdict: verdict(s, ctx), changes: [], guardOn: true, planApprovalOn: true, generatedAt: 'now' }); };
+  assert.match(rep({ ...state, fast: true }), /빠른 실행 \(mis start --fast\).*최대 4개/);
+  assert.doesNotMatch(rep(state), /빠른 실행/);
+});
+
+// G45 (run 20261215-1322-e1d4, T3): the WIP commits of a fast run
+test('status and report name each WIP commit: still on the branch with mis worktree unwip, or no longer on it', () => {
+  const wip = [{ commit: 'a'.repeat(40), parent: 'b'.repeat(40), index: 'c'.repeat(40), task: 'T1', at: 'now' }, { commit: 'd'.repeat(40), parent: 'a'.repeat(40), index: 'e'.repeat(40), task: 'T2', at: 'now' }];
+  const s0 = { ...state, fast: true, wip };
+  const c = { ...ctx, parallelMax: 3, wipOnBranch: ['a'.repeat(40)] };
+  const out = renderStatus(s0, c);
+  assert.match(out, /^WIP: aaaaaaa mis: WIP before the worktrees of run .* is on the branch; mis worktree unwip takes it off$/m);
+  assert.doesNotMatch(out, /WIP: ddddddd/);
+  assert.doesNotMatch(renderStatus(state, c), /^WIP:/m);
+  const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+  const s = { ...s0, plan: { ...s0.plan, tasks: s0.plan.tasks.map((x) => ({ ...x, acceptance: ['a'] })) } };
+  const rep = renderReport(TEMPLATE, { state: s, ctx: c, verdict: verdict(s, ctx), changes: [], guardOn: true, planApprovalOn: true, generatedAt: 'now' });
+  assert.match(rep, /WIP 커밋 aaaaaaa .*아직 현재 브랜치에 있다.*mis worktree unwip/);
+  assert.match(rep, /WIP 커밋 ddddddd .*더 이상 없다/);
+});

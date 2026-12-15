@@ -125,3 +125,13 @@ test('G3: 3D findings make the verdict PARTIAL with one reason naming up to ten 
   assert.deepEqual(judge({ undeclared3d: [], undeclared3dError: 'fatal: bad object 0123' }), ['PARTIAL', ['the undeclared-3D check could not run (fatal: bad object 0123): fix the repository, then mis verdict again']]);
   assert.deepEqual(judge({ undeclared3d: [], undeclared3dError: null }), ['VERIFIED', []]);
 });
+
+// G45 (run 20261215-1322-e1d4, T4): a WIP commit of a fast run on the branch (ctx.wipOnBranch) is one PARTIAL reason each, naming mis worktree unwip
+test('T4: a WIP commit on the branch makes the verdict PARTIAL with one reason per commit naming mis worktree unwip; none, or no key, does not', () => {
+  const a = 'a'.repeat(40), b = 'b'.repeat(40);
+  const judge = (c) => { const r = verdict(base(), { ...ctx, ...c }); return [r.verdict, r.reasons]; };
+  const reason = (c) => `WIP commit ${c.slice(0, 7)} (mis worktree add of a fast run) is still on the branch: run mis worktree unwip`;
+  assert.deepEqual(judge({ wipOnBranch: [a, b] }), ['PARTIAL', [reason(a), reason(b)]]);
+  assert.deepEqual(judge({ wipOnBranch: [] }), ['VERIFIED', []]);
+  assert.deepEqual(judge({}), ['VERIFIED', []]);
+});

@@ -30,3 +30,12 @@ test('done tasks are skipped and satisfy dependencies; cycles and unknown deps a
   assert.throws(() => planWaves([t('T1', ['a'], ['T2']), t('T2', ['b'], ['T1'])]), /cycle/);
   assert.throws(() => planWaves([t('T1', ['a'], ['T9'])]), /unknown task T9/);
 });
+
+// G45 (run 20261215-1322-e1d4): planWaves(tasks, { max }) splits a wave of more than max tasks in plan order
+test('max splits every wave into consecutive waves of at most max, dependents still after their dependencies', () => {
+  const five = ['T1', 'T2', 'T3', 'T4', 'T5'].map((id) => t(id, [`${id}.txt`]));
+  assert.deepEqual(planWaves(five, { max: 3 }).waves, [['T1', 'T2', 'T3'], ['T4', 'T5']]);
+  assert.deepEqual(planWaves(five).waves, [['T1', 'T2', 'T3', 'T4', 'T5']], 'no max: as before');
+  const dep = [...five, t('T6', ['T6.txt'], ['T1'])];
+  assert.deepEqual(planWaves(dep, { max: 2 }).waves, [['T1', 'T2'], ['T3', 'T4'], ['T5'], ['T6']]);
+});

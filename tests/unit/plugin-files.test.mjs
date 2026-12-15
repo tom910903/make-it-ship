@@ -481,7 +481,7 @@ test('G2: the android skill names mis android a11y and the ios skill mis ios sho
 // G10: nothing tells the agent to run mis approve plan in an unattended run (the guard would ask a user who is away).
 test('unattended runs: the run skill, product-review and resume go on with mis task start, which records the approval; --unattended only when asked', () => {
   const run = read('skills/run/SKILL.md');
-  assert.match(run, /`mis start --input <file\|text> \[--unattended\]`/, 'command list');
+  assert.match(run, /`mis start --input <file\|text> \[--unattended\] \[--fast\]`/, 'command list');
   assert.match(run, /^\| approval \| skipped if no risk flags \| `mis approve plan`; unattended: [^|\n]*`mis task <id> start`[^|\n]*\| `mis approve plan`; unattended: [^|\n]*`mis task <id> start`[^|\n]*\|$/m, 'mode table: the unattended branch');
   assert.match(run, /^0\. \*\*Setup\*\*[^\n]*Add `--unattended`[^\n]*only when the user asked for an unattended run[^\n]*with the guard on, the guard asks them once what it pre-approves, and with it off nothing asks; never add it on your own/m);
   assert.match(run, /^0\. \*\*Setup\*\*[^\n]*A long request goes in a file outside the repository, passed as `mis start --input \/tmp\/<name>\.md` \(or `--input "\$\(cat \/tmp\/<name>\.md\)"`\)[^\n]*`--unattended`, when the user asked for it, goes right after `start` \(`mis start --unattended --input …`\)/m);
@@ -1194,4 +1194,27 @@ test('reference.md and reference.ko.md give each role model and effort and the o
       assert.ok(line, `${doc}: one line gives ${model} ${effort} for ${names.join(', ')}`);
     }
   }
+});
+
+test('T5: the phase texts and agents say how a fast run works', () => {
+  const has = (f, ...ss) => { const t = read(f); for (const s of ss) assert.ok(t.includes(s), `${f}: ${s}`); };
+  has('skills/run/phases/parallel.md',
+    'A fast run (`mis status` shows `Fast:`) uses this phase without asking whenever `mis parallel plan` gives a wave of 2 or more tasks; a wave holds at most `parallel.max` tasks (default 3).',
+    'In a fast run `mis worktree add` commits uncommitted changes itself (the local WIP commit); if it refuses (a hook, a partly staged, intent-to-add or unmerged path, an operation in progress), implement sequentially, as with uncommitted changes in a run that is not fast.',
+    'In a fast run a conflict goes first to a `make-it-ship:implementer` dispatched into that worktree with the conflicted files, then to the session if it still conflicts.',
+    'In a fast run, after the last wave is merged and its `mis check` passed, run `mis worktree unwip`: it takes the WIP commits off the branch so they are never pushed (a run that ends with an unmerged worktree runs it after the report). The review phase\'s full review then starts, with no per-task review.');
+  has('skills/run/SKILL.md',
+    '`mis start --input <file|text> [--unattended] [--fast]`',
+    '`mis worktree <add|merge> <task>`, `mis worktree unwip`',
+    '| parallel | a fast run uses it whenever waves allow | optional; a fast run uses it whenever waves allow | optional; a fast run uses it whenever waves allow |',
+    'Add `--fast` right after `start` (`mis start --fast --input …`) only when the user asked for fast or parallel work in this conversation, as for `--unattended`; never add it on your own.',
+    '5b. **parallel** (optional, independent tasks; a fast run always uses it when `mis parallel plan` gives a wave of 2 or more tasks)');
+  has('skills/run/phases/implement.md', 'Concurrent tasks run only through the parallel phase, which a fast run uses without asking.');
+  const fastPlan = 'For a fast run, split the work by file ownership so that tasks in one wave share no file, and gather shared registration edits (command tables, doc lists, the CHANGELOG) into a last small task that depends on the others.';
+  has('skills/run/phases/plan.md', fastPlan);
+  has('agents/planner.md', fastPlan);
+  has('skills/run/phases/review.md', 'In a fast run the full review starts after the last wave is merged, checked and taken off its WIP commits; the rest of this rule is unchanged.');
+  has('agents/implementer.md',
+    '## Conflict brief',
+    'A brief with a worktree path, the branch to rebase on and the conflicted files is a conflict brief: rebase the task branch on that branch, resolve the conflicted files keeping both sides\' intent, run the task\'s targeted tests, commit on the task branch, and run no `mis task` command.');
 });

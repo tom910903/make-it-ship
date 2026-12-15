@@ -1656,7 +1656,7 @@ function outsideRepoMis(m) {
 // Keys of `mis config` that neither run a command nor contact a URL (commands-setup.mjs CONFIG_KEYS without `sensitive`;
 // a test keeps the two equal). Any other key, including an unknown or variable one, asks.
 export const NON_SENSITIVE_CONFIG = ['style.default', 'keywords.disabled', 'subagentMatcher', 'statusLine.preset', 'statusLine.add', 'statusLine.remove', 'statusLine.items', 'update.check', 'maintenance.retainDays',
-  'telemetry.enabled', 'simplifier.enabled', 'simplifier.maxFiles', 'loop.max', 'loop.stallLimit', 'proactive', 'memory.observe', 'memory.importClaudeMem', 'memory.context', 'memory.contextObservations', 'memory.contextMaxChars',
+  'telemetry.enabled', 'simplifier.enabled', 'simplifier.maxFiles', 'loop.max', 'loop.stallLimit', 'parallel.max', 'proactive', 'memory.observe', 'memory.importClaudeMem', 'memory.context', 'memory.contextObservations', 'memory.contextMaxChars',
   'questions', 'planApproval']; // G21, G41: switching them off asks through their own rule in lastingChange
 // No prototype, so only own keys are looked up (G19, run 20261120-1436-15e6): `claude toString add` threw there
 const CLAUDE_CHANGES = { __proto__: null, mcp: ['add', 'add-json', 'add-from-claude-desktop', 'remove', 'reset-project-choices'], plugin: ['install', 'i', 'uninstall', 'remove', 'update', 'enable', 'disable'],

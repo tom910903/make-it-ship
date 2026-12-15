@@ -127,7 +127,7 @@ test("this plugin's own safe mis commands are auto-allowed: one command, its rea
     mis('start --input request.md'), mis('start --input /etc/hosts'), mis('start --input x --plan docs/p.md'), mis('start --input x --plan=docs/p.md'),
     mis('resume'), mis('goal list'), mis("goal add 'ship 1.4.0'"), mis('goal done G1'), mis('doctor'), mis('version'), mis('help'),
     mis('loop status'), mis('qa detect'), mis('parallel plan'), mis('learn list'), mis('learn search parser'), mis('worktree add T1'),
-    mis('worktree merge T1'), mis('ship')]) {
+    mis('worktree merge T1'), mis('worktree unwip'), mis('ship')]) {
     assert.deepEqual(req(c), ALLOW, c);
   }
 });

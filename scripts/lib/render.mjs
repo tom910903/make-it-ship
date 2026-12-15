@@ -20,6 +20,9 @@ export function renderStatus(s, ctx) {
   const asks = !s.unattended || s.planAmended === true;
   if (s.unattended) L.push(asks ? 'Unattended: the plan was amended during the run, so the approval is no longer recorded automatically (mis approve plan)'
     : 'Unattended: the plan approval is recorded automatically (by the first mis task <id> start or mis worktree add <id>, once the gates pass)');
+  if (s.fast) L.push(`Fast: on, at most ${ctx.parallelMax} implementers at once (parallel.max): independent tasks run in worktrees without asking`);
+  // G45 (run 20261215-1322-e1d4): a fast run's WIP commit that is still on the branch (ctx.wipOnBranch: the commits commands.mjs found there)
+  for (const w of (s.wip ?? []).filter((x) => ctx.wipOnBranch?.includes(x.commit))) L.push(`WIP: ${w.commit.slice(0, 7)} mis: WIP before the worktrees of run ${s.runId} is on the branch; mis worktree unwip takes it off`);
   L.push(`Runtime extensions: ${autoApprovals(s, 'continue').length} (a run past its deadline extends it itself)`);
   const off = guardOffCount(s); // ctx.guardOn, ctx.planApprovalOn: the settings as mis status read them (planApprovalOn: questions, G41)
   // G21: with either on mis approve plan asks, so only with both off is it recorded with no guard question (approve continue and
@@ -131,6 +134,8 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
   }
   if (ctx.changedManifests?.length) decisions.push(`의존성 매니페스트 변경: ${ctx.changedManifests.join(', ')}`);
   if (s.unattended) decisions.push(`무인 실행 (mis start --unattended): mis가 묻지 않고 계획 승인 ${autoApprovals(s, 'plan').length}건을 기록했다.`);
+  if (s.fast) decisions.push(`빠른 실행 (mis start --fast): 독립 작업을 worktree에서 한 번에 최대 ${ctx.parallelMax}개까지 동시에 구현하도록 했다.`);
+  for (const w of s.wip ?? []) decisions.push(`빠른 실행의 WIP 커밋 ${w.commit.slice(0, 7)} (작업 ${w.task}의 worktree 생성 전 로컬 커밋): ${ctx.wipOnBranch?.includes(w.commit) ? '아직 현재 브랜치에 있다. mis worktree unwip으로 걷어낸다.' : '현재 브랜치에 더 이상 없다.'}`);
   const ext = autoApprovals(s, 'continue');
   if (ext.length) decisions.push(`실행 시간 상한을 넘겨 mis가 묻지 않고 기한을 ${ext.length}번 연장했다(새 기한: ${ext.at(-1).deadlineAt}).`);
   // X8 (run 20261211-1105-e734): Before, the report named no plan amend (mis status names one only for an unattended run); now one line

@@ -20,7 +20,9 @@ export function overlaps(a, b) {
 }
 
 /** @returns {{waves: string[][], notes: string[]}} */
-export function planWaves(tasks) {
+// G45 (run 20261215-1322-e1d4): Before, a wave held every task that could run together; now max (when given) splits a larger wave into
+// consecutive waves of at most max in plan order (dependents are already in later waves, so their order holds)
+export function planWaves(tasks, { max } = {}) {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const todo = tasks.filter((t) => t.status !== 'DONE');
   const notes = [];
@@ -47,5 +49,7 @@ export function planWaves(tasks) {
     return w;
   };
   for (const t of todo) place(t);
-  return { waves: waves.filter((w) => w.length), notes };
+  const all = waves.filter((w) => w.length);
+  if (!max) return { waves: all, notes };
+  return { waves: all.flatMap((w) => Array.from({ length: Math.ceil(w.length / max) }, (_, i) => w.slice(i * max, (i + 1) * max))), notes };
 }

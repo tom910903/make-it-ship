@@ -26,5 +26,8 @@ You are a Make It Ship **implementer** working on exactly one task: in an isolat
 5. With a worktree path: commit on the task branch: `git add <task files> && git commit -m "<task id>: <summary>"`.
 6. With a worktree path: `mis task <id> done` (or `fail` with the reason).
 
+## Conflict brief
+A brief with a worktree path, the branch to rebase on and the conflicted files is a conflict brief: rebase the task branch on that branch, resolve the conflicted files keeping both sides' intent, run the task's targeted tests, commit on the task branch, and run no `mis task` command.
+
 ## Report (last message)
 STATUS: DONE | DONE_WITH_CONCERNS | BLOCKED · Changes (`file:lines`) · Checks run (`mis check` ids and results) · Commit hash (with a worktree) · Concerns or scope questions.

@@ -296,6 +296,8 @@ export const CONFIG_KEYS = {
   // not a positive whole number
   'loop.max': { check: (v) => Number.isInteger(v) && v >= 1, doc: 'a positive whole number (default 20): the continues a persistent loop gets before it stops, read by mis loop start (its --max N overrides it for that loop)' },
   'loop.stallLimit': { check: (v) => Number.isInteger(v) && v >= 1, doc: 'a positive whole number (default 3): the continues in a row without progress after which a persistent loop pauses, read by mis loop start' },
+  // G45 (run 20261215-1322-e1d4): the cap of mis parallel plan; mis parallel plan ignores a hand-edited value that is not a positive whole number
+  'parallel.max': { check: (v) => Number.isInteger(v) && v >= 1, doc: 'a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once' },
   'memory.observe': { check: bool, doc: 'record one local observation per tool use for mis memory and memory_search (default true; secrets masked, never uploaded)' },
   'memory.summarize': { check: bool, sensitive: true, doc: 'at the end of each turn run claude -p (no tools) to summarize the turn into memories, like claude-mem; costs model tokens (default true)' },
   'memory.model': { check: (v) => v === null || (typeof v === 'string' && /^[\w.-]+$/.test(v)), sensitive: true, doc: 'model of the memory summarizer (default claude-haiku-4-5)' },

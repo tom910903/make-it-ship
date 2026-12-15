@@ -7,6 +7,7 @@ Goal: a plan another engineer could execute without asking, stored with `mis pla
 1. Map files and responsibilities first; follow existing patterns; one responsibility per file.
 2. Tasks: 1-3 for Quick, 3-7 for Standard/Full. A task is the smallest unit with its own test cycle that a reviewer could reject on its own. Each task has testable acceptance criteria (pass/fail; numbers instead of adjectives) and the files it touches.
 3. No placeholders: no "TBD", "add appropriate error handling", "similar to T2". No features, options, abstractions, or dependencies the request did not ask for.
+3b. For a fast run, split the work by file ownership so that tasks in one wave share no file, and gather shared registration edits (command tables, doc lists, the CHANGELOG) into a last small task that depends on the others.
 4. Self-check: every requirement maps to a task; names are consistent across tasks.
 5. Store it (JSON on stdin):
 
