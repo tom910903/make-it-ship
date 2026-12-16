@@ -553,6 +553,24 @@ test('every external or approval-gated mis subcommand asks with and without a ru
   assert.match(classify(bash(`${M} deploy run --auto-revert`), ctx).reason, /rolls back/, 'the question names the revert');
 });
 
+// G49 (run 20261216-1039-cadc): the delegate forms that hand a task to another model ask, the read-only ones and mis usage do not; failover config flags ask
+test('mis delegate asks except brief, status and providers; mis setup failover asks with --url, --key or --order', () => {
+  const M = 'node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs"';
+  for (const c of [ctx, { ...ctx, activeRun: false }]) {
+    for (const cmd of ['delegate run T3', 'delegate ready', 'delegate T3', 'delegate', 'delegate --json']) {
+      const r = classify(bash(`${M} ${cmd}`), c);
+      assert.equal(r.decision, 'ask', cmd);
+      assert.match(r.reason, /leaves this machine/, cmd);
+    }
+    for (const cmd of ['delegate brief T3', 'delegate status', 'delegate providers', 'usage', 'setup failover', 'setup failover --model qwen']) assert.equal(d(bash(`${M} ${cmd}`), c), 'allow', cmd);
+    for (const cmd of ['setup failover --url http://127.0.0.1:1', 'setup failover --url=http://127.0.0.1:1', 'setup failover --key sk-x', 'setup failover --order codex,local', 'setup failover --order=codex']) {
+      const r = classify(bash(`${M} ${cmd}`), c);
+      assert.equal(r.decision, 'ask', cmd);
+      assert.match(r.reason, /failover/, cmd);
+    }
+  }
+});
+
 test('commands that mis runs later (wait/detach after --, tournament --bench, autoresearch --eval) are classified like the same Bash command', () => {
   const mis = 'node /p/scripts/mis.mjs', idle = { ...ctx, activeRun: false };
   for (const c of [ctx, idle]) {

@@ -4,7 +4,7 @@
 
 **아이디어에서 검증된 코드까지, 믿을 수 있는 판정과 함께.**
 
-![version 1.5.1](https://img.shields.io/badge/version-1.5.1-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
+![version 1.6.0](https://img.shields.io/badge/version-1.6.0-blue) ![tests node:test](https://img.shields.io/badge/tests-node%3Atest-green) ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange) ![no dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
 
 Make It Ship은 git 저장소의 아이디어, 요구사항 `.md`, 이슈를 받아 계획 → 구현 → **실제** 검증 → 리뷰까지 진행하는 Claude Code 플러그인입니다. 결과는 항상 `VERIFIED`, `PARTIAL`, `BLOCKED`, `FAILED` 네 가지 판정 중 하나입니다. 판정은 모델이 정하지 않습니다. `mis check`가 프로젝트의 테스트·빌드 명령을 직접 실행해 그 코드 상태의 종료 코드를 기록하고, `mis verdict`가 그 증거에 고정된 규칙을 적용합니다. Make It Ship이 기본으로 묻는 것은 기기 밖으로 나가는 일(push, PR, 릴리스나 태그 push, 배포, 회사가 허용한 서비스 밖으로 내용 보내기)과 되돌리기 어려운 일(작업이나 브랜치 버리기, `git reset --hard`, `git clean -f`, `git checkout .`, 저장소 밖 삭제, force push) 앞에서뿐이며, 사용자가 대화에서 그 일을 직접 요청했으면 그때도 묻지 않습니다. 그 밖에는 에이전트가 권장 기본값을 골라 기록하고(보고서에 이 결정들이 나옴) 진행하며, 계획 승인도 묻지 않고 기록합니다. `mis setup questions on`으로 질문을 다시 켭니다. 도구 호출마다의 확인은 Claude Code 자체 권한 설정이 정하되 플러그인 자신의 안전한 `mis` 명령은 플러그인이 확인 창에서 허용하고, `mis setup guard on`을 켜면 위험한 작업 앞에서 Make It Ship도 묻습니다. PreToolUse 훅(guard)은 어느 쪽이든 몇 가지 부주의한 실수를 막습니다. 승인한 뒤에는 아무것도 사용자를 기다리지 않으며, 사용자만 줄 수 있는 것이 필요할 때 `mis block`만 run을 멈춥니다.
 
@@ -173,7 +173,7 @@ Quick 모드는 `required.quick`, Standard와 Full은 `required.standard`에 모
 
 ### 흐름 안의 계획·리뷰·디자인·문서·릴리스
 
-`/make-it-ship:run`이 office hours, 브레인스토밍, 계획 리뷰(CEO, 디자인, DX, 엔지니어링), 디자인 보드, 병렬 tracer, 감사, 버전 올리기, 비밀값 검사를 알맞은 단계에서 꺼내 씁니다. 따로 부를 필요가 없습니다. `mis start --fast`로 시작한 run은 독립 작업을 묻지 않고 병렬 worktree에서 돌리며, 그 전에 커밋하지 않은 변경을 스스로 커밋합니다(로컬 WIP 커밋이며 `mis worktree unwip`이 걷어 냅니다). 모든 조건은 run 스킬의 "Situational steps" 표에 있습니다.
+`/make-it-ship:run`이 office hours, 브레인스토밍, 계획 리뷰(CEO, 디자인, DX, 엔지니어링), 디자인 보드, 병렬 tracer, 감사, 버전 올리기, 비밀값 검사를 알맞은 단계에서 꺼내 씁니다. 따로 부를 필요가 없습니다. `mis start --fast`로 시작한 run은 독립 작업을 묻지 않고 병렬 worktree에서 돌리며, 그 전에 커밋하지 않은 변경을 스스로 커밋합니다(로컬 WIP 커밋이며 `mis worktree unwip`이 걷어 냅니다). codex, gemini, 로컬 모델 같은 코딩 에이전트를 연결해 두면, Claude 사용량이 바닥나거나 쉬운 작업일 때 모델 failover가 구현 작업을 그쪽으로 넘깁니다(`mis setup failover`, `mis delegate`). 모든 조건은 run 스킬의 "Situational steps" 표에 있습니다.
 
 ### 차트, 다이어그램, 시각 문서, 슬라이드
 

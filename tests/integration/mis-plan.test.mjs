@@ -577,3 +577,23 @@ test('start: an --input text that mentions unattended starts an attended run (on
   assert.ok(!('unattended' in s));
   assert.equal(s.input.text, 'Run this unattended: add mul()');
 });
+
+// G49 (run 20261216-1039-cadc): optional task fields design, tests and testCommand
+test('plan task fields: design, tests, testCommand validate and parse', async () => {
+  const { validatePlan } = await import('../../scripts/lib/plan.mjs');
+  const { parsePlanDoc } = await import('../../scripts/lib/plandoc.mjs');
+  const task = (x) => ({ ...PLAN, tasks: [{ ...PLAN.tasks[0], ...x }] });
+  assert.deepEqual(validatePlan(task({ files: ['src/*.mjs', 'tests/a.test.mjs'], tests: ['src/x.mjs', 'tests/a.test.mjs'], design: 'd', testCommand: ['node', '--test'] })), []);
+  assert.deepEqual(validatePlan(task({ tests: ['a.test.mjs'] })), ['tasks[0].tests must be listed in files']);
+  assert.deepEqual(validatePlan(task({ files: ['src/x.mjs'], tests: ['a.test.mjs'] })), ['tasks[0].tests must be listed in files']);
+  assert.deepEqual(validatePlan(task({ design: ' ' })), ['tasks[0].design must be a non-empty string']);
+  assert.deepEqual(validatePlan(task({ testCommand: [] })), ['tasks[0].testCommand must be a non-empty string array']);
+  assert.deepEqual(validatePlan(task({ testCommand: 'node' })), ['tasks[0].testCommand must be a non-empty string array']);
+  const md = '## Goal\ng\n## Tasks\n### T1: a\n- does x\nFiles: src/*.mjs, t/a.test.mjs\nTests: t/a.test.mjs\nTest command: node --test  t/a.test.mjs\nDesign: line one\nDesign: line two\n### T2: b\n- y\n## Acceptance criteria\n- z\n## Verification\n- `x`\n';
+  const { plan, missing } = parsePlanDoc(md);
+  assert.deepEqual(missing, []);
+  assert.deepEqual([plan.tasks[0].tests, plan.tasks[0].testCommand, plan.tasks[0].design], [['t/a.test.mjs'], ['node', '--test', 't/a.test.mjs'], 'line one\nline two']);
+  assert.deepEqual(plan.tasks[0].acceptance, ['does x']);
+  assert.deepEqual(plan.tasks[1], { id: 'T2', title: 'b', acceptance: ['y'] });
+  assert.deepEqual(validatePlan(plan), []);
+});

@@ -18,6 +18,13 @@ createServer((req, res) => {
     if (req.url === '/events' && req.method === 'POST') return json(200, { inserted: JSON.parse(body).length });
     if (req.url.startsWith('/dashboard/')) return json(200, { kind: req.url.split('/').pop(), rows: [{ skill: 'qa', runs: 3 }] });
     if (req.url === '/v1/responses' && req.method === 'POST') return json(200, { id: `resp_${++n}`, output: [{ type: 'image_generation_call', result: PNG }] });
+    if (req.url === '/v1/models' && req.method === 'GET') return json(200, { data: [{ id: 'good-model' }, { id: 'no-tools' }] });
+    if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+      const message = JSON.parse(body).model === 'good-model'
+        ? { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'ping', arguments: '{"x":1}' } }] }
+        : { role: 'assistant', content: 'pong' };
+      return json(200, { choices: [{ message }] });
+    }
     json(404, { error: 'not found' });
   });
 }).listen(0, '127.0.0.1', function () { console.log(this.address().port); });

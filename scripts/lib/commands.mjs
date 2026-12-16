@@ -12,7 +12,7 @@ import { planLayoutErrors, LAYOUT_FIX, proposeLayout, layoutCommand, layoutViola
 import { maskSecrets } from './mask.mjs';
 import { failingTests } from './test-names.mjs';
 import { verdict as judge } from './verdict.mjs';
-import { baseId, changedManifests, changed3d } from './deps.mjs';
+import { baseId, changedManifests, changed3d, UI_FILE } from './deps.mjs';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync, rmSync, readdirSync, renameSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +57,7 @@ import { designCommands } from './commands-design.mjs';
 import { pairCommands } from './commands-pair.mjs';
 import { helpCommands } from './commands-help.mjs';
 import { threeDCommands } from './commands-3d.mjs';
+import { delegateCommands } from './commands-delegate.mjs';
 
 const TEMPLATE = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
 
@@ -97,6 +98,12 @@ function mutate(cwd, fn) {
     saveState(run, { ...event, ...run.auto }); // what a run recorded by itself: an unattended run's autoApproval (G10), any run's extendedTo (G27)
     return result;
   });
+}
+
+/** G49 (run 20261216-1039-cadc): runs fn under the run lock mutate takes, for the runner's main-tree snapshots. withLock is not reentrant
+ *  (state.mjs): fn must not call mutate or anything that does (it would wait for its own lock). */
+export function withRunLock(cwd, fn) {
+  return withLock(requireRun(cwd), fn);
 }
 
 function needState(run, allowed, what) {
@@ -258,7 +265,8 @@ function checkLayout(cwd, p) {
 // G3 (run 20261201-1556-f925): a task the new plan keeps as it was (id, title, acceptance, files, dependsOn; missing reads as []) keeps
 // its status and counters; a new or changed one starts over. A task with an unmerged worktree may not be dropped or changed on any set:
 // mis worktree merge needs its task, and the verdict waits for the merge.
-const taskKey = (t) => JSON.stringify([t.title, t.acceptance, t.files ?? [], t.dependsOn ?? []]);
+// G49 (run 20261216-1039-cadc): Before, design, tests and testCommand were not part of the key; now a change to any restarts the task
+const taskKey = (t) => JSON.stringify([t.title, t.acceptance, t.files ?? [], t.dependsOn ?? [], t.design ?? '', t.tests ?? [], t.testCommand ?? []]);
 function carryTasks(s, tasks) {
   const old = new Map((s.plan?.tasks ?? []).map((t) => [t.id, t]));
   const kept = (t) => old.has(t.id) && taskKey(old.get(t.id)) === taskKey(t);
@@ -271,8 +279,8 @@ function carryTasks(s, tasks) {
   }
   return tasks.map((t) => {
     if (!kept(t)) return { ...t, status: 'TODO', attempts: 0 };
-    const { status, attempts, extraAttempts, failedSeq } = old.get(t.id);
-    return { ...t, status, attempts, extraAttempts, failedSeq }; // an unset counter stays unset (JSON drops undefined)
+    const { status, attempts, extraAttempts, failedSeq, startSeq } = old.get(t.id);
+    return { ...t, status, attempts, extraAttempts, failedSeq, startSeq }; // an unset counter stays unset (JSON drops undefined)
   });
 }
 
@@ -369,7 +377,8 @@ function interview([sub, ...rest], cwd) {
 }
 
 const pastDeadline = (s) => s.deadlineAt && Date.now() > Date.parse(s.deadlineAt);
-const limits = (cwd) => loadConfig(repoRoot(cwd)).config?.limits ?? { maxAttemptsPerTask: 2, maxRuntimeMinutes: 120 };
+// G49 (run 20261216-1039-cadc): Before, limits read the config of cwd's repository; now root may name another (check's configRoot)
+const limits = (cwd, root = cwd) => loadConfig(repoRoot(root)).config?.limits ?? { maxAttemptsPerTask: 2, maxRuntimeMinutes: 120 };
 /** G10, G27: past the deadline every run extends it itself (no time cap, no question), recorded as an automatic continue; the
  *  command's event carries the new deadline as extendedTo. */
 function extendDeadline(run, lim) {
@@ -501,7 +510,7 @@ function review([sub, kind, file], cwd) {
 }
 
 function task([id, action], cwd) {
-  if (!id || !['start', 'done', 'fail', 'retry'].includes(action)) fail('usage: mis task <id> <start|done|fail|retry>');
+  if (!id || !['start', 'done', 'fail', 'retry', 'release'].includes(action)) fail('usage: mis task <id> <start|done|fail|retry|release>');
   const lim = limits(cwd);
   return mutate(cwd, (run) => {
     const s = run.state;
@@ -522,6 +531,16 @@ function task([id, action], cwd) {
       if (s.state === 'VERIFYING') transition(s, 'EXECUTING');
       t.status = 'IN_PROGRESS';
       t.attempts += 1;
+      t.startSeq = s.delegSeq = (s.delegSeq ?? 0) + 1;
+    } else if (action === 'release') {
+      // G49 (run 20261216-1039-cadc): the runner's case, no provider could try the task: back to TODO with the attempt its start took. Only a
+      // task whose delegation notes since its last start are all exhausted (and there is one) may go back; a session-started task has none
+      needState(run, ['EXECUTING', 'VERIFYING'], 'task release');
+      if (t.status !== 'IN_PROGRESS') fail(`task ${id} is ${t.status}, not IN_PROGRESS`);
+      const since = s.notes.filter((n) => n.kind === 'delegation' && n.task === id && n.seq > (t.startSeq ?? 0));
+      if (!since.length || since.some((n) => n.result !== 'exhausted')) fail(`task ${id} is released only when every delegation note since its start is exhausted (and there is one): no provider could try it`);
+      t.status = 'TODO';
+      t.attempts -= 1;
     } else if (action === 'start') {
       beginExecution(run, cwd);
       needState(run, ['EXECUTING'], 'task start');
@@ -529,6 +548,7 @@ function task([id, action], cwd) {
       if (t.status !== 'TODO') fail(`task ${id} is ${t.status}`);
       t.status = 'IN_PROGRESS';
       t.attempts += 1;
+      t.startSeq = s.delegSeq = (s.delegSeq ?? 0) + 1; // G49: the marker mis task release compares delegation notes with (a counter: times can tie)
     } else {
       needState(run, ['EXECUTING', 'VERIFYING'], `task ${action}`);
       if (t.status !== 'IN_PROGRESS') fail(`task ${id} is ${t.status}, not IN_PROGRESS`);
@@ -540,17 +560,20 @@ function task([id, action], cwd) {
   });
 }
 
-async function check([name], cwd) {
+// G49 (run 20261216-1039-cadc): Before, check read the checks and limits from cwd's own .make-it-ship.json; now opts.configRoot (in-process only,
+// mis.mjs passes two arguments) names another root's, so the runner's worktree checks never read a config the worktree could have changed
+async function check([name], cwd, opts = {}) {
   if (!name) fail('usage: mis check <name>');
   const root = repoRoot(cwd);
-  const cfg = loadConfig(root);
+  const cfgRoot = opts.configRoot ? repoRoot(opts.configRoot) : root;
+  const cfg = loadConfig(cfgRoot);
   if (cfg.errors.length) fail(`.make-it-ship.json invalid: ${cfg.errors.join('; ')}`);
   // 1) reserve an evidence id under the lock; 2) run the command WITHOUT the lock (parallel worktrees);
   // 3) record under the lock. A running/<pid>.json marker lets `mis resume` detect a killed check.
   const pre = mutate(cwd, (run) => {
     const s = run.state;
     if (TERMINAL.includes(s.state)) fail(`run is ${s.state}`);
-    if (pastDeadline(s)) extendDeadline(run, limits(cwd));
+    if (pastDeadline(s)) extendDeadline(run, limits(cwd, cfgRoot));
     s.evidenceSeq = (s.evidenceSeq ?? s.evidence.length) + 1;
     const id = `E${s.evidenceSeq}`;
     return { event: { type: 'check-start', id, check: name }, result: { id, dir: run.dir } };
@@ -657,10 +680,8 @@ function changedFiles(root, base, tree) {
   return out.split('\n').filter(Boolean).map((l) => { const [st, ...p] = l.split('\t'); return { status: st, path: p.join(' → ') }; });
 }
 
-// G38 (run 20261203-2004-2df0): Kotlin, Dart and Swift files and Android layouts (an .xml file in res/layout or res/layout-<qualifier>)
-// are UI files too. shortcut: told by path alone, so a .kt or .swift file with no UI warns too; read content markers (@Composable,
-// import SwiftUI) if the warning proves noisy
-const UI_FILE = /\.(html?|css|scss|sass|less|jsx|tsx|vue|svelte|astro|xaml|kt|dart|swift)$|(^|\/)res\/layout[^/]*\/[^/]+\.xml$/i;
+// G38 (run 20261203-2004-2df0): UI_FILE (Kotlin, Dart and Swift files and Android layouts count as UI files; told by path alone) lives in deps.mjs since
+// G49 (run 20261216-1039-cadc), where failover.mjs reads it too
 
 /** P1: UI files the change adds or edits under a plan without ui: true. For mis verdict and mis report only (a warning, never the
  *  verdict): verdictContext serves the status line and hooks, so it runs only pathspec-narrowed diffs (dependency manifests and, G3,
@@ -733,6 +754,43 @@ function block(args, cwd) {
 
 const ROOTCAUSE_PARTS = ['REPRODUCTION', 'HYPOTHESIS', 'EVIDENCE'];
 
+// G49 (run 20261216-1039-cadc): a delegation note's fields. ready and exhausted are recorded only by mis delegate ready and the runner
+// (recordDelegation), never by the CLI form
+const DELEGATION_PROVIDERS = ['codex', 'gemini', 'local', 'claude', 'runner'];
+const DELEGATION_RESULTS = ['ready', 'pass', 'fail', 'scope', 'exhausted', 'timeout', 'error', 'merge-refused', 'rebase-conflict', 'left-for-claude', 'skipped', 'main-busy', 'review'];
+const strs = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const isNum = (v) => Number.isFinite(v);
+const DELEGATION_FIELDS = {
+  attempt: (v) => v === 1 || v === 2, role: (v) => typeof v === 'string', reason: (v) => typeof v === 'string', checks: strs, ms: isNum,
+  tokens: (v) => v && isNum(v.input) && isNum(v.output), commit: (v) => typeof v === 'string', hashes: (v) => v && typeof v === 'object' && Object.values(v).every((x) => typeof x === 'string'),
+  tail: (v) => typeof v === 'string' && v.length <= 2000, findings: isNum, exit: isNum, paths: strs, ignored: strs,
+};
+function delegationRec(task, o, internal) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) fail('delegation note must be a JSON object');
+  if (!DELEGATION_PROVIDERS.includes(o.provider)) fail(`delegation note provider must be one of ${DELEGATION_PROVIDERS.join(', ')}`);
+  if (!DELEGATION_RESULTS.includes(o.result)) fail(`delegation note result must be one of ${DELEGATION_RESULTS.join(', ')}`);
+  if (!internal && o.provider === 'runner') fail('provider runner is recorded only by the runner');
+  if (!internal && ['ready', 'exhausted'].includes(o.result)) fail(`result ${o.result} is recorded only by mis delegate ready and the runner`);
+  for (const [k, v] of Object.entries(o)) {
+    if (k === 'provider' || k === 'result') continue;
+    if (!Object.hasOwn(DELEGATION_FIELDS, k)) fail(`delegation note: unknown key ${k}`);
+    if (!DELEGATION_FIELDS[k](v)) fail(`delegation note: invalid ${k}${k === 'tail' ? ' (a string of at most 2000 characters)' : ''}`);
+  }
+  return { kind: 'delegation', task, ...o };
+}
+const pushNote = (cwd, rec) => mutate(cwd, (run) => {
+  if (TERMINAL.includes(run.state.state)) fail(`run is ${run.state.state}`);
+  if (rec.task && !run.state.plan?.tasks.some((t) => t.id === rec.task)) fail(`no task ${rec.task} in plan`);
+  if (rec.kind === 'rootcause') rec.seq = run.state.seq = (run.state.seq ?? 0) + 1;
+  if (rec.kind === 'delegation') rec.seq = run.state.delegSeq = (run.state.delegSeq ?? 0) + 1; // its own counter, compared with a task's startSeq (not seq: failedSeq's values stay as they were)
+  if (rec.kind === 'design') rec.planHash = run.state.planHash;
+  rec.at = new Date().toISOString();
+  run.state.notes.push(rec);
+  return { event: { type: 'note', kind: rec.kind }, result: rec };
+});
+/** Records a delegation note of any result (ready and exhausted included), for commands-delegate.mjs; same validation as mis note delegation. */
+export const recordDelegation = (cwd, { task, ...o }) => pushNote(cwd, delegationRec(task, o, true));
+
 function note([kind, ...rest], cwd) {
   let rec;
   if (kind === 'dep') {
@@ -757,16 +815,12 @@ function note([kind, ...rest], cwd) {
     const text = !file ? '' : file === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(cwd, file), 'utf8');
     if (!text.trim()) fail('usage: mis note second-opinion <file|-> (the other model\'s review, verbatim)');
     rec = { kind, text };
-  } else fail('usage: mis note <dep <text>|rootcause <task> <file|->|design <file|->|second-opinion <file|->>');
-  return mutate(cwd, (run) => {
-    if (TERMINAL.includes(run.state.state)) fail(`run is ${run.state.state}`);
-    if (rec.task && !run.state.plan?.tasks.some((t) => t.id === rec.task)) fail(`no task ${rec.task} in plan`);
-    if (rec.kind === 'rootcause') rec.seq = run.state.seq = (run.state.seq ?? 0) + 1;
-    if (rec.kind === 'design') rec.planHash = run.state.planHash;
-    rec.at = new Date().toISOString();
-    run.state.notes.push(rec);
-    return { event: { type: 'note', kind }, result: rec };
-  });
+  } else if (kind === 'delegation') {
+    const [taskId, arg] = rest;
+    if (!taskId || !arg) fail('usage: mis note delegation <task> <json|->');
+    rec = delegationRec(taskId, readJsonArg(cwd, arg), false);
+  } else fail('usage: mis note <dep <text>|rootcause <task> <file|->|design <file|->|second-opinion <file|->|delegation <task> <json|->>');
+  return pushNote(cwd, rec);
 }
 
 function resume([runId, ...more], cwd) {
@@ -818,7 +872,9 @@ function resume([runId, ...more], cwd) {
 // fsmonitor off (run L r4 §2 (c), run 20261203-2004-2df0): mis worktree add|merge run with no prompt, so an agent-written core.fsmonitor
 // must not run under them (the git they start inherits it)
 const gitOut = (cwd, ...a) => execFileSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const gitTry = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8' });
+// G49 (run 20261216-1039-cadc), D-20261216-256a: Before, spawnSync's default 1 MiB buffer made git status -uall fail ('git status failed') on a
+// repository with 37k untracked files; now 256 MiB, as changedFiles
+const gitTry = (cwd, ...a) => spawnSync('git', ['-c', 'core.fsmonitor=', ...a], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
 
 // G45 (run 20261215-1322-e1d4): the most tasks one wave holds, so the most implementers at once: the user's parallel.max, else 3
 const parallelMax = () => limitOr(globalConfig().parallel?.max, 3);
@@ -1176,6 +1232,6 @@ function init(args, cwd) {
 export const commandGroups = { core: { init, start, plan, mode, interview, approve, review, task, check, verdict: verdictCmd, status, report, note, resume, parallel, worktree, qa, ship, retro, learn, 'second-opinion': secondOpinion, bench, ios, android, block, cancel, layout: layoutCommand },
   always: alwaysCommands, browse: browseCommands, team: teamCommands, setup: setupCommands, skill: skillCommands, tty: ttyCommands, flow: flowCommands, models: modelCommands,
   research: researchCommands, ops: opsCommands, telemetry: telemetryCommands, gbrain: gbrainCommands, design: designCommands, pair: pairCommands, help: helpCommands,
-  '3d': threeDCommands };
+  '3d': threeDCommands, delegate: delegateCommands };
 export const commands = Object.assign({}, ...Object.values(commandGroups));
 export { requiredChecks };

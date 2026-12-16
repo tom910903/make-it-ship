@@ -11,6 +11,42 @@ const autoApprovals = (s, action) => (s.approvals ?? []).filter((a) => a.auto &&
 // G13: approvals mis approve recorded with the guard off (no guard question was shown), counted whatever the state is now
 const guardOffCount = (s) => (s.approvals ?? []).filter((a) => a.guardOff).length;
 
+// G49 (run 20261216-1039-cadc): Before, nothing showed who implemented a task; now the delegation notes (commands-delegate) give a trail per task
+const MARK = { pass: '✓', fail: '✗', scope: '✗', timeout: '✗', error: '✗', exhausted: '⊘' };
+const steps = (s, id) => (s.notes ?? []).filter((n) => n.kind === 'delegation' && n.task === id && MARK[n.result]);
+/** `local ✗ → local(fixer) ✗ → codex ✓`, then `left for Claude`; '' when the task has no delegation note. */
+const trail = (s, id) => {
+  const left = (s.notes ?? []).some((n) => n.kind === 'delegation' && n.task === id && n.result === 'left-for-claude');
+  const t = steps(s, id).map((n) => `${n.provider}${n.role === 'fixer' ? '(fixer)' : ''} ${MARK[n.result]}`);
+  if (left) t.push('left for Claude');
+  return t.join(' → ');
+};
+/** The comparison table (Markdown) of the providers' steps, '' without any step. */
+function delegationTable(s) {
+  const by = new Map();
+  for (const t of s.plan?.tasks ?? []) {
+    const st = steps(s, t.id).filter((n) => n.result !== 'error');
+    const provs = [...new Set(st.map((n) => n.provider))];
+    const row = (p) => by.get(p) ?? by.set(p, { tasks: 0, first: 0, retries: 0, esc: 0, findings: 0, tokens: 0 }).get(p);
+    const reviews = (s.notes ?? []).filter((x) => x.kind === 'delegation' && x.task === t.id && x.result === 'review');
+    // a review note counts only for the provider that implemented the task, with or without a step of its own
+    for (const n of reviews) if (!provs.includes(n.provider)) row(n.provider).findings += n.findings ?? 0;
+    provs.forEach((p, i) => {
+      const r = row(p);
+      const mine = st.filter((n) => n.provider === p);
+      r.tasks++;
+      r.first += mine.some((n) => (n.attempt ?? 1) === 1 && n.result === 'pass') ? 1 : 0;
+      r.retries += mine.filter((n) => n.attempt === 2).length;
+      r.esc += i < provs.length - 1 ? 1 : 0;
+      for (const n of reviews.filter((x) => x.provider === p)) r.findings += n.findings ?? 0;
+      for (const n of mine) { r.findings += n.findings ?? 0; r.tokens += (n.tokens?.input ?? 0) + (n.tokens?.output ?? 0); }
+    });
+  }
+  if (!by.size) return '';
+  return ['| provider | 작업 | 1회차 check 통과율 | 재시도 | 승계 | 리뷰 지적 | 토큰 |', '|---|---|---|---|---|---|---|',
+    ...[...by].map(([p, r]) => `| ${p} | ${r.tasks} | ${r.first}/${r.tasks} | ${r.retries} | ${r.esc} | ${r.findings} | ${r.tokens} |`)].join('\n');
+}
+
 export function renderStatus(s, ctx) {
   const L = [];
   L.push(`MIS run ${s.runId} · ${s.state} · mode ${s.mode ?? 'unset'}${s.modeReasons?.length ? ` (${s.modeReasons.join('; ')})` : ''}`);
@@ -35,7 +71,7 @@ export function renderStatus(s, ctx) {
   const tasks = s.plan?.tasks ?? [];
   if (tasks.length) {
     L.push(`Tasks (${tasks.filter((t) => t.status === 'DONE').length}/${tasks.length} done):`);
-    for (const t of tasks) L.push(`  [${t.status}] ${t.id} ${t.title}${t.attempts > 1 ? ` (attempt ${t.attempts})` : ''}`);
+    for (const t of tasks) L.push(`  [${t.status}] ${t.id} ${t.title}${t.attempts > 1 ? ` (attempt ${t.attempts})` : ''}${trail(s, t.id) ? ` · ${trail(s, t.id)}` : ''}`);
   } else L.push('Tasks: no plan yet');
   const latest = latestEvidence(s);
   L.push('Required checks:');
@@ -144,6 +180,15 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
   // G41 (run 20261202-0757-da3c): Before, the line named the approval gate's questions (승인 단계 질문 대신); now any question, in every run
   for (const d of gateDecisions) decisions.push(`묻는 대신 에이전트가 정한 결정: ${d.decision} — ${d.rationale} (${d.id}${d.active ? '' : `, ${d.supersededBy}로 대체됨`})`);
   if (gateUnreadable.length) decisions.push(`${REPORT_DIR}/decisions.jsonl의 ${gateUnreadable.slice(0, 10).join(', ')}번째 줄${gateUnreadable.length > 10 ? ` 등 (총 ${gateUnreadable.length}줄)` : ''}은 JSON 객체로 읽을 수 없어 위 결정 목록에 넣지 못했다 — 그 줄을 직접 확인해야 한다.`);
+  // G49: one line per provider a task went to (not Claude), with the reason its note gives, and one for a task left for Claude
+  for (const t of tasks) {
+    const all = (s.notes ?? []).filter((n) => n.kind === 'delegation' && n.task === t.id);
+    for (const p of [...new Set(steps(s, t.id).map((n) => n.provider))].filter((x) => x !== 'claude')) {
+      const reason = all.find((n) => n.provider === p && n.reason)?.reason;
+      decisions.push(`위임: ${t.id} → ${p}${reason ? ` (${reason})` : ''}`);
+    }
+    if (all.some((n) => n.result === 'left-for-claude')) decisions.push(`위임: ${t.id}은 외부 provider가 끝내지 못해 Claude에게 남겼다.`);
+  }
   const off = guardOffCount(s);
   if (off) decisions.push(`가드가 꺼진 상태에서 확인 창 없이 기록된 승인이 ${off}건 있다.`);
   // G41 (run 20261202-0757-da3c), critic round 1 M4: Before, a config approval recorded with no question showed only in the count; now each
@@ -163,13 +208,13 @@ export function renderReport(templatePath, { state: s, ctx, verdict: v, changes,
     generatedAt,
     readiness: v.verdict === 'VERIFIED' ? '배포 준비 완료 (정의된 검증 범위 안에서)' : '배포 준비 완료 아님',
     goal: s.plan ? `목표: ${s.plan.goal}\n\n달성 여부: ${v.verdict === 'VERIFIED' ? '수용 조건과 필수 검증이 현재 코드 기준으로 충족됨' : `미달성 또는 미확인 (${v.verdict})`}${s.plan.constraints?.length ? `\n\n제약: ${s.plan.constraints.join('; ')}` : ''}` : '계획이 기록되지 않았다.',
-    tasks: tasks.length ? tasks.map((t) => `- [${t.status}] ${t.id} ${t.title} — 수용 기준: ${t.acceptance.join('; ')}`).join('\n') : '작업 없음',
+    tasks: tasks.length ? tasks.map((t) => `- [${t.status}] ${t.id} ${t.title} — 수용 기준: ${t.acceptance.join('; ')}${trail(s, t.id) ? ` — 구현: ${trail(s, t.id)}` : ''}`).join('\n') : '작업 없음',
     changes: list(changes.map((c) => `${c.status} \`${c.path}\``), '기준 커밋 이후 변경된 파일이 없다.'),
     checks,
     reviews: list([...reviews, ...opinions], '기록된 리뷰가 없다.'),
     unverified: list(unverified, '없음'),
     stale: list(stale, '없음'),
-    decisions: list(decisions, '없음'),
+    decisions: list(decisions, '없음') + (delegationTable(s) ? `\n\n위임 비교:\n\n${delegationTable(s)}` : ''),
     howto: list(howto, '기록된 실행 방법이 없다.'),
     shortcuts: renderDebt(debt),
   };

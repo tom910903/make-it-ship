@@ -22,6 +22,7 @@ English | [한국어](manual-checks.ko.md)
 | 14 | AR frame rate on real devices | Not checked: no test measures a frame rate in AR, and no iPhone or Android phone was used (2026-12-02) | | | |
 | 15 | Godot tests and movie frames with a real Godot | Not checked: the tests run `mis 3d godot` with a fake godot (2026-12-03); Godot and GUT are not installed | | | |
 | 16 | A reviewer and the critic record their own reviews with no permission dialog | Not checked: the tests give the record command with a Markdown review to the plugin's PermissionRequest hook, which allows it in the default permission mode (2026-12-07); no reviewer or critic has run it in a real session | | | |
+| 17 | Model failover with real providers (codex, gemini, opencode and a local model server) | Not checked: the tests run the failover with fake codex, gemini and opencode CLIs and a fake HTTP server (2026-12-16); no real provider, opencode or local model server was used | | | |
 
 ## Setup
 
@@ -277,3 +278,19 @@ Since 1.4.1, in a run's plan-critique and review steps the critic and each revie
 4. `mis status --json` lists one `reviews` entry for each agent dispatched, with the counts that agent returned, and the session recorded none of these reviews itself.
 
 Pass: 2 to 4 behave as described.
+
+## 17. Model failover with real providers
+
+The tests use fake `codex`, `gemini` and `opencode` CLIs and a fake HTTP server, so they cannot show how the real tools behave. Use a scratch repository with a small plan of tasks that carry `design`, `tests` and `testCommand` (as in `skills/run/phases/plan.md`), and run `mis` from the same checkout as the others. Write in the row what each step printed; a step that could not be run is named in the row.
+
+1. codex flags: `codex exec --help` lists `--sandbox`, `--skip-git-repo-check` and `--json`. In a linked worktree (`git worktree add`), `codex exec --sandbox workspace-write --skip-git-repo-check --json "<task>"` writes the file and prints `token_count` JSON events.
+2. gemini flags: in a worktree, `gemini --sandbox --yolo --output-format json -p "<task>"` edits the file headless on macOS (seatbelt). Write in the row the text of its quota error when you can reach one (the runner matches `QUOTA`, `429`, `RESOURCE_EXHAUSTED`, `rate limit`) and what lands in `~/.gemini/tmp/*/chats`.
+3. opencode: after `mis setup failover --url <u> --model <m> --key -` (the key on stdin), check with the real opencode in a task worktree: (a) `--agent` against `--model`: which one wins; (b) the variant's `body.temperature` reaches the server (the server's request log); (c) `.opencode/opencode.jsonc` in the worktree is read, otherwise the generated config has no effect; (d) `{env:VAR}` in the config is replaced by the environment variable; (e) the `external_directory` deny also blocks a path named inside a shell command; (f) the provider package is bundled or fetched (it must not be fetched); (g) `--auto` and `--format json` print token fields.
+4. `StopFailure` fires with `error: 'rate_limit'` for a hook from a plugin's `hooks.json`. This needs a real limit, or a subscription near one. Without one, check the other trigger: with Claude's usage at 95% or more, the `Stop` hook starts the runner (`mis delegate status` shows `"active": true`). With the guard on, no runner starts and the `Stop` hook says what to run.
+5. Codex session logs of the installed version (`.jsonl.zst` under `~/.codex/sessions`) still carry `rate_limits`: `mis usage` shows `codex` with a percentage, not `unknown`. This was seen on one 2026-10 file only.
+6. The local server: `mis setup failover --url http://<server>:8000/v1 --model Qwen4-35B-A3B-oQ8e-mtp --key -` (oMLX) prints `"state": "ready"` after its probe and smoke test, and `mis doctor` shows `local: ready` in the `failover` line.
+7. End to end: a real run with one easy task (one source file and one test file) with `mis delegate run`. The task goes to local, is merged after `mis check` passes in its worktree, and the report shows `local ✓` for it.
+8. Measurement: take 3 reference tasks from a small reference plan in a scratch repository. Implement each once with the in-session Claude implementer and once with `mis delegate <task> --provider local`. For the local runs repeat it with each of the three role styles: instructions only, the role in the instructions, and a role md file (the default, `agents/mis-implementer.md`). Compare the `mis check` first-try pass rate, review findings (run the 1.4.1 full review on each), retries and escalations, and tokens. The report's delegation table gives the automatic part. Write the result in the run's report and in `docs/make-it-ship/g42-measurement.md` (a local file, like `g45-measurement.md`), and change the default role style if another one does better.
+9. tmux resume: with Claude limited, `mis delegate run --pane %N` (or `mis wait auto --pane %N`) types `continue` into the pane after the reset.
+
+Pass: 1 to 9 behave as described, and the row holds what each step says to write; the row names each step that could not be checked.

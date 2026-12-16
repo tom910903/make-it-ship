@@ -158,3 +158,4 @@ export function rememberInput(input, now = Date.now()) {
   writeHome(LAST, input);
 }
 export const lastInput = () => readHome(LAST);
+export const lastInputAt = () => statSync(join(homeDir(), LAST), { throwIfNoEntry: false })?.mtimeMs ?? null;

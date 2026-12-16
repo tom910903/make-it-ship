@@ -41,3 +41,16 @@ Concurrent tasks run only through the parallel phase, which a fast run uses with
 **Screen tasks**: in Standard and Full, every task that builds or changes screens goes to a fresh `make-it-ship:designer`, whatever the number of tasks (Quick stays in this session). It gets the same task brief plus `DESIGN.md` and the recorded design note. Without a worktree, run `mis task <id> start` before dispatching it and `mis task <id> done` as step 2 says: the designer runs neither and does not commit.
 
 Missing test strategy for integration or end-to-end behavior: ask `make-it-ship:test-engineer` for it before the first task.
+
+## Provider failover (G49)
+
+Only when `mis delegate providers` lists a connected provider (codex, gemini or local). With none connected (a company machine) nothing in this section applies: implement as above, tests at task start.
+
+1. **Prepare pass**, before the first task, for every task that has a `design`, `tests` and a `testCommand`: `mis worktree add <id>`, write the failing tests in that worktree (test first, as step 3), commit them there, then `mis delegate ready <id>`. A task without design, tests and testCommand (docs, config) is never handed over and stays with Claude.
+2. **Start the runner once**: `mis delegate run --detach` (add `--pane "$TMUX_PANE"` inside tmux so it can type `continue` after Claude's limit resets). It takes ready TODO tasks one by one, runs them in their own worktrees, checks, merges on PASS and records `mis note delegation` itself. `mis delegate status` shows the runner, usage and each task's trail.
+3. Skip a task the runner has started (IN_PROGRESS, or already merged). Every implementer brief for a task is `mis delegate brief <id>`.
+4. **When this session implements a prepared task itself**, it works in that task's worktree and merges it with `mis worktree merge <id>`, not in the main tree.
+5. **The comparison needs a Claude row**: after Claude implements a task, `mis note delegation <id> '{"provider":"claude","result":"pass"}'` (`fail` when it did not pass); after the review, per task, a findings note on the provider that implemented that task (claude or another): `mis note delegation <id> '{"provider":"<that provider>","result":"review","findings":<n>}'`. A review note is no step: it does not count as a first try or an escalation, and the table adds its findings to that provider's row.
+6. A task retried after its whole chain failed (`mis task <id> retry`) needs a root-cause note first (`mis note rootcause <id> -`).
+7. `mis task <id> release` is the runner's alone (it refuses unless every delegation note since the task's start is exhausted). The session never runs it.
+8. **Resume after a limit**: `mis delegate status`; merge what the runner left (`mis worktree merge <id>`), implement the tasks it left to Claude, run the required `mis check` in the main tree, then the review phase's full review.

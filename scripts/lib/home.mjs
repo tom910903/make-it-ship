@@ -1,6 +1,6 @@
 // Per-user state outside any repo (style level, global config, loop/freeze state of the always-on layer).
 // Run state stays in <git-common-dir>/make-it-ship and is written only by mis.mjs; this is a separate tree.
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -25,6 +25,23 @@ export function writeHome(name, value) {
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
   renameSync(tmp, p);
 }
+
+// G49 (run 20261216-1039-cadc): the local API key lives only here, in secrets.json at mode 0600. Before, no secret store existed;
+// now writeSecret merges a key (null deletes it) and chmods after the rename, so an older wider file is narrowed too, and
+// readSecret narrows it as well. Neither logs a value.
+export function writeSecret(key, value) {
+  const p = join(homeDir(), 'secrets.json'), tmp = `${p}.${process.pid}.tmp`;
+  const s = readHome('secrets.json', {}) ?? {};
+  if (value === null) delete s[key]; else s[key] = value;
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 });
+  renameSync(tmp, p);
+  chmodSync(p, 0o600);
+}
+export const readSecret = (key) => {
+  try { chmodSync(join(homeDir(), 'secrets.json'), 0o600); } catch { /* no file: nothing to narrow */ }
+  return (readHome('secrets.json', {}) ?? {})[key] ?? null;
+};
 
 /** Global config merged over defaults; a missing or broken file means defaults. */
 export function globalConfig() {

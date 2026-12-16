@@ -237,3 +237,60 @@ test('status and report name each WIP commit: still on the branch with mis workt
   assert.match(rep, /WIP 커밋 aaaaaaa .*아직 현재 브랜치에 있다.*mis worktree unwip/);
   assert.match(rep, /WIP 커밋 ddddddd .*더 이상 없다/);
 });
+
+// G49 (run 20261216-1039-cadc): the delegation trail, the handover decisions and the per-provider comparison table
+const TEMPLATE49 = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+const s49 = { runId: '20261019-0953-ab12', state: 'EXECUTING', mode: 'standard', plan: { goal: 'G', tasks: [{ id: 'T1', title: 'form', status: 'DONE', attempts: 1, acceptance: ['a'] }, { id: 'T2', title: 'session', status: 'TODO', attempts: 2, acceptance: ['b'] }] }, evidence: [], notes: [{ kind: 'second-opinion', text: 'x' }] };
+const c49 = { treeHash: T, configHash: C, required: ['unit'], guardOn: true, planApprovalOn: true };
+const rep49 = (s) => renderReport(TEMPLATE49, { state: s, ctx: c49, verdict: verdict(s, c49), changes: [], guardOn: true, planApprovalOn: true, generatedAt: 'now' });
+const d = (task, provider, result, more = {}) => ({ kind: 'delegation', task, provider, result, at: 'now', ...more });
+
+test('a run without delegation notes renders its status and report exactly as before (hashes of the output before G49)', async () => {
+  const { createHash } = await import('node:crypto');
+  const h = (x) => createHash('sha256').update(x).digest('hex').slice(0, 16);
+  assert.equal(h(renderStatus(s49, c49)), 'd6194f1e230907aa');
+  assert.equal(h(rep49(s49)), 'f439e7cd7120b197');
+});
+
+test('delegation notes: trail on the task lines, a handover decision per provider, and the comparison table with a Claude row and a findings column', () => {
+  const notes = [
+    d('T1', 'local', 'ready'),
+    d('T1', 'local', 'fail', { attempt: 1, tokens: { input: 10, output: 5 }, findings: 1 }),
+    d('T1', 'local', 'fail', { attempt: 2, role: 'fixer', tokens: { input: 1, output: 1 } }),
+    d('T1', 'codex', 'pass', { attempt: 1, reason: 'Claude 사용량 한도', tokens: { input: 100, output: 50 }, findings: 2 }),
+    d('T2', 'codex', 'exhausted', { attempt: 1 }),
+    d('T2', 'claude', 'pass', { attempt: 1, tokens: { input: 7, output: 3 } }),
+    d('T2', 'claude', 'left-for-claude'),
+  ];
+  const s = { ...s49, notes };
+  const trail1 = 'local ✗ → local(fixer) ✗ → codex ✓', re1 = trail1.replace('(', '\\(').replace(')', '\\)');
+  assert.match(renderStatus(s, c49), new RegExp(`^  \\[DONE\\] T1 form · ${re1}$`, 'm'));
+  assert.match(renderStatus(s, c49), /^  \[TODO\] T2 session \(attempt 2\) · codex ⊘ → claude ✓ → left for Claude$/m);
+  const rep = rep49(s);
+  assert.match(rep, new RegExp(`T1 form — 수용 기준: a — 구현: ${re1}`));
+  assert.match(rep, /위임: T1 → codex \(Claude 사용량 한도\)/);
+  assert.match(rep, /\| local \| 1 \| 0\/1 \| 1 \| 1 \| 1 \| 17 \|/);
+  assert.match(rep, /\| codex \| 2 \| 1\/2 \| 0 \| 1 \| 2 \| 150 \|/);
+  assert.match(rep, /\| claude \| 1 \| 1\/1 \| 0 \| 0 \| 0 \| 10 \|/);
+  assert.match(rep, /\| provider \| 작업 \| 1회차 check 통과율 \| 재시도 \| 승계 \| 리뷰 지적 \| 토큰 \|/);
+});
+
+test('review notes put findings on the implementing provider without a step, a first try or an escalation; runner errors stay out of the table', () => {
+  const s = { ...s49, notes: [
+    d('T1', 'codex', 'pass', { attempt: 1, tokens: { input: 1, output: 1 } }),
+    d('T1', 'codex', 'review', { findings: 3 }),
+    d('T2', 'claude', 'pass', { attempt: 1 }),
+    d('T2', 'claude', 'review', { findings: 2 }),
+    d('T2', 'runner', 'error'),
+  ] };
+  const rep = rep49(s);
+  assert.match(rep, /\| codex \| 1 \| 1\/1 \| 0 \| 0 \| 3 \| 2 \|/);
+  assert.match(rep, /\| claude \| 1 \| 1\/1 \| 0 \| 0 \| 2 \| 0 \|/);
+  assert.doesNotMatch(rep, /\| runner \|/);
+  assert.match(renderStatus(s, c49), /^  \[DONE\] T1 form · codex ✓$/m);
+});
+
+test('a review note whose provider has no pass or fail on the task still puts its findings on that provider\'s row', () => {
+  const s = { ...s49, notes: [d('T1', 'claude', 'review', { findings: 2 })] };
+  assert.match(rep49(s), /\| claude \| 0 \| 0\/0 \| 0 \| 0 \| 2 \| 0 \|/);
+});

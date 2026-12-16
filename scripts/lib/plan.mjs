@@ -1,5 +1,9 @@
 // plan.json schema (`mis plan set`), hand-rolled.
 import { createHash } from 'node:crypto';
+// G49 (run 20261216-1039-cadc): CHECKS_3D lives in checks3d.mjs: parallel.mjs reaches config.mjs, which reads CHECKS_3D from here, so it must exist before this module's own imports run
+import { CHECKS_3D } from './checks3d.mjs';
+import { overlaps } from './parallel.mjs';
+export { CHECKS_3D };
 
 export const RISK_FLAGS = ['auth', 'payment', 'pii', 'migration', 'security'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -9,7 +13,6 @@ const str = (v) => typeof v === 'string' && v.trim() !== '';
 // G3 (run 20261201-1556-f925): "3d": true carries the proposal of 3d.md 3.2, one key per item; checks gives each 3D check
 // run, blocked: <reason> or n/a: <reason>.
 const PROPOSAL = ['tier', 'tech', 'assets', 'installs', 'budget', 'fallback', 'checks'];
-export const CHECKS_3D = ['qa-3d-drawn', 'qa-3d-motion', 'qa-3d-fallback', 'qa-3d-budget', 'qa-3d-model', 'qa-3d-input', 'qa-3d-game', 'qa-3d-fps'];
 /** Keys by own key: each unknown one is an error, and one error names every missing one. */
 function keyErrors(errs, path, v, names) {
   for (const k of Object.keys(v)) if (!names.includes(k)) errs.push(`unknown key: ${path}.${k}`);
@@ -84,13 +87,20 @@ export function validatePlan(p) {
     const seen = new Set();
     for (const [i, t] of p.tasks.entries()) {
       if (!isObj(t)) { errs.push(`tasks[${i}] must be an object`); continue; }
-      for (const k of Object.keys(t)) if (!['id', 'title', 'acceptance', 'files', 'dependsOn'].includes(k)) errs.push(`unknown key: tasks[${i}].${k}`);
+      for (const k of Object.keys(t)) if (!['id', 'title', 'acceptance', 'files', 'dependsOn', 'design', 'tests', 'testCommand'].includes(k)) errs.push(`unknown key: tasks[${i}].${k}`);
       if (typeof t.id !== 'string' || !/^[A-Za-z][\w-]*$/.test(t.id)) errs.push(`tasks[${i}].id must be an identifier like T1`);
       else if (seen.has(t.id)) errs.push(`duplicate task id ${t.id}`);
       else seen.add(t.id);
       if (typeof t.title !== 'string' || !t.title.trim()) errs.push(`tasks[${i}].title must be a non-empty string`);
       if (!strArr(t.acceptance) || !t.acceptance.length) errs.push(`tasks[${i}].acceptance must list at least one criterion`);
       for (const k of ['files', 'dependsOn']) if (t[k] !== undefined && !strArr(t[k])) errs.push(`tasks[${i}].${k} must be a string array`);
+      // G49 (run 20261216-1039-cadc): Before, a task had no design, tests or test command; now all three are optional, and each test path must be matched by an entry of files
+      if (t.design !== undefined && !str(t.design)) errs.push(`tasks[${i}].design must be a non-empty string`);
+      if (t.testCommand !== undefined && !(strArr(t.testCommand) && t.testCommand.length)) errs.push(`tasks[${i}].testCommand must be a non-empty string array`);
+      if (t.tests !== undefined) {
+        if (!strArr(t.tests)) errs.push(`tasks[${i}].tests must be a string array`);
+        else if (!t.tests.every((x) => strArr(t.files) && overlaps([x], t.files))) errs.push(`tasks[${i}].tests must be listed in files`);
+      }
     }
   }
   return errs;

@@ -22,6 +22,7 @@
 | 14 | 실기기에서 AR 프레임 속도 | 점검하지 않음: AR에서 프레임 속도를 재는 테스트는 없고, iPhone과 Android 휴대폰은 쓰지 않음(2026-12-02) | | | |
 | 15 | 실제 Godot으로 테스트와 movie 프레임 점검 | 점검하지 않음: 테스트는 `mis 3d godot`을 가짜 godot으로 실행함(2026-12-03). Godot과 GUT는 설치되어 있지 않음 | | | |
 | 16 | 리뷰어와 critic이 권한 확인 창 없이 자기 리뷰를 기록 | 점검하지 않음: 테스트는 Markdown 리뷰를 담은 기록 명령을 플러그인의 PermissionRequest hook에 주고, hook은 기본 권한 모드에서 이를 허용함(2026-12-07). 실제 세션에서 리뷰어나 critic이 실행한 적은 없음 | | | |
+| 17 | 실제 provider(codex, gemini, opencode, 로컬 모델 서버)와 모델 failover | 점검하지 않음: 테스트는 가짜 codex, gemini, opencode CLI와 가짜 HTTP 서버로 failover를 돌림(2026-12-16). 실제 provider, opencode, 로컬 모델 서버는 쓰지 않음 | | | |
 
 ## 준비
 
@@ -277,3 +278,19 @@ T="$(mktemp -d)"
 4. `mis status --json`은 보낸 에이전트마다 `reviews` 항목을 하나씩, 그 에이전트가 돌려준 숫자와 함께 보여 주며, 세션은 이 리뷰들을 직접 기록하지 않았습니다.
 
 통과: 2부터 4까지가 설명대로 동작합니다.
+
+## 17. 실제 provider와 모델 failover
+
+테스트는 가짜 `codex`, `gemini`, `opencode` CLI와 가짜 HTTP 서버를 쓰므로, 실제 도구가 어떻게 동작하는지는 보여 주지 못합니다. `design`, `tests`, `testCommand`가 있는 task로 된 작은 plan(`skills/run/phases/plan.md`와 같은 형식)을 둔 임시 저장소를 쓰고, 다른 점검과 같은 체크아웃의 `mis`를 실행합니다. 각 단계에서 출력된 것을 표의 행에 적으세요. 실행하지 못한 단계는 행에 이름을 적습니다.
+
+1. codex 플래그: `codex exec --help`에 `--sandbox`, `--skip-git-repo-check`, `--json`이 있습니다. 연결된 worktree(`git worktree add`)에서 `codex exec --sandbox workspace-write --skip-git-repo-check --json "<task>"`이 파일을 쓰고 `token_count` JSON 이벤트를 출력합니다.
+2. gemini 플래그: worktree에서 `gemini --sandbox --yolo --output-format json -p "<task>"`이 macOS(seatbelt)에서 headless로 파일을 고칩니다. quota 오류를 만날 수 있으면 그 문구를 행에 적습니다(runner는 `QUOTA`, `429`, `RESOURCE_EXHAUSTED`, `rate limit`로 알아봄). `~/.gemini/tmp/*/chats`에 무엇이 남는지도 적습니다.
+3. opencode: `mis setup failover --url <u> --model <m> --key -`(키는 stdin) 뒤에, 실제 opencode로 task worktree에서 확인합니다. (a) `--agent`와 `--model` 중 무엇이 우선하는지. (b) variant의 `body.temperature`가 서버까지 가는지(서버의 요청 로그). (c) worktree의 `.opencode/opencode.jsonc`를 읽는지. 읽지 않으면 생성한 설정이 효과가 없습니다. (d) 설정의 `{env:VAR}`가 환경 변수로 바뀌는지. (e) `external_directory` deny가 셸 명령 안에 적힌 경로도 막는지. (f) provider 패키지가 번들인지 내려받는지(내려받으면 안 됨). (g) `--auto`와 `--format json`이 토큰 필드를 출력하는지.
+4. 플러그인 `hooks.json`의 훅에서 `StopFailure`가 `error: 'rate_limit'`로 발동합니다. 실제 한도나 한도에 가까운 구독이 필요합니다. 없으면 다른 시작 조건을 봅니다. Claude 사용량이 95% 이상이면 `Stop` 훅이 runner를 시작합니다(`mis delegate status`에 `"active": true`). guard가 켜져 있으면 runner는 시작되지 않고 `Stop` 훅이 무엇을 실행할지 알려 줍니다.
+5. 설치된 버전의 Codex 세션 로그(`~/.codex/sessions`의 `.jsonl.zst`)에 여전히 `rate_limits`가 있습니다. `mis usage`의 `codex`가 `unknown`이 아니라 퍼센트를 보여 줍니다. 2026-10의 파일 하나에서만 확인했습니다.
+6. 로컬 서버: `mis setup failover --url http://<server>:8000/v1 --model Qwen4-35B-A3B-oQ8e-mtp --key -`(oMLX)가 probe와 smoke 시험 뒤 `"state": "ready"`를 출력하고, `mis doctor`의 `failover` 줄에 `local: ready`가 나옵니다.
+7. 끝까지: 쉬운 task 하나(소스 파일 하나와 테스트 파일 하나)로 실제 run을 하고 `mis delegate run`을 실행합니다. task는 로컬로 가고, worktree에서 `mis check`가 통과한 뒤 합쳐지며, 보고서에 그 task의 `local ✓`가 나옵니다.
+8. 측정: 임시 저장소의 작은 기준 plan에서 기준 task 3개를 골라, 각각 세션의 Claude 구현자로 한 번, `mis delegate <task> --provider local`로 한 번 구현합니다. 로컬 쪽은 역할 방식 세 가지로 각각 반복합니다. 지시만, 역할을 지시에 포함, 역할 md 파일(기본, `agents/mis-implementer.md`)입니다. `mis check` 첫 시도 통과율, 리뷰 지적 수(각각에 1.4.1의 full 리뷰), 재시도와 올림 횟수, 토큰을 비교합니다. 보고서의 위임 표가 자동으로 채우는 부분입니다. 결과는 run의 보고서와 `docs/make-it-ship/g42-measurement.md`(`g45-measurement.md`처럼 로컬 파일)에 적고, 다른 방식이 더 낫다면 기본 역할 방식을 바꿉니다.
+9. tmux 재개: Claude가 한도 중일 때 `mis delegate run --pane %N`(또는 `mis wait auto --pane %N`)이 한도가 풀린 뒤 그 창에 `continue`를 입력합니다.
+
+통과: 1부터 9까지가 설명대로 동작하고, 행에 각 단계가 적으라고 한 것이 들어 있습니다. 점검하지 못한 단계는 행에 이름이 적혀 있습니다.

@@ -6,6 +6,7 @@ Goal: a plan another engineer could execute without asking, stored with `mis pla
 
 1. Map files and responsibilities first; follow existing patterns; one responsibility per file.
 2. Tasks: 1-3 for Quick, 3-7 for Standard/Full. A task is the smallest unit with its own test cycle that a reviewer could reject on its own. Each task has testable acceptance criteria (pass/fail; numbers instead of adjectives) and the files it touches.
+2b. Every task also gets `design` (function-level: files and functions to change, new signatures, existing code to follow as path:line, error handling, the command to run), `tests` (the failing test files, each also in `files`) and `testCommand` (an argv array), and touches one or two files. In a plan document they are `Design:`, `Tests:` and `Test command:` lines under the task. Why: a task with all three can be handed to another model by `mis delegate brief` and its siblings (only when a provider is connected), and every implementer gets the same brief; a task without them stays with Claude.
 3. No placeholders: no "TBD", "add appropriate error handling", "similar to T2". No features, options, abstractions, or dependencies the request did not ask for.
 3b. For a fast run, split the work by file ownership so that tasks in one wave share no file, and gather shared registration edits (command tables, doc lists, the CHANGELOG) into a last small task that depends on the others.
 4. Self-check: every requirement maps to a task; names are consistent across tasks.
@@ -19,7 +20,7 @@ mis plan set - <<'MIS'
   "nonGoals": ["explicitly out of scope"],
   "acceptance": ["overall, testable"],
   "tasks": [
-    {"id": "T1", "title": "...", "acceptance": ["testable criterion"], "files": ["src/x.ts", "test/x.test.ts"]}
+    {"id": "T1", "title": "...", "acceptance": ["testable criterion"], "files": ["src/x.ts", "test/x.test.ts"], "design": "src/x.ts: add parse(s: string): X, follow src/y.ts:12; throw on empty input", "tests": ["test/x.test.ts"], "testCommand": ["node", "--test", "test/x.test.ts"]}
   ],
   "plannedFiles": ["src/**", "test/**"],
   "riskFlags": [],
@@ -63,6 +64,9 @@ When the plan must outlive this session (Full mode, 4+ tasks, the user asks for 
 ### T1: <title>
 Files: src/x.ts, test/x.test.ts
 Depends on: T0
+Design: <files and functions to change, signatures, path:line to follow, errors>
+Tests: test/x.test.ts
+Test command: node --test test/x.test.ts
 - <testable acceptance criterion>
 ## Acceptance criteria
 - <overall, testable>

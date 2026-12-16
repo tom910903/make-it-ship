@@ -28,6 +28,29 @@ function lastAssistantText(path) {
   return '';
 }
 
+/**
+ * G49 (run 20261216-1039-cadc): Before, a Claude limit stop only waited for the user; now the limit hooks start the delegate runner.
+ * StopFailure (rate_limit) and Stop (a saved window at 95 percent or a limit message in the last answer) record the stop and call
+ * startRunner (nothing starts without a connected provider, a ready task or with the guard on). Returns a message for the user, or null.
+ * Fail-open: any error means no handover. The runner module loads only when a trigger fires.
+ */
+async function handover(input, cwd, { stopFailure = false } = {}) {
+  try {
+    const { claudeUsage, recordLimitStop } = await import('./lib/usage.mjs');
+    if (stopFailure) { if (input.error !== 'rate_limit') return null; recordLimitStop(input); }
+    else if (!claudeUsage().limited) {
+      // only Claude Code's own short limit message counts: its first line, not a line of a long answer that talks about limits
+      const msg = String(input.last_assistant_message ?? '');
+      const first = msg.length <= 300 ? msg.split('\n')[0] : '';
+      if (!(await import('./lib/commands-ops.mjs')).parseLimit(first).blocked) return null;
+      recordLimitStop({ ...input, last_assistant_message: first });
+    }
+    if (!claudeUsage().limited) return null;
+    const r = (await import('./lib/commands-delegate.mjs')).startRunner(cwd, { why: stopFailure ? 'limit-stop' : 'stop', pane: process.env.TMUX_PANE });
+    return /guard/.test(r.skipped ?? '') ? 'Claude is at its usage limit and tasks are ready for another provider; the guard is on, so nothing started. Run: mis delegate run --detach' : null;
+  } catch { return null; }
+}
+
 /** claude-mem-style observation of one tool use (config memory.observe, default on); the same record twice in a row is kept once.
  *  Returns the key it recorded: the caller saves it as lastObs (G32: observe never writes to sess). */
 async function observe(input, sess) {
@@ -155,6 +178,7 @@ const handlers = {
   async Stop(input) {
     const cwd = input.cwd || process.cwd();
     startSummarizer(input);
+    const handed = await handover(input, cwd);
     try { (await import('./lib/memory.mjs')).extractRemember(typeof input.last_assistant_message === 'string' ? input.last_assistant_message : lastAssistantText(input.transcript_path), cwd); } catch { /* best effort */ }
     const { loopForSession, writeLoop, endLoop, loopDecision, freshEvidence } = await import('./lib/loop.mjs');
     const loop = loopForSession(cwd, input.session_id);
@@ -191,8 +215,11 @@ const handlers = {
     const s = input.stop_hook_active === true ? null : T.simplifyDecision(globalConfig(), sess);
     if (s) { updateSession(input.session_id, (x) => { x.simplified = s.key; }); return { decision: 'block', reason: s.reason }; }
     const pct = contextPercent(input.transcript_path);
-    return pct >= 75 ? { systemMessage: `Context is about ${pct}% full. Consider /compact or a fresh session; run state is kept (mis status / /make-it-ship:resume).` } : null;
+    const warn = pct >= 75 ? `Context is about ${pct}% full. Consider /compact or a fresh session; run state is kept (mis status / /make-it-ship:resume).` : null;
+    return warn || handed ? { systemMessage: [warn, handed].filter(Boolean).join('\n') } : null;
   },
+  /** G49: a turn that ended on an API error; its output and exit code are ignored by Claude Code. */
+  async StopFailure(input) { await handover(input, input.cwd || process.cwd(), { stopFailure: true }); return null; },
   async PostToolUse(input) {
     const { matchingRules, isTestCommand, EDIT_REMINDER_EVERY } = await import('./lib/posttool.mjs');
     const T = await import('./lib/tracking.mjs');

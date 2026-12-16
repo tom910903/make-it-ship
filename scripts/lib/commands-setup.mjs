@@ -9,7 +9,9 @@ import { randomBytes } from 'node:crypto';
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { claudeDir, globalConfig, guardOn, homeDir, planApprovalOn, readHome, writeHome } from './home.mjs';
+import { claudeDir, globalConfig, guardOn, homeDir, planApprovalOn, readHome, readSecret, writeHome, writeSecret } from './home.mjs';
+import { connected } from './failover.mjs';
+import { isLoopback, localStatus, probeLocal, smoke, writeOpencodeHome } from './opencode.mjs';
 import { applyChanges, claudeJsonPath, diffText, isOurStatusLine, KNOWN_MCP, mcpRegistrations, planSetup, PLUGIN_ROOT, statusLineCommand } from './install.mjs';
 import { installKind, pluginUpdatesCheck, pluginVersion, updateCheck, upgradeCommands } from './update.mjs';
 import { detectConfig, doctor as baseDoctor, writeConfig } from './setup.mjs';
@@ -67,12 +69,79 @@ function setupQuestions([v, ...rest]) {
   return { questions: planApprovalOn() ? 'on' : 'off', status, detail };
 }
 
+const FAILOVER_PROVIDERS = ['codex', 'gemini', 'local'];
+
+/** G49 (run 20261216-1039-cadc): mis setup failover [--order a,b,c] [--url u] [--model m] [--key -] [--off]; writes at once like the guard's.
+ *  The key is read from stdin only (never argv) and stored in the home at 0600; the opencode home is written, then the server is probed and smoke-tested. */
+async function setupFailover(args) {
+  const val = (f) => {
+    const eq = args.find((a) => a.startsWith(`${f}=`));
+    if (eq !== undefined) return eq.slice(f.length + 1);
+    const i = args.indexOf(f); if (i < 0) return undefined; if (args[i + 1] === undefined) fail(`${f} needs a value`); return args[i + 1];
+  };
+  const set = (k, v) => config(['set', k, JSON.stringify(v)]);
+  const out = { warnings: [] };
+  const order = val('--order');
+  if (order !== undefined) {
+    const o = order.split(',');
+    if (o.some((p) => !FAILOVER_PROVIDERS.includes(p)) || new Set(o).size !== o.length) fail(`--order takes a unique subset of ${FAILOVER_PROVIDERS.join(', ')} (got "${order}")`);
+    set('failover.order', o);
+  }
+  if (args.includes('--off')) {
+    set('failover.local.url', null); set('failover.local.model', null); writeSecret('failover.local.key', null);
+    out.local = { state: 'off', reason: 'switched off' };
+  } else {
+    const url = val('--url'), model = val('--model'), keyArg = val('--key');
+    if (keyArg !== undefined && keyArg !== '-') fail('--key takes - (the key is read from stdin, never from the command line)');
+    if (url !== undefined) set('failover.local.url', url);
+    if (model !== undefined) set('failover.local.model', model);
+    if (keyArg) writeSecret('failover.local.key', readFileSync(0, 'utf8').trim());
+    if (url !== undefined || model !== undefined || keyArg) {
+      const l = globalConfig().failover?.local ?? {}, key = readSecret('failover.local.key');
+      out.local = { url: l.url ?? null, model: l.model ?? null, key: key ? 'stored (0600)' : 'none' };
+      if (key && /^http:/.test(l.url ?? '') && !isLoopback(l.url)) {
+        const w = `the key would be sent to ${l.url} over plain http; use https`;
+        out.warnings.push(w);
+        process.stderr.write(`warning: ${w}\n`); // before the probe and smoke requests that carry it
+      }
+      if (!l.url || !l.model) Object.assign(out.local, { state: 'off', reason: 'set both --url and --model' });
+      else if (!onPath('opencode')) Object.assign(out.local, { state: 'off', reason: 'opencode is not on PATH (nothing is installed)' });
+      else {
+        writeOpencodeHome({ url: l.url, model: l.model });
+        const p = await probeLocal({ url: l.url, model: l.model, key });
+        if (!p.ok) {
+          writeHome('opencode/verified.json', { url: l.url, model: l.model, ok: false, reason: `probe failed at ${p.step}: ${p.detail}` }); // an older pass must not count
+          Object.assign(out.local, { state: 'off', reason: `probe failed at ${p.step}: ${p.detail}` });
+        }
+        else {
+          const s = smoke({ url: l.url, model: l.model, key });
+          Object.assign(out.local, s.ok ? { state: 'ready' } : { state: 'off', reason: `smoke failed: ${s.reason}` });
+        }
+      }
+    }
+  }
+  out.order = globalConfig().failover?.order ?? FAILOVER_PROVIDERS;
+  return out;
+}
+
+/** G49: one line per provider for mis doctor; no network (the last smoke result stands for the local server). */
+function failoverCheck() {
+  const have = connected({ which: onPath, local: false });
+  const l = localStatus();
+  const v = l.verified;
+  const reason = !l.url || !l.model ? 'not configured (mis setup failover --url --model)' : !l.opencode ? 'opencode is not on PATH (nothing is installed)'
+    : !v || v.url !== l.url || v.model !== l.model ? 'not verified (mis setup failover)' : !v.ok ? `smoke failed: ${v.reason}` : null;
+  const states = [...['codex', 'gemini'].map((n) => `${n}: ${have.includes(n) ? 'connected' : 'not connected'}`), `local: ${reason ? `off (${reason})` : 'ready'}`];
+  return { name: 'failover', status: 'ok', detail: `order ${(globalConfig().failover?.order ?? FAILOVER_PROVIDERS).join(' > ')}; ${states.join('; ')}` };
+}
+
 function setup(args, cwd) {
+  if (args[0] === 'failover') return setupFailover(args.slice(1));
   if (args[0] === 'team') return setupTeam(args.slice(1), cwd);
   if (args[0] === 'routing') return setupRouting(args, cwd);
   if (args[0] === 'guard') return setupGuard(args.slice(1));
   if (args[0] === 'questions' || args[0] === 'plan-approval') return setupQuestions(args.slice(1));
-  if (args[0] !== undefined && !args[0].startsWith('--')) fail('usage: mis setup [--write] | setup team [--write] | setup routing [--write] | setup guard [on|off] | setup questions [on|off]');
+  if (args[0] !== undefined && !args[0].startsWith('--')) fail('usage: mis setup [--write] | setup team [--write] | setup routing [--write] | setup guard [on|off] | setup questions [on|off] | setup failover [--order a,b,c] [--url u] [--model m] [--key -] [--off]');
   const { changes, review } = planSetup();
   const reviewNote = review.length ? 'These lines refer to plugins Make It Ship replaces; edit them by hand if they no longer apply.' : undefined;
   if (!args.includes('--write') && !args.includes('--apply')) {
@@ -222,6 +291,7 @@ async function doctor(args, cwd) {
   r.checks.push(stateCheck(cwd));
   r.checks.push(guardCheck());
   r.checks.push(questionsCheck());
+  r.checks.push(failoverCheck());
   const agents = AGENTS.filter(onPath); // PATH presence only: never run another model's CLI
   r.checks.push({ name: 'coding-agents', status: 'ok', detail: agents.length ? `on PATH: ${agents.join(', ')}` : 'none on PATH' });
   const put = (c) => { const i = r.checks.findIndex((x) => x.name === c.name); if (i >= 0) r.checks[i] = c; else r.checks.push(c); };
@@ -309,6 +379,10 @@ export const CONFIG_KEYS = {
   guard: { check: (v) => v === 'on' || v === 'off', sensitive: true, doc: 'on or off (default off): on, the guard asks you before risky actions; off, it asks nothing but mis approve plan while questions is on, and the denies stay (mis setup guard on|off sets it too)' },
   // G41 (run 20261202-0757-da3c): questions replaces planApproval (on by default, G21); config set writes questions for either name
   questions: { check: (v) => v === 'on' || v === 'off', doc: 'on or off (default off): on, the agent asks you where a phase says to ask and mis approve plan asks even with the guard off; off, the agent takes the recommended default and records it, and mis approve plan runs with no question while the guard is off (mis setup questions on|off sets it too)' },
+  // G49 (run 20261216-1039-cadc): the failover settings of mis setup failover; the local API key is not here (secrets.json at 0600)
+  'failover.order': { check: (v) => Array.isArray(v) && v.length > 0 && v.every((p) => FAILOVER_PROVIDERS.includes(p)) && new Set(v).size === v.length, sensitive: true, doc: 'providers a limited task is handed to, in order: a unique subset of codex, gemini, local (default all three; mis setup failover --order sets it)' },
+  'failover.local.url': { check: (v) => v === null || (typeof v === 'string' && /^https?:\/\//.test(v)), sensitive: true, doc: 'base URL of the local OpenAI-compatible server (for example http://127.0.0.1:1234/v1); contacted by mis setup failover and by handed tasks' },
+  'failover.local.model': { check: (v) => v === null || (typeof v === 'string' && v.length > 0 && !/[\x00-\x1f\x7f]|---/.test(v)), doc: 'model name the local server serves' },
   planApproval: { check: (v) => v === 'on' || v === 'off', doc: 'on or off: the old name of questions; setting it sets questions (as mis setup plan-approval on|off does), and a planApproval written by an earlier version counts only while questions is not set' },
 };
 

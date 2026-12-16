@@ -19,7 +19,7 @@ export function changedManifests(cwd, baseCommit, tree, manifests) {
 
 // G3 (run 20261201-1556-f925): 3D in the change, which the verdict refuses under a plan without "3d": true. JS and TS source is not read.
 const EXT_3D = ['glb', 'gltf', 'usdz', 'usd', 'usda', 'usdc', 'fbx', 'obj', 'blend'];
-const DEP_FILES = ['package.json', '*.gradle', '*.gradle.kts', 'libs.versions.toml', '*.swift'];
+export const DEP_FILES = ['package.json', '*.gradle', '*.gradle.kts', 'libs.versions.toml', '*.swift'];
 const NPM_3D = /"(three|@react-three\/[^"]+|@google\/model-viewer)"\s*:/g; // a key: @types/three and three-stdlib are other names
 const GROUP_3D = /(?<![\w.])(io\.github\.sceneview|com\.google\.android\.filament|com\.google\.ar)(?=[:.'"])/g;
 const SWIFT_3D = /\bimport\s+(?:\w+\s+)?(RealityKit|SceneKit|ARKit)\b/g;
@@ -52,3 +52,7 @@ export function changed3d(cwd, baseCommit, tree) {
   // split the verdict reason and the report; quotes and non-ASCII names stay as they are
   return [...files, ...deps].map((n) => (/[\x00-\x1f\x7f]/.test(n) ? JSON.stringify(n) : n));
 }
+
+// G49 (run 20261216-1039-cadc): Before, UI_FILE lived in commands.mjs; now deps.mjs exports it too, so failover.mjs can read it without
+// importing commands.mjs (commands.mjs switches to this import in a later task)
+export const UI_FILE = /\.(html?|css|scss|sass|less|jsx|tsx|vue|svelte|astro|xaml|kt|dart|swift)$|(^|\/)res\/layout[^/]*\/[^/]+\.xml$/i;

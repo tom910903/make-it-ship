@@ -1392,7 +1392,8 @@ function externalMis(mis, dir = '.', openai = undefined, env = []) {
   if (!mis) return allow;
   // M9 r2 N7: assignments in front of the command can change where data goes (a tunnel command, a proxy, another home)
   const envNote = env.length ? ` [env: ${list(env)}]` : '';
-  const e = EXTERNAL_MIS.find(hit(mis));
+  // G49 (run 20261216-1039-cadc): Before, no mis delegate form asked; now every one but brief, status and providers does (run, ready and a task id hand a task to another model), so a literal prefix cannot list them
+  const e = mis[0] === 'delegate' && !['brief', 'status', 'providers'].includes(mis[1]) ? [, `mis delegate ${mis[1] ?? ''} hands a task and its repository content to another model service (codex/gemini/opencode CLI); company policy may forbid it`] : EXTERNAL_MIS.find(hit(mis));
   if (e) return ask(`${e[1]}${detail(mis, dir, openai, env)}${envNote} — data leaves this machine; needs your approval`);
   const l = APPROVAL_MIS.find(hit(mis));
   return l ? ask(`${l[1]}${detail(mis, dir, openai, env)}${envNote} — needs your approval`) : allow;
@@ -1657,7 +1658,7 @@ function outsideRepoMis(m) {
 // a test keeps the two equal). Any other key, including an unknown or variable one, asks.
 export const NON_SENSITIVE_CONFIG = ['style.default', 'keywords.disabled', 'subagentMatcher', 'statusLine.preset', 'statusLine.add', 'statusLine.remove', 'statusLine.items', 'update.check', 'maintenance.retainDays',
   'telemetry.enabled', 'simplifier.enabled', 'simplifier.maxFiles', 'loop.max', 'loop.stallLimit', 'parallel.max', 'proactive', 'memory.observe', 'memory.importClaudeMem', 'memory.context', 'memory.contextObservations', 'memory.contextMaxChars',
-  'questions', 'planApproval']; // G21, G41: switching them off asks through their own rule in lastingChange
+  'questions', 'planApproval', 'failover.local.model']; // G49: the model name is only a name; G21, G41: switching them off asks through their own rule in lastingChange
 // No prototype, so only own keys are looked up (G19, run 20261120-1436-15e6): `claude toString add` threw there
 const CLAUDE_CHANGES = { __proto__: null, mcp: ['add', 'add-json', 'add-from-claude-desktop', 'remove', 'reset-project-choices'], plugin: ['install', 'i', 'uninstall', 'remove', 'update', 'enable', 'disable'],
   'plugin marketplace': ['add', 'remove', 'rm', 'update'], config: ['set', 'add', 'remove'] };
@@ -1932,6 +1933,8 @@ function lastingChange(ws, m, xargs, redirects, dir, ctx) {
       // G13: any guard value but the exact word on asks (mis setup guard alone only prints it): once it is off, no later question reaches you
       if ((sub === 'config' && a === 'set' && m[2] === 'guard' && m[3] !== 'on') || (sub === 'setup' && a === 'guard' && m[2] !== undefined && m[2] !== 'on')) return 'this turns the guard off (any value but on does): from then on nothing asks before risky actions, only the denies stay';
       if (sub === 'config' && a === 'set' && m[2] !== 'guard' && !NON_SENSITIVE_CONFIG.includes(m[2])) return `mis config set ${m[2] ?? ''} stores a command or URL that Make It Ship runs or contacts later (or a key the guard cannot check)`;
+      // G49 (run 20261216-1039-cadc): Before, setup failover was not listed; now its URL, key and order flags ask like the sensitive config keys they write
+      if (sub === 'setup' && a === 'failover' && m.some((w) => /^--(?:url|key|order)(?:=|$)/.test(w))) return 'mis setup failover --url, --key or --order stores a URL, a key or a provider order that Make It Ship contacts or follows later (the failover config keys are sensitive)';
       if (sub === 'telemetry' && a === 'endpoint' && m[2] !== undefined) return 'mis telemetry endpoint sets the URL that usage events are uploaded to';
       if (sub === 'skill' && ['add', 'edit'].includes(a) && (has('--scope=user') || m.some((w, i) => w === '--scope' && m[i + 1] === 'user'))) return 'a user-scope skill is offered in every repository\'s prompts as an instruction to follow';
       if (sub === 'skill' && a === 'trust' && !has('--remove')) return 'mis skill trust lets this repository\'s .make-it-ship/skills be followed as instructions';

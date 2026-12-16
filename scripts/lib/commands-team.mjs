@@ -51,14 +51,15 @@ export function requireTmux(alt = 'run the team with Claude Code subagents (Agen
 const teamTmux = (team, ...a) => spawnSync('tmux', 'socket' in team ? [...(team.socket ? ['-L', team.socket] : []), ...a] : tmuxArgs(a), { encoding: 'utf8' });
 export const attachHint = (s) => `tmux ${process.env.MIS_TMUX_SOCKET ? `-L ${process.env.MIS_TMUX_SOCKET} ` : ''}attach -t ${s}`;
 
-/** Keep `.worktrees/` out of `git status` (local exclude, never a tracked .gitignore change). */
-export function excludeWorktrees(root) {
+/** Keep `.worktrees/` (or another entry) out of `git status` (local exclude, never a tracked .gitignore change). */
+// G49 (run 20261216-1039-cadc): Before, only `.worktrees/` could be excluded; now `entry` also takes `.opencode/`
+export function excludeWorktrees(root, entry = '.worktrees/') {
   // O1 (run 20261207-1645-6974): Before, the common dir was read here directly, so mis session create wrote another repository's exclude
   // and added its worktree there through a commondir or .git file pointing at it; now stateRoot's check stops it first, naming the pointer
   const exclude = join(dirname(stateRoot(root)), 'info', 'exclude');
   mkdirSync(join(exclude, '..'), { recursive: true });
   const cur = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-  if (!cur.split('\n').includes('.worktrees/')) writeFileSync(exclude, `${cur ? cur.replace(/\n?$/, '\n') : ''}.worktrees/\n`);
+  if (!cur.split('\n').includes(entry)) writeFileSync(exclude, `${cur ? cur.replace(/\n?$/, '\n') : ''}${entry}\n`);
 }
 
 // ---------------------------------------------------------------- team: shared task list

@@ -23,6 +23,7 @@
     "debt",
     "debug",
     "decision",
+    "delegate",
     "deploy",
     "design",
     "design-board",
@@ -92,6 +93,7 @@
     "uninstall",
     "update-check",
     "upgrade",
+    "usage",
     "verdict",
     "version",
     "version-bump",
@@ -227,6 +229,7 @@
     "SessionEnd",
     "SessionStart",
     "Stop",
+    "StopFailure",
     "SubagentStart",
     "SubagentStop",
     "UserPromptSubmit"

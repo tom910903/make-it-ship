@@ -8,6 +8,8 @@
 //                    block with the seven-item proposal ("3d": true); a ## 3D section in neither form is missing
 // ## Tasks           ### T1: title, then bullets = acceptance criteria;
 //                    optional `Files: a, b` and `Depends on: T1` lines   (required, each task needs a bullet)
+//                    G49: optional `Tests: a, b` (each also in Files), `Test command: node --test x.mjs` (split on whitespace, no shell)
+//                    and `Design: text` lines (consecutive ones join with newlines)
 // ## Acceptance criteria   bullets                       (required)
 // ## Verification    bullets with the commands to run    (required)
 
@@ -37,7 +39,13 @@ export function parsePlanDoc(md) {
     if (!t) continue;
     const f = line.match(/^\s*files?\s*:\s*(.+)$/i);
     const d = line.match(/^\s*depends on\s*:\s*(.+)$/i);
+    const ts = line.match(/^\s*tests?\s*:\s*(.+)$/i);
+    const tc = line.match(/^\s*test command\s*:\s*(.+)$/i);
+    const ds = line.match(/^\s*design\s*:\s*(.+?)\s*$/i);
     if (f) t.files = list(f[1]);
+    else if (ts) t.tests = list(ts[1]);
+    else if (tc) t.testCommand = tc[1].trim().split(/\s+/);
+    else if (ds) t.design = t.design === undefined ? ds[1] : `${t.design}\n${ds[1]}`;
     else if (d) t.dependsOn = list(d[1]);
     else t.acceptance.push(...bullets([line]));
   }
