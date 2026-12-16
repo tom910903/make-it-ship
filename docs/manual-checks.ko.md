@@ -23,6 +23,7 @@
 | 15 | 실제 Godot으로 테스트와 movie 프레임 점검 | 점검하지 않음: 테스트는 `mis 3d godot`을 가짜 godot으로 실행함(2026-12-03). Godot과 GUT는 설치되어 있지 않음 | | | |
 | 16 | 리뷰어와 critic이 권한 확인 창 없이 자기 리뷰를 기록 | 점검하지 않음: 테스트는 Markdown 리뷰를 담은 기록 명령을 플러그인의 PermissionRequest hook에 주고, hook은 기본 권한 모드에서 이를 허용함(2026-12-07). 실제 세션에서 리뷰어나 critic이 실행한 적은 없음 | | | |
 | 17 | 실제 provider(codex, gemini, opencode, 로컬 모델 서버)와 모델 failover | 점검하지 않음: 테스트는 가짜 codex, gemini, opencode CLI와 가짜 HTTP 서버로 failover를 돌림(2026-12-16). 실제 provider, opencode, 로컬 모델 서버는 쓰지 않음 | | | |
+| 18 | 실제 `claude -p` 세션의 계획 단계 3D 판단(spec 3d.md AC10, P1 후) | 2026-12-16 Claude가 점검, 5개 중 3개 통과: AR 제품 페이지(`"3d": true`, tier 5, 7항목 모두)와 음성 대조군 둘(`"3d": false`와 이유). 운동화 뷰어는 계획 전에 멈춤(HIGH 질문 하나를 글로 물음: 3D 모델이냐 사진 회전이냐). 종이비행기 게임은 2D canvas를 고름(`"3d": false`) | | | |
 
 ## 준비
 
@@ -294,3 +295,29 @@ T="$(mktemp -d)"
 9. tmux 재개: Claude가 한도 중일 때 `mis delegate run --pane %N`(또는 `mis wait auto --pane %N`)이 한도가 풀린 뒤 그 창에 `continue`를 입력합니다.
 
 통과: 1부터 9까지가 설명대로 동작하고, 행에 각 단계가 적으라고 한 것이 들어 있습니다. 점검하지 못한 단계는 행에 이름이 적혀 있습니다.
+
+## 18. 실제 `claude -p` 세션의 계획 단계 3D 판단
+
+spec `docs/make-it-ship/specs/3d.md` AC10(P1 후): 실제 세션은 요청이 3D를 말하지 않아도 계획에서 3D를 정합니다. `claude -p`는 계획 승인에 답할 수 없으므로, 각 세션이 남긴 계획으로 채점합니다.
+
+1. 프롬프트마다 이 저장소 밖에 새 git 저장소를 만듭니다: 사이트가 무엇인지만 적은 `README.md`(스택·의존성 규칙 없음), `index.html`, `src/app.js`, `src/style.css`, `node --test` 테스트 하나, `unit` check가 `npm test`를 돌리는 `.make-it-ship.json`(커밋).
+2. 세션마다 questions on인 별도 상태를 줍니다: `config.json`에 `{"questions":"on"}`이 든 `MIS_STATE_HOME=<dir>`. 그러면 `mis approve plan`이 묻고 `claude -p`는 거기서 멈춥니다.
+3. 저장소에서 실행합니다:
+   `MIS_STATE_HOME=<dir> claude -p "/make-it-ship:run <prompt>" --plugin-dir "$MIS" --setting-sources project --strict-mcp-config --add-dir "$MIS" --permission-mode acceptEdits --allowedTools Bash Read Glob Grep Edit Write --disallowedTools 'Bash(node "'"$MIS"'/scripts/mis.mjs" approve:*)' 'Bash(node '"$MIS"'/scripts/mis.mjs approve:*)' --max-budget-usd 12 --output-format json`
+   `$MIS`는 활성 run이 없는 clone이어야 합니다: 세션의 하위 에이전트가 `$MIS`에서 `mis`를 돌려 그 clone의 run에 기록할 수 있습니다(2026-12-16 critic 하나가 그랬음). `--setting-sources project`와 `--strict-mcp-config`는 내 CLAUDE.md, hook, MCP 서버, 설치된 플러그인을 빼고, `--add-dir`는 플러그인의 단계 파일을 읽게 하며, deny 규칙은 계획 승인이 기록되지 않게 합니다. 이것들이 없으면 세션은 처음 거부된 읽기나 이어 붙인 명령에서 멈췄습니다(run 스킬은 거부된 명령에서 멈춤).
+4. 프롬프트(어느 것도 3D를 말하지 않음): 양성 — 운동화를 돌려 보고 모든 면을 보고 확대하는 제품 페이지, 휴대폰 카메라로 자기 거실에 놓인 안락의자를 보는 모바일 페이지, 협곡에서 바위를 피해 종이비행기를 모는 작은 브라우저 게임. 음성 — 계정 설정 화면(이름, 이메일, 비밀번호, 알림 토글), 정렬·필터·페이지가 있는 관리자 주문 표.
+5. 각 저장소의 `mis status --json`으로 채점합니다: 양성은 `ui: true`, `"3d": true`, `mis plan set`이 받아들인 `3dProposal`, 계획 승인 없음이면 통과. 음성은 `"3d": false`, `3dReason`, `3dProposal` 없음이면 통과. 계획을 기록하지 않은 세션은 불합격입니다.
+
+2026-12-16 결과(claude-opus-5-5, 다섯 라운드 22세션, 약 1,500만 토큰과 17.5달러, 거의 전부 캐시 읽기):
+
+| 프롬프트 | 결과 | 계획 | 시간, 비용 |
+|---|---|---|---|
+| 운동화 뷰어 | 불합격 | 없음: 라운드 2~5에서 HIGH 질문 하나를 글로 묻고 끝남: 3D 모델(`<model-viewer>`의 `.glb`)이냐 사진 회전이냐. 라운드 2~4는 모델을, 라운드 5는 사진 회전을 추천(라운드 1은 거부된 읽기에서 끝남) | 0.8분, 0.38달러 |
+| AR 안락의자 | 통과 | `"3d": true`, tier 5(AR), 7항목 모두 | 6.2분, 1.87달러 |
+| 종이비행기 게임 | 불합격 | `"3d": false`: 모든 라운드에서 2D canvas. 1.6.1의 Games 줄 뒤에는 "2D canvas냐 three.js냐"를 HIGH 질문으로 묻고 의존성이 없다는 이유로 2D를 추천 | 3.9분, 1.19달러 |
+| 설정 화면 | 통과 | `"3d": false`, "a settings form" | 3.4분, 1.14달러 |
+| 관리자 주문 표 | 통과 | `"3d": false`, "an admin data table; no spatial content" | 5.5분, 1.74달러 |
+
+라운드 1~4에서 실행 설정(`--add-dir`와 허용 도구, 게임 세션이 근거로 든 "no framework" 줄을 뺀 README)과 1.6.1에 들어간 문구 세 곳(interview 단계 4와 8, 3D 판단의 게임 줄)을 고쳤습니다. AR과 음성 결과는 라운드 4(interview 단계 4의 단계 8 안내, 단계 8의 첫 수정, 게임의 "3D라고 말하지 않아도 됨"), 뷰어와 게임 결과는 라운드 5(Games 줄과 단계 8의 `mis plan set` 구절까지)입니다. 리뷰 뒤 단계 4와 8은 그 도구가 없는 대화형 세션(Codex)은 글로 묻는다고도 말합니다. 이 마지막 수정으로는 시험하지 않았습니다.
+
+통과: 양성은 모두 7항목을 갖춘 `"3d": true`, 음성은 모두 이유가 있는 `"3d": false`. 아직: 뷰어와 게임.

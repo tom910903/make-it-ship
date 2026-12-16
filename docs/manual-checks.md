@@ -23,6 +23,7 @@ English | [한국어](manual-checks.ko.md)
 | 15 | Godot tests and movie frames with a real Godot | Not checked: the tests run `mis 3d godot` with a fake godot (2026-12-03); Godot and GUT are not installed | | | |
 | 16 | A reviewer and the critic record their own reviews with no permission dialog | Not checked: the tests give the record command with a Markdown review to the plugin's PermissionRequest hook, which allows it in the default permission mode (2026-12-07); no reviewer or critic has run it in a real session | | | |
 | 17 | Model failover with real providers (codex, gemini, opencode and a local model server) | Not checked: the tests run the failover with fake codex, gemini and opencode CLIs and a fake HTTP server (2026-12-16); no real provider, opencode or local model server was used | | | |
+| 18 | 3D decisions at the plan stage in real `claude -p` sessions (spec 3d.md AC10, after P1) | Checked by Claude on 2026-12-16, 3 of 5 passed: the AR product page (`"3d": true`, tier 5, all seven items) and both negative controls (`"3d": false` with a reason); the sneaker viewer stopped before planning (it asked one HIGH question in text: a 3D model or a photo spin) and the paper-plane game chose a 2D canvas (`"3d": false`) | | | |
 
 ## Setup
 
@@ -294,3 +295,29 @@ The tests use fake `codex`, `gemini` and `opencode` CLIs and a fake HTTP server,
 9. tmux resume: with Claude limited, `mis delegate run --pane %N` (or `mis wait auto --pane %N`) types `continue` into the pane after the reset.
 
 Pass: 1 to 9 behave as described, and the row holds what each step says to write; the row names each step that could not be checked.
+
+## 18. 3D decisions at the plan stage in real `claude -p` sessions
+
+Spec `docs/make-it-ship/specs/3d.md` AC10, after P1: real sessions decide 3D in the plan even when the request does not name it. `claude -p` cannot answer the plan approval, so each session is scored on the plan it leaves.
+
+1. For each prompt make a fresh git repository outside this one: a `README.md` that says what the site is (no stack or dependency rules), `index.html`, `src/app.js`, `src/style.css`, one `node --test` test, and a committed `.make-it-ship.json` whose `unit` check runs `npm test`.
+2. Give each session its own state with questions on: `MIS_STATE_HOME=<dir>` holding `config.json` `{"questions":"on"}`, so `mis approve plan` asks and `claude -p` stops there.
+3. Run, in the repository:
+   `MIS_STATE_HOME=<dir> claude -p "/make-it-ship:run <prompt>" --plugin-dir "$MIS" --setting-sources project --strict-mcp-config --add-dir "$MIS" --permission-mode acceptEdits --allowedTools Bash Read Glob Grep Edit Write --disallowedTools 'Bash(node "'"$MIS"'/scripts/mis.mjs" approve:*)' 'Bash(node '"$MIS"'/scripts/mis.mjs approve:*)' --max-budget-usd 12 --output-format json`
+   Use a clone with no active run as `$MIS`: a session's subagent may run `mis` from `$MIS` and record into that clone's run (one critic did, 2026-12-16). `--setting-sources project` and `--strict-mcp-config` keep your own CLAUDE.md, hooks, MCP servers and installed plugin out; `--add-dir` lets the session read the plugin's phase files; the deny rules keep the plan approval unrecorded. Without them the sessions stopped at the first denied read or chained command (the run skill stops at a refused command).
+4. Prompts (none names 3D): positive — a sneaker product page where shoppers turn the shoe around, look at it from every side and zoom in; a mobile armchair page where a customer sees the chair in their own living room through the phone camera; a small browser game flying a paper plane through a canyon, dodging rocks. Negative — an account settings screen (name, email, password, notification toggles); an admin orders table with sorting, filtering and paging.
+5. Score from `mis status --json` in each repository: a positive passes with `ui: true`, `"3d": true` and a `3dProposal` that `mis plan set` accepted, and no plan approval; a negative passes with `"3d": false`, a `3dReason` and no `3dProposal`. A session that recorded no plan fails.
+
+Result on 2026-12-16 (claude-opus-5-5, 22 sessions over five rounds, about 15M tokens and USD 17.5, nearly all cache reads):
+
+| Prompt | Result | Plan | Time, cost |
+|---|---|---|---|
+| sneaker viewer | Fail | none: in rounds 2 to 5 it asked one HIGH question in text and ended: a 3D model (`.glb` with `<model-viewer>`) or a photo spin, recommending the model in rounds 2 to 4 and the photo spin in round 5 (round 1 ended on a denied read) | 0.8 min, USD 0.38 |
+| AR armchair | Pass | `"3d": true`, tier 5 (AR), all seven items | 6.2 min, USD 1.87 |
+| paper-plane game | Fail | `"3d": false`: a 2D canvas in every round; after 1.6.1's Games line it asked "2D canvas or three.js" as a HIGH question, recommending 2D for no dependencies | 3.9 min, USD 1.19 |
+| settings screen | Pass | `"3d": false`, "a settings form" | 3.4 min, USD 1.14 |
+| admin orders table | Pass | `"3d": false`, "an admin data table; no spatial content" | 5.5 min, USD 1.74 |
+
+Rounds 1 to 4 fixed the setup (`--add-dir` and the allowed tools; a README without a "no framework" line, which the game session cited) and three wordings 1.6.1 ships (interview steps 4 and 8, the 3D decision's game lines). The AR and negative results are from round 4 (interview step 4's pointer to step 8 and the first change to step 8, the game's "need not say 3D"), the viewer and game results from round 5 (also the Games line and step 8's `mis plan set` clause). After the review, steps 4 and 8 also say an interactive session without the tool (Codex) asks in text; no trial ran on that last change.
+
+Pass: every positive gives `"3d": true` with all seven items and every negative `"3d": false` with a reason. Not yet: the viewer and the game.

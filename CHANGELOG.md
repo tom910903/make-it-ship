@@ -2,6 +2,11 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head; `v1.4.0`: the commit after the one that set the version, which fixed the release CI).
 
+## 1.6.1 — 2026-12-16
+- The 3D spec's plan-stage trials (AC10, after P1) ran in real `claude -p` sessions in synthetic repositories, recorded as manual check 18: 3 of 5 passed (the AR product page with `"3d": true` at tier 5 and all seven items, and both negative controls with `"3d": false` and a reason); the sneaker viewer stopped before planning and the paper-plane game chose a 2D canvas.
+- The interview phase tells a non-interactive session (as in `claude -p`, which has no AskUserQuestion tool and ends with its reply) to ask nothing, leave HIGH items open and plan anyway (`mis plan set` takes a plan with open questions), so it stops at the approval gate; an interactive session without the tool (Codex) asks in text. The sneaker viewer trial still asked before planning.
+- The 3D decision says a request for a game is enough for 3D (it need not say 3D), and a game request gets 3D, level 4 on the web or 6 native, unless it asks for a flat or 2D look, as the 3D spec's game section says.
+
 ## 1.6.0 — 2026-12-16
 - Model failover: when Claude's usage runs out, or a task is easy, a run hands implementation tasks to another coding agent you have connected (`codex`, `gemini`, or a local OpenAI-compatible model through `opencode`). Review, the report and the verdict stay with Claude: only `mis check` makes evidence and only `mis verdict` decides, and the main session's model is never switched. A connected provider counts as consent with no setting and no question; with none connected nothing changes. See the reference's "Model failover" section.
   - Triggers: Claude's 5-hour or weekly usage at 95% or more (read from the saved status line input) or a limit message as the last reply, and an easy task (no risk flag, at most two files with a test file among them, no screen, dependency or config file), which goes to local first.

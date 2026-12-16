@@ -1332,16 +1332,20 @@ test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it change
   assert.ok(cfg('docs/reference.ko.md').includes('`parallel.max`(`a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once`)'), 'ko: parallel.max in the config line');
 });
 
-test('README.md and README.ko.md name fast mode and say version 1.6.0, package.json and plugin.json are 1.6.0 and CHANGELOG.md keeps the 1.5.0 entry below 1.6.0 and 1.5.1', () => {
+test('README.md and README.ko.md name fast mode and say version 1.6.1, package.json and plugin.json are 1.6.1 and CHANGELOG.md keeps the 1.5.0 entry below 1.6.1, 1.6.0 and 1.5.1', () => {
   const read = (f) => readFileSync(join(ROOT, f), 'utf8');
   assert.ok(read('README.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.md names fast mode');
   assert.ok(read('README.ko.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.ko.md names fast mode');
-  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.6.0](https://img.shields.io/badge/version-1.6.0-blue)'), `${f}: the badge`);
-  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.6.0', f); // G49 (run 20261216-1039-cadc): Before, 1.5.1; now 1.6.0
+  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.6.1](https://img.shields.io/badge/version-1.6.1-blue)'), `${f}: the badge`);
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.6.1', f); // G50 (run 20261216-1638-5d66): Before, 1.6.0; now 1.6.1
   const log = read('CHANGELOG.md'), i = log.indexOf('## 1.5.0 — 2026-12-15\n');
   const j = log.indexOf('## 1.5.1 — 2026-12-16\n');
   assert.ok(log.indexOf('## 1.6.0 — 2026-12-16\n') > 0 && log.indexOf('## 1.6.0 — 2026-12-16\n') < j && j < i, 'the 1.6.0 entry is on top, above 1.5.1');
   const f = log.slice(log.indexOf('## 1.6.0 — 2026-12-16\n'), j);
+  const k = log.indexOf('## 1.6.1 — 2026-12-16\n'); // G50: the plan-stage trials
+  assert.ok(k > 0 && k < log.indexOf('## 1.6.0 — 2026-12-16\n'), 'the 1.6.1 entry is on top, above 1.6.0');
+  const g = log.slice(k, log.indexOf('## 1.6.0 — 2026-12-16\n'));
+  for (const s of ['`claude -p`', 'manual check 18', 'AskUserQuestion']) assert.ok(g.includes(s), `the 1.6.1 entry says ${s}`);
   for (const s of ['`mis setup failover`', '`mis delegate`', '`mis usage`', '`StopFailure`', '`Stop`', 'manual check 17', 'Gemini']) assert.ok(f.includes(s), `the 1.6.0 entry says ${s}`);
   for (const r of ['README.md', 'README.ko.md']) assert.ok(read(r).split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis setup failover`')), `${r} names model failover`);
   assert.ok(i > 0 && i < log.indexOf('## 1.4.2 — 2026-12-11'), 'the 1.5.0 entry is above 1.4.2');
