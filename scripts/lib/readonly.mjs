@@ -137,7 +137,7 @@ const guardAllows = (command, cwd, root, runs) =>
 // G41 (run 20261202-0757-da3c, decision 4): this plugin's own mis commands that classify() allows in and out of a run.
 const SAFE = new Set(['status', 'verdict', 'report', 'check', 'task', 'review add', 'plan set', 'plan check', 'mode set', 'interview add',
   'interview resolve', 'note', 'decision add', 'decision search', 'start', 'resume', 'goal list', 'goal add', 'goal done', 'doctor', 'version',
-  'help', 'loop status', 'qa detect', 'parallel plan', 'learn list', 'learn search', 'worktree add', 'worktree merge', 'worktree unwip', 'bench', 'ship']);
+  'help', 'loop status', 'qa detect', 'parallel plan', 'learn list', 'learn search', 'worktree add', 'worktree merge', 'worktree unwip', 'bench', 'ship', 'tokens']);
 // These exact argv only while questions and the guard both read off; classify() asks for them in a run, so only out of one counts.
 const GATES = [['approve', 'plan'], ['approve', 'config'], ['init', '--write']].map((a) => JSON.stringify(a));
 // Subcommands mis reads a file argument of: every word after them (after its kind for note, whose dep takes text) is checked.

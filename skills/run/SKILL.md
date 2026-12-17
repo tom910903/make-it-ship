@@ -1,6 +1,6 @@
 ---
 name: run
-description: Make It Ship main entry. Use when the user asks to build, add, or fix something from an idea, a requirements .md file, a plan document, or an issue in the current git repo and wants it planned, implemented, actually tested, reviewed, and reported with evidence (VERIFIED/PARTIAL/BLOCKED/FAILED). Also design-only work (design system, mockups, variants, diagrams), charts from data, visual documents (markdown with diagrams and charts → HTML/PDF), slide decks, and generating docs for existing code.
+description: Main entry. Use when the user asks to build, add or fix something from an idea, .md requirements, plan or issue: planned, implemented, tested, reviewed, reported with evidence (VERIFIED/PARTIAL/BLOCKED/FAILED). Also design-only work, mockups, diagrams, charts, HTML/PDF docs, slide decks, docs.
 ---
 
 # Make It Ship — run

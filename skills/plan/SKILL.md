@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Make It Ship planning without building - turns a request, idea or spec into a written implementation plan (docs/make-it-ship/plans/<slug>.md) with tasks, acceptance criteria and verification commands, checked by mis plan check, and executable later with mis start --plan. Use when the user asks for a plan, an implementation plan, writing-plans, or wants to plan now and build later; also for multi-goal work (ultragoal).
+description: Planning without building: turn a request, idea or spec into docs/make-it-ship/plans/<slug>.md with tasks, acceptance criteria and checks (mis plan check), run later with mis start --plan. Also writing-plans, ultragoal.
 ---
 
 # Make It Ship — plan (no code changes)

@@ -1,6 +1,6 @@
 ---
 name: status
-description: Show the current Make It Ship run - phase, tasks, required checks (PASS/FAIL/STALE/BLOCKED/MISSING), reviews, open questions, decisions needed, and the current verdict. Also the code health dashboard (weighted check score and trend) and the shortcut debt ledger on request.
+description: Show the current run: phase, tasks, required checks (PASS/FAIL/STALE/BLOCKED/MISSING), reviews, open questions, verdict. Also the code health dashboard and shortcut debt ledger.
 ---
 
 Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" status` in the repository and show the output to the user as-is (it is already formatted). Then, in one or two lines, say what the next step is and whether the user must decide anything. If there is no active run, say so and offer `/make-it-ship:run`.

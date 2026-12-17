@@ -1,6 +1,6 @@
 ---
 name: ops
-description: Make It Ship operations helpers (absorbs OMC omc wait and omc mission-board, gstack landing-report and gstack-detach). Read-only workspace snapshots (mission board, ship queue and version claims), waiting until a time and resuming, and running long jobs detached so they survive the session.
+description: Operations helpers (omc wait, omc mission-board, gstack landing-report, gstack-detach): read-only mission board, ship queue and version claims; wait until a time and resume; run long jobs detached.
 ---
 
 # Make It Ship — operations

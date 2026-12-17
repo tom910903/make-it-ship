@@ -2,6 +2,12 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head; `v1.4.0`: the commit after the one that set the version, which fixed the release CI).
 
+## 1.8.0 — 2026-12-17
+- `mis tokens` (`--session`, `--run`, `--project`, `--until`) measures token use from the local Claude Code transcripts: input 1, cache write 1.25 (5 min) or 2 (1 h), cache read 0.1, output 5, the advisor apart. It reads only local files, sends nothing and runs without a prompt. Over 11 runs the audit measured: the Standard runs of 1.5.0 and later average 16.9M weighted tokens, against 68.9M for runs L, M and N (1.4.0) and 38M for G47's 22 runs; per agent the implementers fell from about 4.9M to 0.18M. The main session is now the largest item (42.6%), so starting the next task after `/compact` or `/clear` saves the most.
+- `mis status --counts` prints only the fields the record checks read (runId, state, mode, planHash, baseCommit, reviews, interviewAnswered, notes, decisions), under 4 KB; the evidence rules are unchanged.
+- The skill descriptions are shorter: names plus descriptions total at most 8,000 characters (they were 14,447), the size of Claude Code's whole skill list on a 200k-context model (about 1% of the context window), so far fewer of them are cut there; other installed skills share that budget; a test pins it.
+- Three tests that failed only under heavy CPU load (the pre-push secret scan deadline, `mis detach --timeout`, the browse local-only exfiltration run) were probed under load 31 to 224, three tries each; none failed again, so they were left unchanged and no new waits were added.
+
 ## 1.7.0 — 2026-12-17
 - A ui plan in Standard and Full needs a design review (the new read-only `design-reviewer` agent, `mis review add design`); without it the verdict is `PARTIAL`. It judges the rendered screens against DESIGN.md, the chosen variant and the acceptance criteria.
 - Plans carry `flows`: the 1 to 5 main user flows taken from the acceptance criteria (`"<id> (<surface>): <steps>"`), or `["none: <why>"]` for a change with no user-facing behavior (refused with `ui: true`). `mis approve plan` refuses a Standard or Full plan that needs flows and has none; the approval and the report show them.

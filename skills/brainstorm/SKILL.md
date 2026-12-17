@@ -1,6 +1,6 @@
 ---
 name: brainstorm
-description: Make It Ship brainstorming on its own (Superpowers brainstorming) - explores an open design for a new feature or component one question at a time, compares 2-3 approaches with tradeoffs, confirms the design section by section and writes it to docs/make-it-ship/specs/<slug>-design.md; can hand the result on as a slide deck (mis slides, HTML and PDF). Use for "brainstorm", "let's explore options", "브레인스토밍". Writes only documents, never code; for office hours or a spec use /make-it-ship:interview.
+description: Brainstorming (Superpowers brainstorming, "브레인스토밍", "let's explore options"): explore a design one question at a time, compare 2-3 approaches, write docs/make-it-ship/specs/<slug>-design.md. Never code.
 ---
 
 Run the brainstorming mode of the interview phase standalone.

@@ -1,6 +1,6 @@
 ---
 name: review
-description: Make It Ship code review on its own - read-only spec-compliance and quality reviews of the current changes (correctness, safety, tests, unneeded code or dependencies), each with blocking/major counts. Also report-only audits of the whole repository: audit (ponytail-audit), cso (security, secrets in git history), devex (time to first hello world), slop review (ai-slop-cleaner review mode).
+description: Code review: read-only spec-compliance and quality reviews of current changes, with blocking/major counts. Also repo-wide audits: audit (ponytail-audit), cso (security), devex, slop review (ai-slop-cleaner).
 ---
 
 Run the review phase standalone on the current working-tree changes.

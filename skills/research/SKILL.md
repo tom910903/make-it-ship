@@ -1,6 +1,6 @@
 ---
 name: research
-description: Make It Ship research loops (absorbs OMC sciomc, scientist, autoresearch, self-improve and the omc autoresearch shim). Parallel scientist subagents with tagged evidence (mis research), a single-mission improvement loop with a strict evaluator contract and max runtime (mis autoresearch), and self-improvement that only proposes process/skill changes until the user approves them.
+description: Research loops (sciomc, scientist, autoresearch, self-improve, omc autoresearch): parallel scientist subagents with tagged evidence, a single-mission improvement loop with a strict evaluator, self-improvement that only proposes changes until the user approves them.
 ---
 
 # Make It Ship — research loops

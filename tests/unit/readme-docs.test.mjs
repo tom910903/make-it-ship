@@ -1322,9 +1322,10 @@ test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it change
       '빠른 run의 충돌은 먼저 충돌한 파일과 함께 그 worktree로 보낸 `make-it-ship:implementer`에게 가고, 그다음 세션에게 갑니다.'],
   ];
   for (const [e, k] of says) { assert.ok(en.includes(e), `en: ${e}`); assert.ok(ko.includes(k), `ko: ${k}`); }
+  for (const f of ['docs/reference.md', 'docs/reference.ko.md']) for (const s of ['mis tokens', 'mis status --counts', '8,000']) assert.ok(read(f).includes(s), `${f}: ${s}`); // G52
   const mis = (f) => { const t = read(f), i = t.indexOf('\n- **`mis` commands without prompts:**') < 0 ? t.indexOf('\n- **묻지 않는 `mis` 명령:**') : t.indexOf('\n- **`mis` commands without prompts:**'); return t.slice(i + 1, t.indexOf('\n- ', i + 1)); };
   const [men, mko] = [mis('docs/reference.md'), mis('docs/reference.ko.md')];
-  assert.ok(men.includes('`worktree add`, `worktree merge`, `worktree unwip`, `bench` and `ship`') && mko.includes('`worktree add`, `worktree merge`, `worktree unwip`, `bench`, `ship`'), 'worktree unwip in the approved list');
+  assert.ok(men.includes('`worktree add`, `worktree merge`, `worktree unwip`, `bench`, `tokens` and `ship`') && mko.includes('`worktree add`, `worktree merge`, `worktree unwip`, `bench`, `tokens`, `ship`'), 'worktree unwip in the approved list');
   assert.ok(men.includes('`mis worktree unwip` is approved too (it moves this checkout\'s branch and index, nothing is pushed), and a fast `mis worktree add` also runs the `pre-commit`, `prepare-commit-msg`, `commit-msg` and `post-commit` hooks without a dialog.'), 'en: unwip and the four commit hooks');
   assert.ok(mko.includes('`mis worktree unwip`도 허용합니다(이 checkout의 브랜치와 index만 옮기며 push하지 않음). 빠른 `mis worktree add`는 `pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit` 훅도 확인 창 없이 실행합니다.'), 'ko: unwip and the four commit hooks');
   const cfg = (f) => read(f).split('\n').find((l) => l.startsWith('- `mis config get [key]`'));
@@ -1332,19 +1333,22 @@ test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it change
   assert.ok(cfg('docs/reference.ko.md').includes('`parallel.max`(`a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once`)'), 'ko: parallel.max in the config line');
 });
 
-test('README.md and README.ko.md name fast mode and say version 1.7.0, package.json and plugin.json are 1.7.0 and CHANGELOG.md keeps the 1.5.0 entry below 1.7.0, 1.6.1, 1.6.0 and 1.5.1', () => {
+test('README.md and README.ko.md name fast mode and say version 1.8.0, package.json and plugin.json are 1.8.0 and CHANGELOG.md keeps the 1.5.0 entry below 1.8.0, 1.7.0, 1.6.1, 1.6.0 and 1.5.1', () => {
   const read = (f) => readFileSync(join(ROOT, f), 'utf8');
   assert.ok(read('README.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.md names fast mode');
   assert.ok(read('README.ko.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.ko.md names fast mode');
-  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.7.0](https://img.shields.io/badge/version-1.7.0-blue)'), `${f}: the badge`);
-  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.7.0', f); // G51 (run 20261217-0807-8858): Before, 1.6.1; now 1.7.0
+  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.8.0](https://img.shields.io/badge/version-1.8.0-blue)'), `${f}: the badge`);
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.8.0', f); // G52 (run 20261217-1524-d498): Before, 1.7.0; now 1.8.0
   const log = read('CHANGELOG.md'), i = log.indexOf('## 1.5.0 — 2026-12-15\n');
   const j = log.indexOf('## 1.5.1 — 2026-12-16\n');
   assert.ok(log.indexOf('## 1.6.0 — 2026-12-16\n') > 0 && log.indexOf('## 1.6.0 — 2026-12-16\n') < j && j < i, 'the 1.6.0 entry is on top, above 1.5.1');
   const f = log.slice(log.indexOf('## 1.6.0 — 2026-12-16\n'), j);
   const k = log.indexOf('## 1.6.1 — 2026-12-16\n'); // G50: the plan-stage trials
+  const k8 = log.indexOf('## 1.8.0 — 2026-12-17\n'); // G52: mis tokens, status --counts, short skill descriptions, test waits
   const k7 = log.indexOf('## 1.7.0 — 2026-12-17\n'); // G51: the design review, flows, qa-flow, MIS_SHOTS
-  assert.ok(k7 > 0 && k7 < k, 'the 1.7.0 entry is on top, above 1.6.1');
+  assert.ok(k8 > 0 && k8 < k7, 'the 1.8.0 entry is on top, above 1.7.0');
+  for (const s of ['`mis tokens`', '`mis status --counts`', 'skill descriptions', 'left unchanged', '16.9M', '68.9M', '38M']) assert.ok(log.slice(k8, k7).includes(s), `the 1.8.0 entry says ${s}`);
+  assert.ok(k7 > 0 && k7 < k, 'the 1.7.0 entry is on top of 1.6.1');
   for (const s of ['design review', 'flows', '`qa-flow`', '`MIS_SHOTS`']) assert.ok(log.slice(k7, k).includes(s), `the 1.7.0 entry says ${s}`);
   for (const r of ['README.md', 'README.ko.md']) assert.ok(read(r).includes('`design-reviewer`') && !/21 subagents|서브에이전트 21개/.test(read(r)), `${r} lists design-reviewer in 22 subagents`);
   assert.ok(read('adapters/codex/AGENTS.md').includes('`design-reviewer`'), 'AGENTS.md lists design-reviewer');

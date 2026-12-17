@@ -1,6 +1,6 @@
 ---
 name: help
-description: Make It Ship quick help (absorbs Ponytail ponytail-help, ponytail-gain and OMC omc info, omc capabilities) - lists every mis command by group, skill, agent, keyword (including the ralph prefix rule), style level, MCP tool and hook, generated from the code; also versions and counts (mis info), the capabilities lockfile (mis capabilities) and measured results (mis gain). Use for "help", "how do I use make it ship", "what commands are there", "what does it save", "gain", "capabilities".
+description: Quick help (ponytail-help, ponytail-gain, omc info, omc capabilities): lists mis commands, skills, agents, keywords, style levels, MCP tools, hooks; mis info, capabilities, gain. Use for "help", "gain", "capabilities".
 ---
 
 Here `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }` (define it in the same Bash call). Prefer the full form: this plugin's PermissionRequest hook approves its own mis commands without a dialog only as one full `node "<absolute path>/scripts/mis.mjs" <args>` command, so the function form brings the dialog each time.

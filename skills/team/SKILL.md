@@ -1,6 +1,6 @@
 ---
 name: team
-description: Make It Ship team pipeline (absorbs OMC team and omc-teams) - N workers on a shared task list through plan, exec, verify, fix with a bounded fix loop and mis evidence. Workers are Claude Code subagents or tmux worker processes (`mis team`). Use only when the user explicitly asks for a team (/make-it-ship:team, "omc-teams", "N:claude workers"); never because the word "team" appears in a request.
+description: Team pipeline (omc team, omc-teams): N workers on a shared task list through plan, exec, verify, fix, as subagents or tmux workers. Only when the user explicitly asks for a team ("N:claude workers"), never for the word "team" alone.
 ---
 
 # Make It Ship — team

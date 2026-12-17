@@ -1,6 +1,6 @@
 ---
 name: pair-agent
-description: Make It Ship pair-agent (absorbs gstack pair-agent) - let another AI agent drive this workspace's built-in browser through a token-protected endpoint, on this machine (--local) or through a tunnel (ngrok). With the guard on, starting asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation; stop closes the tunnel and the port.
+description: Pair-agent (gstack pair-agent): let another AI agent drive this workspace's built-in browser through a token-protected endpoint, locally (--local) or through an ngrok tunnel. Starting needs the user's ask.
 ---
 
 # Make It Ship — pair agent

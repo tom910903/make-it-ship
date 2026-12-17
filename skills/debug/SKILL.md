@@ -1,6 +1,6 @@
 ---
 name: debug
-description: Make It Ship root-cause debugging on its own - reproduce, trace, test one hypothesis at a time (competing hypotheses in parallel tracer agents when several fit), record the root cause, then fix test-first. Use for a failing test, a bug report, or unexpected behavior; a trace that reveals a requirements gap feeds the interview (deep-dive).
+description: Root-cause debugging for a failing test, bug report or unexpected behavior: reproduce, trace, test one hypothesis at a time (parallel tracer agents), record the root cause, fix test-first.
 ---
 
 Run the debug phase standalone.

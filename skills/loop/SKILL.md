@@ -1,6 +1,6 @@
 ---
 name: loop
-description: Make It Ship persistent mode (ralph/autopilot) - keeps working on a task until the run is reported with verdict VERIFIED, the run waits for the user (a block, or a plan-approval gate that refuses), or the iteration limit is hit. Use when the user says ralph, "don't stop", "keep going until it works", or "must complete"; ralphthon (hackathon) runs interview, loop, then harden.
+description: Persistent mode (ralph, autopilot, ralphthon): keeps working until the run is reported with verdict VERIFIED, the run waits for the user, or the iteration limit is hit. Use for "don't stop", "must complete".
 ---
 
 1. Start the loop: `node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" loop start "<the task in one line>"`. When the user gives a limit, pass it as `--max N` before the task; without it the loop gets the `loop.max` setting (default 20). If a loop is already active, show `mis loop status` and ask whether to continue it or cancel it; with questions off, continue it (the default, by the run skill's **Questions** rule); a new request that is not part of it is taken up when the loop ends, and you say so in one line.

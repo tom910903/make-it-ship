@@ -1,6 +1,6 @@
 ---
 name: ship
-description: Make It Ship release preparation - docs and changelog, version bump (VERSION, package.json, CHANGELOG) with a v<version> PR title, diff scope and solo/team repo mode, a secret scan before push, a PR draft and release checklist from the verified run; finishing a branch (merge, PR, keep, discard) and tagging also work without a run, with the user's approval for any push, PR or tag.
+description: Release preparation: docs, changelog, version bump with a v<version> PR title, diff scope, secret scan before push, PR draft, release checklist; also finish a branch (merge, PR, keep, discard) and tag. Pushes need approval.
 ---
 
 Run the ship phase standalone. `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }` (define it in the same Bash call, or type the full `node` command; not a variable: `M="node …"; $M` fails in zsh). Prefer the full form: this plugin's PermissionRequest hook approves its own mis commands without a dialog only as one full `node "<absolute path>/scripts/mis.mjs" <args>` command, so the function form brings the dialog each time.

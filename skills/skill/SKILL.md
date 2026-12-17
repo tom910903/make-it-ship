@@ -1,6 +1,6 @@
 ---
 name: skill
-description: Make It Ship learned-skill manager (absorbs OMC skill) - list, search, add, edit, remove and lint learned skills in the project (.make-it-ship/skills) or user (~/.make-it-ship/skills) location. Use when the user wants to see, find, change, delete or check their learned or custom skills.
+description: Learned-skill manager (omc skill): list, search, add, edit, remove and lint learned skills in the project (.make-it-ship/skills) or user (~/.make-it-ship/skills) location.
 ---
 
 # Make It Ship — skill (learned skill manager)

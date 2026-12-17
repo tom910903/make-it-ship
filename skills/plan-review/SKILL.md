@@ -1,6 +1,6 @@
 ---
 name: plan-review
-description: Make It Ship plan review on its own - the read-only critic challenges a plan or design doc (claims checked against code, pre-mortem, gaps, testability); on request also the CEO, design, developer-experience (DX) and engineering lenses (plan-ceo-review, plan-design-review, plan-devex-review, plan-eng-review) or autoplan, which runs all four with logged auto-decisions.
+description: Plan review: the read-only critic challenges a plan or design doc (claims vs code, pre-mortem, gaps, testability); on request CEO, design, DX and eng lenses (plan-ceo-review, plan-eng-review, ...) or autoplan.
 ---
 
 Run the plan-critique phase standalone.

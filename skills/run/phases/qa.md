@@ -17,7 +17,7 @@ Real-use verification beyond unit tests. Standard when a user-facing surface cha
    - `snapshot -D` to confirm an action changed the page;
    - `responsive <prefix>` for 375/768/1280.
 
-   Save screenshots under `docs/make-it-ship/<runId>/screens/` (the run id from `mis status --json`; that folder is outside the tree hash, so writing them never makes evidence stale) as evidence, Read them to show the user, and turn each confirmed bug into a scenario in the qa script. For logins with CAPTCHA or MFA, use `mis browse handoff` / `resume`.
+   Save screenshots under `docs/make-it-ship/<runId>/screens/` (the run id from `mis status --counts`; that folder is outside the tree hash, so writing them never makes evidence stale) as evidence, Read them to show the user, and turn each confirmed bug into a scenario in the qa script. For logins with CAPTCHA or MFA, use `mis browse handoff` / `resume`.
 7. **Report-only mode** (gstack qa-only): when the user asks only for a QA report, do steps 1, 2 and 6 and change no files. Report each finding with:
    - its severity (critical/high/medium/low);
    - repro steps;

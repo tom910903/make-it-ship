@@ -1,6 +1,6 @@
 ---
 name: retro
-description: Make It Ship retrospective and project memory - machine-counted metrics from past runs and git history (commits, hotspots, per-author activity, reviewer hit rates), a few evidence-based habits, and durable learnings and decisions: search, distill notes into proposals, decision log with supersede, union merge for shared ledgers.
+description: Retrospective and project memory: machine-counted metrics from past runs and git history (commits, hotspots, reviewer hit rates), habits, learnings, decision log, search and distill notes.
 ---
 
 Run the retro/learn phase standalone. `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }` (define it in the same Bash call, or type the full `node` command; not a variable: `M="node …"; $M` fails in zsh). Prefer the full form: this plugin's PermissionRequest hook approves its own mis commands without a dialog only as one full `node "<absolute path>/scripts/mis.mjs" <args>` command, so the function form brings the dialog each time.

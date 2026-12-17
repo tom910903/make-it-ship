@@ -1,6 +1,6 @@
 ---
 name: writer-memory
-description: Make It Ship writer memory (absorbs OMC writer-memory) - a story bible for fiction writers kept in .make-it-ship/writer-memory/memory.json - characters, relationships with their evolution, scenes, themes and world rules, with query, export and automatic backups. Use when the user writes fiction and wants characters and scenes remembered.
+description: Writer memory (omc writer-memory): a story bible for fiction writers in .make-it-ship/writer-memory/memory.json (characters, relationships, scenes, themes, world rules), with query, export and backups.
 ---
 
 # Make It Ship — writer memory

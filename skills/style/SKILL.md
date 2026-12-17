@@ -1,6 +1,6 @@
 ---
 name: style
-description: Set the Make It Ship always-on coding style level - off, lite, full (default) or ultra (smallest complete change, reuse first, no speculative code). Use when the user asks for a level, says "be lazy", "simplest solution", "yagni", "normal mode", or "ponytail <level>".
+description: Set the always-on coding style level: off, lite, full (default) or ultra. Use for "be lazy", "simplest solution", "yagni", "normal mode", "ponytail <level>".
 argument-hint: "[off|lite|full|ultra] | default <level>"
 ---
 

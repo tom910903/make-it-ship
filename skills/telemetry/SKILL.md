@@ -1,6 +1,6 @@
 ---
 name: telemetry
-description: Make It Ship usage telemetry and analytics (absorbs gstack telemetry preamble, gstack-telemetry-log, gstack-telemetry-sync, gstack-analytics, community and security dashboards). Off by default; when the user turns it on, skill runs are recorded in a local JSONL file only. Uploading to an endpoint the user sets asks the user when the guard is on; with the guard off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
+description: Usage telemetry and analytics (gstack telemetry, gstack-analytics): off by default; when on, skill runs are logged to a local JSONL file only. Uploading to an endpoint the user sets needs their ask.
 ---
 
 # Make It Ship — telemetry

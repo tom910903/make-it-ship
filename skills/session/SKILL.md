@@ -1,6 +1,6 @@
 ---
 name: session
-description: Make It Ship project session manager (psm, absorbs OMC project-session-manager and Superpowers using-git-worktrees) - an isolated git worktree (and optional tmux session) per issue, pull request review, or feature, outside a Make It Ship run, with a baseline run of the quick checks. Use when the user asks to start work on an issue/PR/feature in its own worktree, says psm, or wants to list or clean up such sessions.
+description: Project session manager (psm, project-session-manager, using-git-worktrees): an isolated git worktree and optional tmux session per issue, PR review or feature, outside a run. Use to start, list or clean up sessions.
 ---
 
 # Make It Ship — session (psm)

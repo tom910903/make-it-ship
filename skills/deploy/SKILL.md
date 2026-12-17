@@ -1,6 +1,6 @@
 ---
 name: deploy
-description: Make It Ship deploy (absorbs gstack setup-deploy, land-and-deploy, canary). Detect the platform and save deploy commands after the user confirms, merge and deploy with a health check, and watch the live site with browser canary checks against a baseline. With the guard on, every deploy step and canary run asks the user first; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
+description: Deploy (gstack setup-deploy, land-and-deploy, canary): detect the platform, save deploy commands, merge and deploy with a health check, canary-watch the live site. Steps need the user's ask.
 ---
 
 # Make It Ship — deploy

@@ -1,6 +1,6 @@
 ---
 name: gbrain
-description: Make It Ship gbrain integration, core flow (absorbs gstack setup-gbrain, sync-gbrain and the gstack-brain/gbrain helpers). Detect gbrain, initialize a local brain, set per-remote trust, queue and sync artifacts to a private git repo, ingest wiki pages and reports, query, restore and uninstall. Needs the user's gbrain CLI; with the guard on, writes and pushes ask the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
+description: gbrain integration (gstack setup-gbrain, sync-gbrain): detect gbrain, init a local brain, set per-remote trust, sync artifacts to a private git repo, ingest, query, restore. Pushes need the user's ask.
 ---
 
 # Make It Ship — gbrain

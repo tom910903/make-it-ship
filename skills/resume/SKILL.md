@@ -1,6 +1,6 @@
 ---
 name: resume
-description: Resume interrupted work - a Make It Ship run after a crash, closed session, block, or failure (re-checks what changed, which evidence went stale, what is still open), or, outside a run, a saved working context (branch, notes, uncommitted files) with a warning when the branch differs. Also save context before stopping, and find recent Claude Code sessions across all projects.
+description: Resume interrupted work: a Make It Ship run after a crash, closed session, block, or failure (re-checks stale evidence), or outside a run a saved working context (branch, notes, files). Also save context and find recent Claude Code sessions.
 ---
 
 Absorbs: gstack context-restore/context-save · OMC cancel, notepad, state.

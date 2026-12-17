@@ -1,6 +1,6 @@
 ---
 name: browse
-description: Make It Ship built-in browser - drive a real headless Chrome from Bash (mis browse) to QA web pages, take screenshots, check console/network/performance, compare screenshots, scrape page data into reusable browser skills, import your browser's cookies for a site (asks first when the guard is on) and open a visible Chrome with a side panel; no Playwright needed.
+description: Built-in headless Chrome (mis browse): QA web pages, screenshots, console/network/performance, compare screenshots, scrape page data, import cookies (needs the user's ask). No Playwright.
 ---
 
 `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }` (define it in the same Bash call, or type the full `node` command; not a variable: `M="node …"; $M` fails in zsh). Prefer the full form: this plugin's PermissionRequest hook approves its own mis commands without a dialog only as one full `node "<absolute path>/scripts/mis.mjs" <args>` command, so the function form brings the dialog each time. Absorbs gstack browse (and the browser parts of qa, qa-only, design-review, benchmark, make-pdf, scrape, skillify, setup-browser-cookies, connect-chrome/open-gstack-browser) and OMC visual-verdict.

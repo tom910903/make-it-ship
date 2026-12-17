@@ -1,6 +1,6 @@
 ---
 name: hud
-description: Set up the Make It Ship status line (HUD) - pick a preset (minimal, focused, full) and turn parts on or off by group with live previews, no part names needed; or add, remove, reorder and reset parts directly. Use when the user asks to change, configure, simplify or reset the HUD or status line, or asks what it can show.
+description: Set up the status line (HUD): pick a preset (minimal, focused, full), toggle parts by group with live previews, or add, remove, reorder, reset parts.
 argument-hint: "[preset <minimal|focused|full> | add|remove <part...> | set <part...> | reset]"
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: reference
-description: Make It Ship reference for delegation and orchestration (absorbs OMC omc-reference) - agent catalog, MCP tools, keyword triggers and hooks read live from the code, plus where the team pipeline, routing and commit rules live. Load before delegating to agents, using the mis MCP tools, orchestrating a team or committing.
+description: Delegation and orchestration reference (omc-reference): agent catalog, MCP tools, keyword triggers, hooks, routing and commit rules. Load before delegating or committing.
 ---
 
 Here `mis` = the shell function `mis() { node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" "$@"; }` (define it in the same Bash call). Prefer the full form: this plugin's PermissionRequest hook approves its own mis commands without a dialog only as one full `node "<absolute path>/scripts/mis.mjs" <args>` command, so the function form brings the dialog each time. The lists below come from `mis help`, which reads the code; do not rely on a list from memory.

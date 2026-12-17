@@ -1,6 +1,6 @@
 ---
 name: writing-skills
-description: Make It Ship skill authoring, test-first (absorbs Superpowers writing-skills, its subagent testing method and render-graphs) - write a learned skill only after watching a subagent fail a scenario without it, then prove the subagent passes with it (mis skill test) and that it lints. Use when creating or editing a skill and you need evidence it actually changes behavior.
+description: Skill authoring, test-first (Superpowers writing-skills, render-graphs): write a learned skill only after watching a subagent fail without it, then prove it passes (mis skill test) and lints. Use when creating a skill.
 ---
 
 # Make It Ship — writing skills (TDD for skills)

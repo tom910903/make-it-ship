@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Install, diagnose, update or remove Make It Ship - routes setup, doctor, MCP server setup, config, update and uninstall requests. Use when the user says setup, install, doctor, something is broken with the plugin, add an MCP server, update/upgrade, uninstall, or migrate from oh-my-claudecode/Superpowers/Ponytail/gstack.
+description: Install, diagnose, update or remove Make It Ship: setup, doctor, MCP server setup, config, update, uninstall, migrate from oh-my-claudecode/Superpowers/Ponytail/gstack.
 ---
 
 Run every command as `node "${CLAUDE_PLUGIN_ROOT}/scripts/mis.mjs" <command>`. Anything that edits files outside the repository is dry by default: show the user what it prints, and run the executing form only after they agree (the guard asks again when it is on; with it off it runs with no question).

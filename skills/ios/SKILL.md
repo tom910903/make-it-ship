@@ -1,6 +1,6 @@
 ---
 name: ios
-description: Make It Ship iOS on real devices (absorbs gstack ios-qa, ios-fix, ios-design-review, ios-sync, gstack-ios-qa-daemon, gstack-ios-qa-mint). Device QA, fix and visual review loops through the DEBUG-only bridge; template sync with a diff; a loopback relay to the device, with a tailnet listener and tokens only after the user agrees.
+description: iOS on real devices (gstack ios-qa, ios-fix, ios-design-review, ios-sync): device QA, fix and visual review loops through the DEBUG-only bridge, template sync, loopback relay to the device.
 ---
 
 # Make It Ship — iOS devices

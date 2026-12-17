@@ -1,6 +1,6 @@
 ---
 name: design-images
-description: Make It Ship AI design mockups (absorbs gstack design/ binary and the AI-variant part of design-shotgun) - generate, explore variants, iterate on feedback, evolve a screenshot, and compare them on a board in design/variants/. Uses the user's OpenAI API key; the brief and images are sent to OpenAI; with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
+description: AI design mockups (gstack design, design-shotgun): generate, explore variants, iterate, compare on a board in design/variants/. Sends the brief to OpenAI: only when asked.
 ---
 
 # Make It Ship — design images

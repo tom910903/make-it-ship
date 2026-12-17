@@ -47,6 +47,7 @@ import { filterQuestions } from './questions.mjs';
 import { gitMetrics, renderGitRetro } from './retro.mjs';
 import { listLearnings, distillLearnings } from './learn.mjs';
 import { modelCommands, probeModels } from './commands-models.mjs';
+import { tokenCommands } from './tokens.mjs';
 import { researchCommands, approveProposal } from './commands-research.mjs';
 import { opsCommands } from './commands-ops.mjs';
 import { iosExtra } from './commands-ios.mjs';
@@ -698,6 +699,13 @@ function verdictCmd(args, cwd) {
 function status(args, cwd) {
   const run = requireRun(cwd);
   if (args.includes('--json')) return { state: run.state };
+  // G52 (run 20261217-1524-d498): Before, the record checks read the whole state (every review's text path and counts, the plan); now they read this summary
+  if (args.includes('--counts')) {
+    const s = run.state;
+    return { runId: s.runId, state: s.state, mode: s.mode, planHash: s.planHash, baseCommit: s.baseCommit,
+      reviews: { total: s.reviews.length, last: s.reviews.slice(-8).map(({ kind, blocking, major, planHash, treeHash, at }) => ({ kind, blocking, major, planHash, treeHash, at })) },
+      interviewAnswered: s.interview.filter((q) => q.answer).length, notes: s.notes.length, decisions: flowCommands.decision(['search', '--all'], cwd).decisions.length };
+  }
   return renderStatus(run.state, { ...verdictContext(run, cwd), guardOn: guardOn(), planApprovalOn: planApprovalOn(), parallelMax: parallelMax() });
 }
 
@@ -1261,6 +1269,6 @@ function init(args, cwd) {
 export const commandGroups = { core: { init, start, plan, mode, interview, approve, review, task, check, verdict: verdictCmd, status, report, note, resume, parallel, worktree, qa, ship, retro, learn, 'second-opinion': secondOpinion, bench, ios, android, block, cancel, layout: layoutCommand },
   always: alwaysCommands, browse: browseCommands, team: teamCommands, setup: setupCommands, skill: skillCommands, tty: ttyCommands, flow: flowCommands, models: modelCommands,
   research: researchCommands, ops: opsCommands, telemetry: telemetryCommands, gbrain: gbrainCommands, design: designCommands, pair: pairCommands, help: helpCommands,
-  '3d': threeDCommands, delegate: delegateCommands };
+  '3d': threeDCommands, delegate: delegateCommands, tokens: tokenCommands };
 export const commands = Object.assign({}, ...Object.values(commandGroups));
 export { requiredChecks };

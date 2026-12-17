@@ -1,6 +1,6 @@
 ---
 name: android
-description: Make It Ship Android devices and emulators over adb (iOS-family equivalent, no in-app bridge). Device detection where emulators never count as device verification; screen, UI tree and input control; a loopback QA relay, with a tailnet listener and tokens only after the user agrees.
+description: Android devices and emulators over adb: device detection, screen/UI tree/input control, loopback QA relay. Emulators never count as device verification.
 ---
 
 # Make It Ship — Android devices and emulators

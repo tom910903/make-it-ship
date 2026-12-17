@@ -1,6 +1,6 @@
 ---
 name: ask
-description: Make It Ship other-model advisors (absorbs OMC ask, ccg, omc interop; gstack codex, codex-probe, benchmark-models). Ask Codex, Gemini or Claude CLI for a second opinion, run both and synthesize (ccg), compare models on one prompt, or open a Claude+Codex tmux pair. Sends repository content to another model service; with the guard on it asks the user; with it off (the default) nothing asks first, so do it only when the user asked for it in this conversation.
+description: Ask Codex, Gemini or Claude CLI for a second opinion (ccg, codex-probe, benchmark-models, omc ask), compare models, or open a Claude+Codex tmux pair. Sends repo content out: only when asked.
 ---
 
 # Make It Ship — ask other models

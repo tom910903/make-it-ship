@@ -1,6 +1,6 @@
 ---
 name: skillify
-description: Make It Ship skill extraction (absorbs OMC skillify and learner) - turns a repeatable workflow or a hard-won fix from the current session into a learned skill draft in .make-it-ship/skills or ~/.make-it-ship/skills, with triggers the prompt router matches. Use when the user says skillify, learner, "make this a skill", "remember how we did this", or after solving a non-obvious problem worth reusing.
+description: Skill extraction (skillify, learner): turn a repeatable workflow or hard-won fix into a learned skill draft with triggers. Use for "make this a skill", "remember how we did this".
 ---
 
 # Make It Ship — skillify / learner
