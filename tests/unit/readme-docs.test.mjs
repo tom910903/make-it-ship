@@ -1308,8 +1308,8 @@ test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it change
     ['The merge and task commits after the WIP commit leave the branch too, and it prints every commit it takes off, commits made by hand included.',
       'WIP 커밋 뒤의 merge와 작업 커밋도 브랜치에서 빠지며, 손으로 만든 커밋을 포함해 빼낸 커밋을 모두 출력합니다.'],
     // G45 (run 20261215-1322-e1d4, review round 2): unwip acts on this checkout's branch; a WIP commit counts whenever it is on the branch again
-    ['It takes off the WIP commits on this checkout\'s branch; when they are only on the branch of the checkout that made them (not this checkout\'s) it is refused, naming that checkout, and it is refused, naming them, when the branch holds commits that are not after the WIP commit (a branch merged in from elsewhere), since the reset would take those off too. It refuses, changing nothing, an index with unmerged, intent-to-add or staged-and-changed-again paths.',
-      '이 checkout의 브랜치에 있는 WIP 커밋을 빼내며, 그 커밋이 만든 checkout의 브랜치에만 있고 이 checkout의 것이 아니면 그 checkout을 알리며 거부하고, 브랜치에 WIP 커밋 뒤가 아닌 커밋이 있으면(다른 곳에서 병합해 들어온 브랜치) 그 reset이 그 커밋까지 빼내므로 그 커밋을 알리며 거부합니다. 병합되지 않은 경로, intent-to-add 경로, stage한 뒤 다시 바뀐 경로가 index에 있으면 아무것도 바꾸지 않고 거부합니다.'],
+    ['It takes off the WIP commits on this checkout\'s branch; when they are only on the branch of the checkout that made them (not this checkout\'s) it is refused, naming that checkout, and it is refused, naming up to 5 of them with the count, when the branch holds commits that are not after the WIP commit (a branch merged in from elsewhere), since the reset would take those off too; the refusal names `git rebase --onto <parent> <WIP commit>` for taking the WIP commit off by hand and `git cherry-pick --no-commit <WIP commit>` for getting its changes back uncommitted. It refuses, changing nothing, an index with unmerged, intent-to-add or staged-and-changed-again paths.',
+      '이 checkout의 브랜치에 있는 WIP 커밋을 빼내며, 그 커밋을 만든 checkout의 브랜치에만 있고 이 checkout의 것이 아니면 그 checkout을 알리며 거부하고, 브랜치에 WIP 커밋 뒤가 아닌 커밋이 있으면(다른 곳에서 병합해 들어온 브랜치) 그 reset이 그 커밋까지 빼내므로 그 커밋을 최대 5개까지 개수와 함께 알리며 거부하고, 거부 메시지는 WIP 커밋을 직접 빼내는 `git rebase --onto <parent> <WIP commit>`과 그 변경을 커밋하지 않은 상태로 되살리는 `git cherry-pick --no-commit <WIP commit>`을 알려 줍니다. 병합되지 않은 경로, intent-to-add 경로, stage한 뒤 다시 바뀐 경로가 index에 있으면 아무것도 바꾸지 않고 거부합니다.'],
     ['It is refused while a worktree of the run is unmerged unless the run is REPORTED, BLOCKED or CANCELLED, does nothing when no WIP commit is on the branch, and fails, changing nothing, when the saved index was pruned (`git gc --prune=now`), naming `git reset --soft <parent>`.',
       'run의 worktree가 병합되지 않았으면 run이 REPORTED, BLOCKED, CANCELLED가 아닌 한 거부하고, 브랜치에 WIP 커밋이 없으면 아무것도 하지 않으며, 저장해 둔 index가 정리되었으면(`git gc --prune=now`) 아무것도 바꾸지 않고 실패하면서 `git reset --soft <parent>`를 안내합니다.'],
     ['Its limit: `skip-worktree` and `assume-unchanged` marks are not kept, since the index is rebuilt from the saved tree. A recorded WIP commit counts whenever it is on the branch (this checkout\'s or the one that made it), also after it came back by a merge or a `git reset`: `mis verdict` is PARTIAL while one does.',
@@ -1333,17 +1333,21 @@ test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it change
   assert.ok(cfg('docs/reference.ko.md').includes('`parallel.max`(`a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once`)'), 'ko: parallel.max in the config line');
 });
 
-test('README.md and README.ko.md name fast mode and say version 1.8.0, package.json and plugin.json are 1.8.0 and CHANGELOG.md keeps the 1.5.0 entry below 1.8.0, 1.7.0, 1.6.1, 1.6.0 and 1.5.1', () => {
+test('README.md and README.ko.md name fast mode and say version 1.9.0, package.json and plugin.json are 1.9.0 and CHANGELOG.md keeps the 1.5.0 entry below 1.9.0, 1.8.0, 1.7.0, 1.6.1, 1.6.0 and 1.5.1', () => {
   const read = (f) => readFileSync(join(ROOT, f), 'utf8');
   assert.ok(read('README.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.md names fast mode');
   assert.ok(read('README.ko.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.ko.md names fast mode');
-  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.8.0](https://img.shields.io/badge/version-1.8.0-blue)'), `${f}: the badge`);
-  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.8.0', f); // G52 (run 20261217-1524-d498): Before, 1.7.0; now 1.8.0
+  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.9.0](https://img.shields.io/badge/version-1.9.0-blue)'), `${f}: the badge`);
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.9.0', f); // G53 (run 20261217-1720-a504): Before, 1.8.0; now 1.9.0
   const log = read('CHANGELOG.md'), i = log.indexOf('## 1.5.0 — 2026-12-15\n');
   const j = log.indexOf('## 1.5.1 — 2026-12-16\n');
   assert.ok(log.indexOf('## 1.6.0 — 2026-12-16\n') > 0 && log.indexOf('## 1.6.0 — 2026-12-16\n') < j && j < i, 'the 1.6.0 entry is on top, above 1.5.1');
   const f = log.slice(log.indexOf('## 1.6.0 — 2026-12-16\n'), j);
   const k = log.indexOf('## 1.6.1 — 2026-12-16\n'); // G50: the plan-stage trials
+  const k9 = log.indexOf('## 1.9.0 — 2026-12-17\n'); // G53: codex and gemini HUD parts, update check offline, worktree merge by refs/heads, delegate scope note
+  assert.ok(k9 > 0 && k9 < log.indexOf('## 1.8.0 — 2026-12-17\n'), 'the 1.9.0 entry is on top, above 1.8.0');
+  for (const s of ['`codex`', '`gemini`', '`providers`', 'lower bound', '`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`', '`PLAIN_VERSION`', '`refs/heads/<branch>`', 'git rebase --onto', 'git cherry-pick --no-commit', 'scope note']) assert.ok(log.slice(k9, log.indexOf('## 1.8.0 — 2026-12-17\n')).includes(s), `the 1.9.0 entry says ${s}`);
+  for (const f of ['docs/reference.md', 'docs/reference.ko.md']) for (const s of ['`codex`', '`gemini`', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'git rebase --onto', 'git cherry-pick --no-commit', 'refs/heads/<', 'owner/repo']) assert.ok(read(f).includes(s), `${f} says ${s}`);
   const k8 = log.indexOf('## 1.8.0 — 2026-12-17\n'); // G52: mis tokens, status --counts, short skill descriptions, test waits
   const k7 = log.indexOf('## 1.7.0 — 2026-12-17\n'); // G51: the design review, flows, qa-flow, MIS_SHOTS
   assert.ok(k8 > 0 && k8 < k7, 'the 1.8.0 entry is on top, above 1.7.0');

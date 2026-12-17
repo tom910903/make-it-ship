@@ -44,7 +44,7 @@ async function readSource(src) {
 }
 const versionOf = (text) => { try { return JSON.parse(text).version ?? null; } catch { return text.trim().split('\n')[0] || null; } };
 
-const PLAIN_VERSION = /^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$/;
+const PLAIN_VERSION = /^\d+\.\d+\.\d+(-[A-Za-z0-9.-]{1,20})?$/;
 
 /**
  * G54 (run 20261216-0716-90d3): Before, a marketplace install read only the clone on disk, which stays old when Claude Code's
@@ -52,7 +52,7 @@ const PLAIN_VERSION = /^\d+\.\d+\.\d+(-[A-Za-z0-9.-]+)?$/;
  * (one GET of a public plugin.json, the recorded ref else HEAD) and the clone is the fallback on any failure.
  * @returns {Promise<{latest: string|null, source: string}>}
  */
-export async function marketplaceLatest(k, { dir = claudeDir(), get = readSource } = {}) {
+export async function marketplaceLatest(k, { dir = claudeDir(), get = readSource, offline = false } = {}) {
   const mroot = join(dir, 'plugins', 'marketplaces', k.marketplace);
   const entry = readJson(join(mroot, '.claude-plugin', 'marketplace.json'))?.plugins?.find((p) => p.name === k.name);
   const local = typeof entry?.source === 'string' ? resolve(mroot, entry.source) : null;
@@ -60,7 +60,7 @@ export async function marketplaceLatest(k, { dir = claudeDir(), get = readSource
   const src = readJson(join(dir, 'plugins', 'known_marketplaces.json'))?.[k.marketplace]?.source;
   const path = typeof entry?.source === 'string' ? posix.normalize(entry.source.replaceAll('\\', '/')).replace(/\/+$/, '') : null;
   const ref = src?.ref ?? 'HEAD';
-  if (src?.source !== 'github' || !/^[\w.-]+\/[\w.-]+$/.test(src.repo ?? '') || path === null || path.startsWith('..') || path.startsWith('/')
+  if (offline || src?.source !== 'github' || !/^[\w.-]+\/[\w.-]+$/.test(src.repo ?? '') || path === null || path.startsWith('..') || path.startsWith('/')
     || typeof ref !== 'string' || !/^[\w./-]+$/.test(ref) || ref.includes('..')) return fallback;
   const url = `https://raw.githubusercontent.com/${src.repo}/${ref}/${path === '.' ? '' : `${path}/`}.claude-plugin/plugin.json`;
   try {
@@ -82,7 +82,9 @@ async function lookup() {
   if (k.kind === 'marketplace') {
     // G54 (run 20261216-0716-90d3): Before, only the clone on disk was read; now the marketplace's GitHub remote is read
     // (5 s timeout; session start reaches it only through the detached refresh) and the clone on disk is the fallback.
-    const { latest, source } = await marketplaceLatest(k);
+    // G53 (run 20261217-1720-a504): Before, the GitHub read ran even with CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC set; now a
+    // non-empty value (Claude Code's own reading) keeps the check on the clone on disk.
+    const { latest, source } = await marketplaceLatest(k, { offline: !!process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC });
     return { current, latest, updateAvailable: !!latest && semverCmp(latest, current) > 0, source };
   }
   if (k.kind === 'git') {

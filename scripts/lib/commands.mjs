@@ -1011,14 +1011,20 @@ function unwip(cwd) {
     const on = counted.filter((w) => wipAt(root, w));
     if (!on.length) fail(`the WIP commit ${counted[0].commit.slice(0, 7)} is on the branch of ${wipRoot(counted[0], root)}, not of ${root}; run mis worktree unwip there`);
     if (Object.values(s.worktrees ?? {}).some((w) => !w.merged) && !TERMINAL.includes(s.state)) fail(`a worktree of run ${s.runId} is not merged yet: merge it (mis worktree merge <task>) before mis worktree unwip`);
-    const { parent, index } = on[0], take = gitOut(root, 'rev-list', '--oneline', `${parent}..HEAD`).split('\n').filter(Boolean);
+    // G53 (run 20261217-1720-a504): Before, parent..HEAD was read twice (rev-list --oneline for the commits taken, again for the foreign check) and git log named the foreign ones; now
+    // one read gives each commit's full sha and its abbreviated line, and both uses come from it
+    const { parent, index } = on[0];
+    const range = gitOut(root, 'rev-list', '--format=%H %h %s', `${parent}..HEAD`).split('\n').filter((l) => l && !/^commit [0-9a-f]+$/.test(l)) // the header lines, not --no-commit-header (git 2.33+)
+      .map((l) => ({ full: l.split(' ')[0], line: l.slice(l.indexOf(' ') + 1) }));
+    const take = range.map((c) => c.line);
     // G45 (run 20261215-1322-e1d4, review round 3): Before, the reset took off every commit in parent..HEAD; now it refuses, changing nothing, when
     // that range holds a commit that is not after the WIP commit (merged in from elsewhere), since the reset would take it off the branch too
     // shortcut: a worktree added before the WIP commit and merged after it is refused too (its task commits are not after the WIP commit),
     // upgrade by also allowing <worktree base>..<mergeCommit>^2 of the run's merged worktrees if a run hits it
     const after = new Set(gitOut(root, 'rev-list', '--ancestry-path', `${on[0].commit}..HEAD`).split('\n').filter(Boolean)).add(on[0].commit);
-    const foreign = gitOut(root, 'rev-list', `${parent}..HEAD`).split('\n').filter((c) => c && !after.has(c));
-    if (foreign.length) fail(`the branch holds ${foreign.length} commit(s) that are not after the WIP commit ${on[0].commit.slice(0, 7)} (merged in from elsewhere): ${gitOut(root, 'log', '--no-walk=unsorted', '--format=%h %s', ...foreign.slice(0, 5)).split('\n').join('; ')}; a reset to its parent would take them off too; nothing changed, take the WIP commit off by hand`);
+    const foreign = range.filter((c) => !after.has(c.full));
+    // G53 (run 20261217-1720-a504): Before, the message said "(merged in from elsewhere)" and sent the user to do it by hand without a command; now it names git rebase --onto and git cherry-pick --no-commit to get the WIP changes back
+    if (foreign.length) fail(`the branch holds ${foreign.length} commit(s) that are not after the WIP commit ${on[0].commit.slice(0, 7)}: ${foreign.slice(0, 5).map((c) => c.line).join('; ')}; a reset to its parent would take them off too; nothing changed; after checking these commits, take the WIP commit off by hand with \`git rebase --onto ${parent} ${on[0].commit}\` and get its changes back uncommitted with \`git cherry-pick --no-commit ${on[0].commit}\``);
     if (gitTry(root, 'cat-file', '-e', `${index}^{tree}`).status !== 0) fail(`the index saved before the WIP commit (${index}) no longer exists (git gc?): nothing changed; undo by hand with \`git reset --soft ${parent}\``);
     // shortcut: read-tree rebuilds the index from the saved tree, so skip-worktree and assume-unchanged marks set before the WIP commit are
     // not kept, upgrade by saving them (git ls-files -v) at the WIP commit and setting them again here if a user relies on them
@@ -1075,7 +1081,9 @@ function worktree([sub, id], cwd) {
       const st = treeStatus(root), bad = [...trackedChanges(st), ...namedUntracked(st, s)];
       if (bad.length) fail(`main working tree has uncommitted changes (${bad.map((e) => e.path).join(', ')}); commit or move them first so the merge starts from the same code`);
     }
-    const m = gitTry(root, 'merge', '--no-ff', '--no-edit', w.branch);
+    // G53 (run 20261217-1720-a504): Before, git merge got the branch name as written, so a tag or a refs/<name> ref of the same short name won; now it gets refs/heads/<name>, with -m keeping the message "Merge branch '<name>'"
+    const into = gitTry(root, 'symbolic-ref', '--short', '-q', 'HEAD').stdout?.trim();
+    const m = gitTry(root, 'merge', '--no-ff', '-m', `Merge branch '${w.branch}'${into && !['main', 'master'].includes(into) ? ` into ${into}` : ''}`, `refs/heads/${w.branch}`);
     if (m.status !== 0) {
       const conflicts = gitOut(root, 'diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
       gitTry(root, 'merge', '--abort');

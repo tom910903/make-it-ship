@@ -8,10 +8,11 @@ import { join } from 'node:path';
 import { git, makeRepo, mis, ROOT } from '../helpers.mjs';
 import { HUD_ITEMS, PRESETS } from '../../scripts/lib/hud-items.mjs';
 
-const fresh = () => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); return { h, env: { MIS_STATE_HOME: h } }; };
+// G53 (run 20261217-1720-a504): HOME and CODEX_HOME in the temporary directory too, so no test reads the real ~/.codex or ~/.gemini
+const fresh = () => { const h = mkdtempSync(join(tmpdir(), 'mis-home-')); return { h, env: { MIS_STATE_HOME: h, HOME: h, CODEX_HOME: h } }; };
 const config = (h) => JSON.parse(readFileSync(join(h, 'config.json'), 'utf8')).statusLine;
 const statusline = (h, input) => {
-  const env = { ...process.env, MIS_STATE_HOME: h, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
+  const env = { ...process.env, MIS_STATE_HOME: h, HOME: h, CODEX_HOME: h, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
   return spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify(input), encoding: 'utf8', env }).stdout;
 };
 
@@ -45,7 +46,8 @@ test('mis hud gives the groups and a preview of each preset: from a sample until
   const marker = join(h, 'chain-ran');
   writeFileSync(join(h, 'config.json'), JSON.stringify({ statusLine: { chain: `touch ${marker}` } }));
   const s = mis(dir, ['hud'], { env }).json;
-  assert.equal(s.groups.length, 8);
+  assert.equal(s.groups.length, 9);
+  assert.deepEqual(s.groups.find((g) => g.group === 'providers').items.map((i) => i.name), ['codex', 'gemini'], 'G53 (run 20261217-1720-a504): the providers group');
   assert.deepEqual(s.groups.flatMap((g) => g.items.map((i) => i.name)).sort(), Object.keys(HUD_ITEMS).filter((k) => k !== 'br' && k !== 'run').sort());
   for (const g of s.groups) assert.ok(g.items.length <= 4 && g.items.every((i) => typeof i.on === 'boolean' && i.doc), g.group);
   assert.deepEqual(Object.keys(s.presets), ['minimal', 'focused', 'full']);
@@ -67,7 +69,7 @@ test('full: every part in five themed rows (user layout 2026-11-17), the MIS seg
   const dir = makeRepo(), { env } = fresh();
   git(dir, 'remote', 'add', 'origin', 'https://github.com/o/demo.git');
   const full = mis(dir, ['hud'], { env }).json.presets.full;
-  assert.deepEqual(full.items, ['repo', 'branch', 'git', 'pr', 'br', 'model', 'effort', 'thinking', 'fast', 'ctx', '5h', '7d', 'spend', 'br',
+  assert.deepEqual(full.items, ['repo', 'branch', 'git', 'pr', 'br', 'model', 'effort', 'thinking', 'fast', 'ctx', '5h', '7d', 'spend', 'codex', 'gemini', 'br',
     'session', 'worktree', 'agent', 'output-style', 'vim', 'apikey', 'br', 'duration', 'prompt', 'cost', 'cache', 'lines', 'br',
     'skill', 'calls', 'bg', 'loop', 'agents', 'todo', 'frozen', 'style', 'agents-list']);
   const [first, second] = full.preview.split('\n');

@@ -24,6 +24,8 @@ export const HUD_ITEMS = {
   '5h': '5-hour plan usage with time to reset',
   '7d': '7-day plan usage with time to reset',
   spend: 'spend limit use with dollars (gateway accounts)',
+  codex: 'Codex 5-hour and weekly usage with reset times, token total and age, from the newest local Codex session log',
+  gemini: 'Gemini requests and tokens today and the time a limit was hit, from the local session recordings; no limit is estimated',
   apikey: 'where ANTHROPIC_API_KEY comes from (project, global or env), never the key',
   cost: 'session cost in USD',
   lines: 'lines added / removed this session',
@@ -49,7 +51,7 @@ const rows = (...r) => r.flatMap((row, i) => [...(i ? ['br'] : []), ...row.split
 export const PRESETS = {
   minimal: rows('model effort fast ctx 5h 7d spend loop frozen agents todo'),
   focused: rows('repo branch git pr', 'model effort thinking fast ctx 5h 7d spend', 'session', 'duration prompt cost cache lines', 'skill calls bg loop agents todo frozen style agents-list'),
-  full: rows('repo branch git pr', 'model effort thinking fast ctx 5h 7d spend', 'session worktree agent output-style vim apikey', 'duration prompt cost cache lines',
+  full: rows('repo branch git pr', 'model effort thinking fast ctx 5h 7d spend codex gemini', 'session worktree agent output-style vim apikey', 'duration prompt cost cache lines',
     'skill calls bg loop agents todo frozen style agents-list'),
 };
 export const DEFAULT_PRESET = 'focused';
@@ -64,6 +66,7 @@ export const HUD_GROUPS = {
   activity: ['prompt', 'skill', 'calls', 'bg'],
   session: ['worktree', 'session', 'agent', 'output-style'],
   other: ['style', 'frozen', 'vim', 'apikey'],
+  providers: ['codex', 'gemini'], // G53 (run 20261217-1720-a504): the other providers' usage
 };
 
 // own names only: `toString` is not a part or a preset

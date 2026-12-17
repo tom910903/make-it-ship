@@ -652,8 +652,32 @@ test('R3: unwip in one checkout refuses a side branch merged in after the WIP co
   write(dir, { 'side.txt': 's\n' }); git(dir, 'add', 'side.txt'); git(dir, 'commit', '-qm', 'side work');
   git(dir, 'switch', '-q', '-');
   git(dir, 'merge', '-q', '--no-ff', '-m', 'merge side', 'side');
-  const head = git(dir, 'rev-parse', 'HEAD');
+  const head = git(dir, 'rev-parse', 'HEAD'), idx = git(dir, 'write-tree');
   const r = mis(dir, ['worktree', 'unwip']);
   assert.notEqual(r.code, 0); assert.ok(r.err.includes('side work'), r.err);
   assert.equal(git(dir, 'rev-parse', 'HEAD'), head);
+  // G53 (run 20261217-1720-a504): the refusal no longer says "merged in from elsewhere" and names a way to take the WIP commit off by hand
+  assert.ok(!r.err.includes('elsewhere'), r.err); assert.match(r.err, /1 commit\(s\)/); assert.match(r.err, /git rebase --onto /); assert.match(r.err, /git cherry-pick --no-commit /);
+  assert.equal(git(dir, 'write-tree'), idx, 'the index is unchanged');
+});
+
+// G53 (run 20261217-1720-a504): Before, merge named the branch as written, so a tag or a refs/<branch> ref with the same short name won; now it merges refs/heads/<branch>
+test('G53: worktree merge takes the task branch, not a tag or a refs/<branch> ref with its short name; the merge message names the branch', () => {
+  const dir = setup(TASK1);
+  const w = ok(mis(dir, ['worktree', 'add', 'T1'])), base = git(dir, 'rev-parse', 'HEAD');
+  work(w.path, 'T1', { 'a.txt': 'A\n' });
+  git(dir, 'tag', w.branch, base); git(dir, 'update-ref', `refs/${w.branch}`, base);
+  const r = ok(mis(dir, ['worktree', 'merge', 'T1']));
+  assert.equal(r.merged, true);
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'A\n');
+  assert.equal(git(dir, 'log', '-1', '--format=%s'), `Merge branch '${w.branch}'`);
+});
+
+test('G53: on a branch other than main or master the merge message ends in " into <branch>", as git writes it', () => {
+  const dir = setup(TASK1);
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  const w = ok(mis(dir, ['worktree', 'add', 'T1']));
+  work(w.path, 'T1', { 'a.txt': 'A\n' });
+  ok(mis(dir, ['worktree', 'merge', 'T1']));
+  assert.equal(git(dir, 'log', '-1', '--format=%s'), `Merge branch '${w.branch}' into feature`);
 });

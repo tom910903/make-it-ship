@@ -51,6 +51,9 @@ function untilReset(resetsAt, now) {
 
 const limit = (c, label, w, now) => (typeof w?.used_percentage === 'number' ? gauge(c, label, w.used_percentage, untilReset(w.resets_at, now)) : null);
 
+/** Token counts as `500`, `45k`, `1.2M`. */
+const tok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+
 /** `42m`, `1h05m` from milliseconds. */
 function span(ms) {
   const m = Math.floor(ms / 60000);
@@ -155,7 +158,7 @@ function agentRows(c, list, now) {
  * `host` is the Claude Code statusLine input for the parts read straight from it (effort, cost, prompt cache, PR, ...);
  * the rest comes from hud-sources.mjs and tracking.mjs (`stats` is read from the transcript).
  */
-export function renderExtras({ head, style, loop, frozen, agents, todo, branch, model, ctxPct, limits, host = {}, repo, gitStatus, promptAt, stats, agentList, apiKey, items = ONE_ROW_ITEMS, color = false, now = Date.now() }) {
+export function renderExtras({ head, style, loop, frozen, agents, todo, branch, model, ctxPct, limits, host = {}, repo, gitStatus, promptAt, stats, agentList, apiKey, codex, gemini, items = ONE_ROW_ITEMS, color = false, now = Date.now() }) {
   const c = painter(color);
   const cost = host.cost ?? {}, cache = host.prompt_cache, spend = limits?.spend_limit, g = gitStatus;
   const part = {
@@ -185,6 +188,19 @@ export function renderExtras({ head, style, loop, frozen, agents, todo, branch, 
     spend: () => (typeof spend?.used_percentage === 'number'
       ? gauge(c, 'spend', spend.used_percentage, `${typeof spend.used_usd === 'number' && typeof spend.limit_usd === 'number' ? ` $${spend.used_usd.toFixed(2)}/$${spend.limit_usd.toFixed(2)}` : ''}${untilReset(spend.resets_at, now)}`)
       : null),
+    // G53 (run 20261217-1720-a504): from codexUsage / geminiUsage; numbers, times and window names only, never log text
+    codex: () => {
+      const ws = codex?.windowsAll ?? [], tokens = codex?.tokens ?? null, ts = codex?.eventAt ?? codex?.at;
+      if (!codex || codex.unknown || (!ws.length && tokens == null)) return null;
+      const wins = ws.map((w) => `${w.name === 'five_hour' ? '5h' : '7d'} ${w.resetsAt <= now ? 'reset' : `${c(level(w.usedPct), `${Math.round(w.usedPct)}%`)}${untilReset(w.resetsAt / 1000, now)}`}`);
+      return ['codex', ...wins, ...(tokens == null ? [] : [`${tok(tokens)} tok`]), ...(typeof ts === 'number' ? [`${span(now - ts)} ago`] : [])].join(' ');
+    },
+    gemini: () => {
+      const t = gemini?.today;
+      if (!t || gemini.unknown || (!t.requests && !t.limitAt)) return null;
+      const at = t.limitAt ? new Date(t.limitAt) : null;
+      return `gemini ${t.requests} req ${tok(t.tokens)} tok${at ? ` limit ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}` : ''}`;
+    },
     apikey: () => (apiKey ? `key ${c('cyan', apiKey)}` : null),
     cost: () => (typeof cost.total_cost_usd === 'number' ? `$${cost.total_cost_usd.toFixed(2)}` : null),
     lines: () => (cost.total_lines_added || cost.total_lines_removed ? `${c('green', `+${cost.total_lines_added ?? 0}`)} ${c('red', `-${cost.total_lines_removed ?? 0}`)}` : null),
@@ -248,6 +264,8 @@ export async function statusLine(input, { items, config = null, color = false, c
     promptAt: want('prompt') ? await part(() => src.lastPrompt(input.session_id)) : null,
     stats: want('skill', 'calls', 'bg', 'thinking') ? await part(() => src.transcriptStats(input.transcript_path, input.session_id)) : null,
     agentList: want('agents-list') ? await part(async () => (await import('./lib/tracking.mjs')).agentList(input.session_id).map((a, i) => (i < AGENT_ROWS ? { ...a, info: agentInfo(input.transcript_path, input.session_id, a.id) } : a))) : null,
+    codex: want('codex') ? await part(async () => (await import('./lib/usage.mjs')).codexUsage()) : null,
+    gemini: want('gemini') ? await part(async () => (await import('./lib/usage.mjs')).geminiUsage()) : null,
     items,
     color,
     frozen: await part(async () => {

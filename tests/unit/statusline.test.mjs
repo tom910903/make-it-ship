@@ -345,7 +345,8 @@ test('presets: focused is the default (user decision 2026-11-13) and the user\'s
   for (const [p, list] of Object.entries(PRESETS)) assert.equal(list.at(-1) === 'agents-list' || !list.includes('agents-list'), true, `${p}: agents-list makes its own rows, so it comes last`);
   assert.deepEqual(Object.values(HUD_GROUPS).flat().sort(), parts, 'every part in exactly one group');
   for (const [g, ks] of Object.entries(HUD_GROUPS)) assert.ok(ks.length <= 4, `${g}: four at most (one question)`);
-  assert.equal(Object.keys(HUD_GROUPS).length, 8);
+  assert.equal(Object.keys(HUD_GROUPS).length, 9); // G53 (run 20261217-1720-a504): 8 groups before, then providers
+  assert.deepEqual(HUD_GROUPS.providers, ['codex', 'gemini']);
 });
 
 test('run puts the MIS run segment where it stands: every row a line, empty rows dropped (the first too); a chain still ends the first line', async () => {
@@ -369,7 +370,7 @@ test('run puts the MIS run segment where it stands: every row a line, empty rows
 });
 
 test('full: every part in five themed rows (user layout 2026-11-17)', () => {
-  assert.deepEqual(PRESETS.full.join(' ').split(' br '), ['repo branch git pr', 'model effort thinking fast ctx 5h 7d spend', 'session worktree agent output-style vim apikey',
+  assert.deepEqual(PRESETS.full.join(' ').split(' br '), ['repo branch git pr', 'model effort thinking fast ctx 5h 7d spend codex gemini', 'session worktree agent output-style vim apikey',
     'duration prompt cost cache lines', 'skill calls bg loop agents todo frozen style agents-list']);
 });
 
@@ -402,4 +403,49 @@ test('HUD: an unattended run shows unattended after the state, also where run pl
   const env = { ...process.env, MIS_STATE_HOME: home, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
   const out = spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd: dir, model: { display_name: 'M' } }), encoding: 'utf8', env }).stdout;
   assert.match(out, /^M\nMIS ▸ PLANNING unattended · T0\/0 · /);
+});
+
+// G53 (run 20261217-1720-a504): the codex and gemini parts from injected reader results (the shapes codexUsage and geminiUsage return)
+test('codex part: windows with percent and time to reset, tokens, age; a passed reset says reset; hidden without data', () => {
+  const now = 1_000_000_000_000, items = ['codex'];
+  const w = (name, usedPct, resetsAt) => ({ name, usedPct, resetsAt });
+  const codex = { provider: 'codex', windowsAll: [w('five_hour', 42, now + 80 * 60000), w('seven_day', 18, now + (3 * 1440 + 120) * 60000)], tokens: 1_200_000, eventAt: now - 4 * 60000, at: now - 99 * 60000 };
+  assert.equal(renderExtras({ items, now, codex }), ' · codex 5h 42% (1h20m) 7d 18% (3d2h) 1.2M tok 4m ago');
+  assert.match(renderExtras({ items, now, color: true, codex: { ...codex, tokens: 500 } }), /5h \x1b\[32m42%\x1b\[0m \(1h20m\).* 500 tok /);
+  assert.match(renderExtras({ items, now, color: true, codex: { ...codex, windowsAll: [w('five_hour', 90, now + 60000)] } }), /5h \x1b\[31m90%/);
+  assert.equal(renderExtras({ items, now, codex: { ...codex, windowsAll: [w('five_hour', 42, now - 1), w('seven_day', 18, now + 60000)], tokens: 45_000, eventAt: null } }), ' · codex 5h reset 7d 18% (0h1m) 45k tok 1h39m ago', 'a passed reset, k tokens, age from at');
+  assert.equal(renderExtras({ items, now, codex: { ...codex, tokens: null } }), ' · codex 5h 42% (1h20m) 7d 18% (3d2h) 4m ago', 'tokens only when known');
+  assert.equal(renderExtras({ items, now, codex: { provider: 'codex', windowsAll: [], tokens: 7, eventAt: now } }), ' · codex 7 tok 0m ago');
+  for (const c of [null, undefined, { provider: 'codex', unknown: 'no session log' }, { provider: 'codex', windowsAll: [], tokens: null, at: now }]) assert.equal(renderExtras({ items, now, codex: c }), '', JSON.stringify(c));
+});
+
+test('gemini part: requests and tokens today, the time a limit was hit; hidden for nothing today or an unknown reader; a .jsonl-only home shows', () => {
+  const items = ['gemini'], at = new Date(2026, 11, 17, 14, 5).getTime();
+  const g = (today) => ({ provider: 'gemini', windows: [], limited: false, at, today });
+  assert.equal(renderExtras({ items, gemini: g({ requests: 37, tokens: 812_345, limitAt: null }) }), ' · gemini 37 req 812k tok');
+  assert.equal(renderExtras({ items, gemini: g({ requests: 37, tokens: 812_345, limitAt: at }) }), ' · gemini 37 req 812k tok limit 14:05');
+  assert.equal(renderExtras({ items, gemini: g({ requests: 0, tokens: 0, limitAt: at }) }), ' · gemini 0 req 0 tok limit 14:05');
+  assert.equal(renderExtras({ items, gemini: g({ requests: 2, tokens: 0, limitAt: null }) }), ' · gemini 2 req 0 tok', 'a .jsonl-only home is known: shown');
+  for (const x of [null, undefined, { provider: 'gemini', unknown: 'no session record' }, g({ requests: 0, tokens: 0, limitAt: null })]) assert.equal(renderExtras({ items, gemini: x }), '', JSON.stringify(x));
+});
+
+test('statusLine run: codex and gemini show in the full preset from fixture homes, in neither focused nor minimal', () => {
+  const home = mkdtempSync(join(tmpdir(), 'mis-prov-')), state = mkdtempSync(join(tmpdir(), 'mis-state-')), codexHome = join(home, 'codex'), dir = makeRepo();
+  const day = new Date(), iso = day.toISOString();
+  const roll = join(codexHome, 'sessions', String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
+  mkdirSync(roll, { recursive: true });
+  const at = Math.floor(day.getTime() / 1000);
+  writeFileSync(join(roll, 'rollout-x.jsonl'), JSON.stringify({ timestamp: iso, payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 2_500_000 } },
+    rate_limits: { primary: { used_percent: 42, window_minutes: 300, resets_at: at + 3600 }, secondary: { used_percent: 18, window_minutes: 10080, resets_at: at + 86400 } } } }) + '\n');
+  const chats = join(home, '.gemini', 'tmp', 'p', 'chats'); mkdirSync(chats, { recursive: true });
+  writeFileSync(join(chats, 'session-1.jsonl'), ['u1', 'm1', 'm2'].map((id, i) => JSON.stringify({ id, type: i ? 'gemini' : 'user', timestamp: iso, content: 'PRIVATE-TEXT', tokens: { total: 1000 } })).join('\n') + '\n');
+  const run = (preset) => {
+    writeFileSync(join(state, 'config.json'), JSON.stringify({ statusLine: { preset } }));
+    const env = { ...process.env, HOME: home, CODEX_HOME: codexHome, MIS_STATE_HOME: state, NO_COLOR: '1' }; delete env.CLAUDE_CODE_SESSION_ID;
+    return spawnSync(process.execPath, [join(ROOT, 'scripts', 'statusline.mjs')], { input: JSON.stringify({ cwd: dir, model: { display_name: 'M' } }), encoding: 'utf8', env }).stdout;
+  };
+  const full = run('full');
+  assert.match(full, /codex 5h 42% \(\d+h\d+m\) 7d 18% \((\d+d)?\d+h(\d+m)?\) 2\.5M tok \d+m ago · gemini 2 req 2k tok\n/);
+  assert.doesNotMatch(full, /PRIVATE-TEXT/);
+  for (const p of ['focused', 'minimal']) assert.doesNotMatch(run(p), /codex|gemini/, p);
 });

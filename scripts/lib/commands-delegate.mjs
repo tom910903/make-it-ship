@@ -279,17 +279,20 @@ export async function delegateTask(id, cwd, opts = {}) {
       if (r.quota) { exhausted.add(provider); reset(); hint = ''; await note('exhausted'); continue; }
       if (r.timedOut) { reset(); hint = ''; await note('timeout', { tail: r.tail }); continue; }
       const changed = changedPaths(wt, readyHead);
+      // G53 (run 20261217-1720-a504): Before, a reset that threw here lost the scope note and the stop (only runner:error was left); now, as in escaped(), the note names the reset error and the task is left for Claude
       const refuse = async (paths, keyed) => {
-        reset();
+        let reason = keyed.length ? 'the local key is in the diff' : null, failed = false;
+        try { reset(); } catch (e) { failed = true; reason = `${reason ?? 'scope'} (the reset failed: ${e.message})`; }
         hint = `refused: it changed ${paths.join(', ')}; change only the files named in the brief`;
-        await note('scope', { paths, reason: keyed.length ? 'the local key is in the diff' : null });
+        await note('scope', { paths, reason });
+        return failed ? stopFor('left-for-claude', 'the reset failed after a scope refusal', '', true) : null;
       };
       const keyed = pathsWithKey(wt, tip, key, changed.paths), bad = [...new Set([...scopeViolations(changed, task, editedTests()), ...keyed])];
-      if (bad.length) { await refuse(bad, keyed); continue; }
+      if (bad.length) { const stop = await refuse(bad, keyed); if (stop) return stop; continue; }
       // the provider's own commits are dropped (soft reset to tip): one commit of ours carries the net change, and its paths are checked once more
       const sha = commitAll(root, state.runId, id, wt, `${id}: ${provider} attempt ${attempt}`, tip);
       const bad2 = sha ? scopeViolations({ paths: committedPaths(wt, readyHead) }, task, editedTests()) : [];
-      if (bad2.length) { await refuse(bad2, []); continue; }
+      if (bad2.length) { const stop = await refuse(bad2, []); if (stop) return stop; continue; }
       if (!sha) {
         reset();
         const left = sha === false; // the reset to tip was refused: a merge is in progress

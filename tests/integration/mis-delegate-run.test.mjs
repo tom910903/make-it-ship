@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { makeRepo, write, fakeHome, MIS } from '../helpers.mjs';
@@ -18,10 +18,11 @@ const TESTS = {
 };
 const task = (id, f, extra = {}) => ({ id, title: `add ${f}`, acceptance: [`${f} is 1`], files: [`${f}.mjs`, `${f}.test.mjs`], design: `export ${f} = 1`, tests: [`${f}.test.mjs`], testCommand: ['node', `${f}.test.mjs`], ...extra });
 const STUB = `#!${process.execPath}
-import { existsSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 for (const a of (process.env.FAKE_ACTION ?? 'pass').split('+')) {
   if (a === 'sleep') for (let i = 0; i < 1500 && !existsSync(process.env.FAKE_RELEASE); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); // held until the test releases it (30 s at most)
   else if (a === 'pass') { if (existsSync('a.test.mjs')) writeFileSync('a.mjs', 'export const a = 1;\\n'); if (existsSync('c.test.mjs')) writeFileSync('c.mjs', 'export const c = 1;\\n'); }
+  else if (a === 'ro-stray') { writeFileSync('stray.txt', 'x'); mkdirSync('node_modules/ro', { recursive: true }); writeFileSync('node_modules/ro/x', 'x'); chmodSync('node_modules/ro', 0o555); } // a file outside the task's files, and a read-only dir the reset cannot clean
   else throw new Error('unknown action ' + a);
 }
 console.log(JSON.stringify({ tokens: { input: 3, output: 4 } }));
@@ -146,5 +147,15 @@ describe('mis delegate run', { concurrency: 4 }, () => {
     assert.ok(out.started, JSON.stringify(out));
     for (let i = 0; i < 1000 && !/mis-detach EXIT=/.test(readFileSync(out.log, 'utf8')); i++) await new Promise((r) => setTimeout(r, 20));
     assert.equal(await s.state('T1'), 'DONE');
+  });
+
+  // G53 (run 20261217-1720-a504): Before, a reset that failed inside refuse() ended the pass with only runner:error; now the scope note names the reset error and the task is left for Claude
+  it('a scope refusal whose reset cannot complete still records the scope note and leaves the task for Claude', async () => {
+    const s = await setup({ tasks: [task('T1', 'a')] });
+    const out = await s.ok(['delegate', 'run'], { env: { FAKE_ACTION: 'ro-stray' } });
+    assert.deepEqual(out.results.map((r) => `${r.task}:${r.result}`), ['T1:left-for-claude'], JSON.stringify(out));
+    const sc = (await s.st()).notes.find((n) => n.kind === 'delegation' && n.task === 'T1' && n.result === 'scope');
+    assert.match(sc.reason, /\(the reset failed: /); assert.deepEqual(sc.paths, ['stray.txt']);
+    assert.equal(await s.state('T1'), 'FAILED');
   });
 });

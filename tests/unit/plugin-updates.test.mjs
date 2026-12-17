@@ -2,9 +2,10 @@
 // switches, the env block of ~/.claude/settings.json and ~/.claude.json. A pure function: no files, no spawned process.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { marketplaceLatest, pluginUpdatesCheck } from '../../scripts/lib/update.mjs';
 
 const OFF = { autoUpdates: false, installMethod: 'global' };
@@ -109,5 +110,47 @@ test('marketplaceLatest does not fetch for a non-GitHub source, a bad repo or re
   for (const o of cases) {
     const r = await run(o, none);
     assert.deepEqual([r.latest, r.source, r.urls.length], ['1.0.0', 'marketplace mp', 0], JSON.stringify(o));
+  }
+});
+
+test('marketplaceLatest takes a pre-release of at most 20 characters, not a longer one', async () => {
+  const pre = (n) => `1.1.0-${'a'.repeat(n)}`;
+  let r = await run({ known: GH }, ok(pre(20)));
+  assert.equal(r.latest, pre(20));
+  r = await run({ known: GH }, ok(pre(21)));
+  assert.deepEqual([r.latest, r.source], ['1.0.0', 'marketplace mp']);
+});
+
+// G53 (run 20261217-1720-a504): lookup() for a marketplace install reads GitHub only when CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is empty.
+test('updateCheck on a marketplace install: GitHub read by default, the clone only under DISABLE_NONESSENTIAL_TRAFFIC, none for an entry leaving the clone', async () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'mis-upd-')));
+  const keep = ['CLAUDE_CONFIG_DIR', 'MIS_STATE_HOME', 'MIS_UPDATE_SOURCE', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'].map((k) => [k, process.env[k]]);
+  const realFetch = globalThis.fetch;
+  const put = (f, o) => { mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, JSON.stringify(o)); };
+  try {
+    const root = join(tmp, 'plugins', 'cache', 'mp', 'mis', '1.0.0');
+    cpSync(join(import.meta.dirname, '..', '..', 'scripts'), join(root, 'scripts'), { recursive: true });
+    put(join(root, '.claude-plugin', 'plugin.json'), { version: '1.0.0' });
+    const mp = join(tmp, 'plugins', 'marketplaces', 'mp');
+    put(join(mp, '.claude-plugin', 'plugin.json'), { version: '9.9.0' });
+    put(join(tmp, 'plugins', 'known_marketplaces.json'), { mp: { source: GH } });
+    process.env.CLAUDE_CONFIG_DIR = tmp; process.env.MIS_STATE_HOME = join(tmp, 'home'); delete process.env.MIS_UPDATE_SOURCE;
+    const { updateCheck } = await import(pathToFileURL(join(root, 'scripts', 'lib', 'update.mjs')).href);
+    const look = async (entry, traffic) => {
+      put(join(mp, '.claude-plugin', 'marketplace.json'), { plugins: [{ name: 'mis', source: entry }] });
+      if (traffic === undefined) delete process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC; else process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = traffic;
+      let calls = 0;
+      globalThis.fetch = async () => { calls++; return { ok: true, text: async () => JSON.stringify({ version: '9.8.0' }) }; };
+      const r = await updateCheck({ force: true });
+      return [r.latest, r.source, calls];
+    };
+    assert.deepEqual(await look('.', undefined), ['9.8.0', URL0, 1]);
+    assert.deepEqual(await look('.', ''), ['9.8.0', URL0, 1]);
+    assert.deepEqual(await look('.', '1'), ['9.9.0', 'marketplace mp', 0]);
+    assert.deepEqual((await look('a/../..', undefined)).slice(2), [0]);
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [k, v] of keep) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -2,6 +2,14 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head; `v1.4.0`: the commit after the one that set the version, which fixed the release CI).
 
+## 1.9.0 — 2026-12-17
+- A `codex` HUD part shows Codex's 5-hour and weekly usage with reset times (`reset` once the time has passed), the token total and the age of the reading, from the newest local Codex session log, cached by file modification time.
+- A `gemini` HUD part shows today's requests and tokens and the time a limit was hit, from the local session recordings: numbers only, a lower bound, no limit or quota percent is estimated.
+- Both parts are in the `full` preset and a new `providers` HUD group only, so `minimal`, `focused` and your own HUD do not change; they read local files only and show only when they have a value.
+- The update check makes no marketplace GitHub request when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set to a non-empty value, and a version with more than 20 characters after the `-` is ignored (`PLAIN_VERSION`).
+- `mis worktree merge` merges `refs/heads/<branch>`, so a tag of the same name no longer wins; the `mis worktree unwip` refusal for commits that are not after the WIP commit names `git rebase --onto <parent> <WIP commit>` and `git cherry-pick --no-commit <WIP commit>` to get its changes back uncommitted.
+- `mis delegate`: when the reset after a scope refusal fails, the scope note is still recorded and the task is left for Claude.
+
 ## 1.8.0 — 2026-12-17
 - `mis tokens` (`--session`, `--run`, `--project`, `--until`) measures token use from the local Claude Code transcripts: input 1, cache write 1.25 (5 min) or 2 (1 h), cache read 0.1, output 5, the advisor apart. It reads only local files, sends nothing and runs without a prompt. Over 11 runs the audit measured: the Standard runs of 1.5.0 and later average 16.9M weighted tokens, against 68.9M for runs L, M and N (1.4.0) and 38M for G47's 22 runs; per agent the implementers fell from about 4.9M to 0.18M. The main session is now the largest item (42.6%), so starting the next task after `/compact` or `/clear` saves the most.
 - `mis status --counts` prints only the fields the record checks read (runId, state, mode, planHash, baseCommit, reviews, interviewAnswered, notes, decisions), under 4 KB; the evidence rules are unchanged.
