@@ -353,7 +353,7 @@ test('qa detect (G5): on a web, an Android, an iOS and a project.godot-only repo
 test('qa detect (G3): no threeDChecks without a run, in a run without a plan, with "3d": false, or once the 3D run is finished: the output is as before', () => {
   const dir = makeRepo(WEB_APP), env = { MIS_BROWSER: process.execPath };
   const before = ok(mis(dir, ['qa', 'detect'], { env }));
-  assert.deepEqual(Object.keys(before), ['profiles'], 'no run');
+  assert.deepEqual(Object.keys(before), ['profiles', 'flowCheck'], 'no run');
   ok(mis(dir, ['start', '--input', 'x'], { env }));
   assert.deepEqual(ok(mis(dir, ['qa', 'detect'], { env })), before, 'a run without a plan');
   ok(mis(dir, ['plan', 'set', '-'], { env, input: JSON.stringify({ goal: 'g', tasks: PLAN_3D.tasks, '3d': false, '3dReason': 'a settings form' }) }));

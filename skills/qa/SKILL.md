@@ -10,10 +10,11 @@ Run the qa phase standalone. `mis` = the shell function `mis() { node "${CLAUDE_
 3. Pick the mode from the request:
    - **qa** (default): test, fix, verify.
    - **report only** / qa-only: phase step 7. Change no files.
-   - **design review**: phase step 8.
+   - **design review**: phase step 8, with `make-it-ship:design-reviewer`.
    - **benchmark**: phase step 9, with `mis browse perf` per page and a baseline before changes.
 4. Report:
    - each surface and its scenarios;
    - the `mis check qa-*` results, quoted from `mis`;
+   - each flow's result and its screenshots (paths);
    - screenshots taken (paths);
    - what stayed BLOCKED, and why.

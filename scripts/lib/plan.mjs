@@ -57,10 +57,35 @@ function proposalErrors(p) {
   return errs;
 }
 
+// G51 (run 20261217-0807-8858): Before, a plan named no user flows; now "flows" lists them as "<id> (<surface>): <steps>", or says
+// "none: <why>" alone for a change with no user-facing behavior. desktop is a valid surface though detection never proposes it.
+export const FLOW_RE = /^([a-z0-9][a-z0-9-]*) \((web|cli|ios|android|desktop)\): (\S.*)$/;
+const NONE_RE = /^none: \S/;
+/** The flow ids of a plan ([] for none or missing). */
+export const flowIds = (p) => (Array.isArray(p?.flows) ? p.flows.map((f) => FLOW_RE.exec(f)?.[1]).filter(Boolean) : []);
+/** True when the plan says "none: <why>" for its flows. */
+export const flowsNone = (p) => Array.isArray(p?.flows) && p.flows.length === 1 && NONE_RE.test(p.flows[0]);
+function flowErrors(p, errs) {
+  const f = p.flows;
+  if (!(strArr(f) && f.length)) return errs.push('flows must be a non-empty array of strings: "<id> (web|cli|ios|android|desktop): <steps>" or one "none: <why>"');
+  const seen = new Set();
+  for (const e of f) {
+    if (/^none(:|$)/.test(e)) {
+      if (f.length > 1 || !NONE_RE.test(e)) errs.push(`flows entry "${e}": "none: <why>" must be the only entry, with a non-empty reason`);
+      else if (p.ui === true) errs.push('flows "none" is refused with ui: true: a ui plan changes screens, so it names its flows');
+      continue;
+    }
+    const m = FLOW_RE.exec(e);
+    if (!m) errs.push(`flows entry "${e}" must look like "<id> (web|cli|ios|android|desktop): <steps>", the id lower-case letters, digits and -`);
+    else if (seen.has(m[1])) errs.push(`duplicate flow id ${m[1]}`);
+    else seen.add(m[1]);
+  }
+}
+
 export function validatePlan(p) {
   const errs = [];
   if (!isObj(p)) return ['plan must be an object'];
-  const keys = ['goal', 'constraints', 'nonGoals', 'acceptance', 'tasks', 'plannedFiles', 'riskFlags', 'howToRun', 'ui', '3d', '3dReason', '3dProposal'];
+  const keys = ['goal', 'constraints', 'nonGoals', 'acceptance', 'tasks', 'plannedFiles', 'riskFlags', 'howToRun', 'ui', '3d', '3dReason', '3dProposal', 'flows'];
   for (const k of Object.keys(p)) if (!keys.includes(k)) errs.push(`unknown key: ${k}`);
   if (typeof p.goal !== 'string' || !p.goal.trim()) errs.push('goal must be a non-empty string');
   for (const k of ['constraints', 'nonGoals', 'acceptance', 'plannedFiles', 'howToRun']) {
@@ -79,6 +104,7 @@ export function validatePlan(p) {
     // review F5: one push per error; a spread of about 200k arguments overflows the stack
     if (d3 === true) for (const e of proposalErrors(p['3dProposal'])) errs.push(e);
   }
+  if (p.flows !== undefined) flowErrors(p, errs);
   if (p.riskFlags !== undefined && !(strArr(p.riskFlags) && p.riskFlags.every((f) => RISK_FLAGS.includes(f)))) {
     errs.push(`riskFlags must be a subset of ${RISK_FLAGS.join(', ')}`);
   }

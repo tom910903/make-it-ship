@@ -1,13 +1,13 @@
 // mis subcommands. Every state change goes through mutate(): lock → change → atomic save + event.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, mkdirSync, realpathSync } from 'node:fs';
-import { join, resolve, relative, basename, dirname } from 'node:path';
-import { loadConfig, requiredChecks, validateConfig, CONFIG_FILE, UI_CHECKS } from './config.mjs';
+import { existsSync, readFileSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { join, resolve, relative, basename, dirname, isAbsolute } from 'node:path';
+import { loadConfig, requiredChecks, validateConfig, CONFIG_FILE, UI_CHECKS, FLOW_SURFACES } from './config.mjs';
 import { createRun, loadRun, saveState, withLock, transition, setCurrent, pidAlive, readEvents, TERMINAL, RUN_ID } from './state.mjs';
 import { evidenceStatus, PLAN_REVIEWS } from './verdict.mjs';
 import { treeHash, repoRoot } from './tree-hash.mjs';
-import { validatePlan, hashPlan } from './plan.mjs';
+import { validatePlan, hashPlan, flowsNone } from './plan.mjs';
 import { planLayoutErrors, LAYOUT_FIX, proposeLayout, layoutCommand, layoutViolations } from './layout.mjs';
 import { maskSecrets } from './mask.mjs';
 import { failingTests } from './test-names.mjs';
@@ -156,6 +156,11 @@ function openAmbiguities(s, cwd) {
   return s.interview.filter((q) => !q.answer && LEVEL_ORDER[q.impact] >= min);
 }
 
+/** G51 (run 20261217-0807-8858): a Standard or Full run whose plan has ui: true or whose repository has a web, cli, ios or android surface names its user flows. */
+function flowsNeeded(s, surfaces) {
+  return (s.mode === 'standard' || s.mode === 'full') && (s.plan?.ui === true || surfaces.some((p) => FLOW_SURFACES.includes(p.profile)));
+}
+
 /** Gates shared by `approve plan`, the quick-mode direct start and an unattended run's own plan approval (beginExecution). */
 function executionGates(s, cwd) {
   if (!s.plan) fail('no plan (mis plan set <file>)');
@@ -178,6 +183,8 @@ function executionGates(s, cwd) {
     const missing = ['BRIEF', 'STACK', '3D'].filter((k) => !new RegExp(`^${k}:[ \\t]*\\S`, 'mi').test(note.text)).map((k) => `${k}:`);
     if (missing.length) fail(`standard mode UI plan: the latest design note for the current plan is missing ${missing.join(', ')}; BRIEF:, STACK: and 3D: must each be at the start of a line (no list marker or indent), with text after the colon on the same line; record the light design step again: mis note design -`);
   }
+  // G51 (run 20261217-0807-8858): Before, a plan with user-facing screens needed no flows; now the plan names them (or says none: <why>) before approval
+  if (!s.plan.flows?.length && flowsNeeded(s, detectQa(repoRoot(cwd), { surfacesOnly: true }).profiles)) fail('the plan needs user flows: add "flows" to the plan ("<id> (web|cli|ios|android|desktop): <steps>" from the acceptance criteria, or ["none: <why>"] when no user-facing behavior changes; refused with ui: true), then mis plan set');
   const open = openAmbiguities(s, cwd);
   if (open.length) fail(`unresolved ambiguity: ${open.map((q) => `${q.id} (${q.impact}) ${q.question}`).join('; ')}`);
 }
@@ -478,6 +485,18 @@ export function reviewScope(text, counts, changed) {
   return scope;
 }
 
+/** G51 (run 20261217-0807-8858): Before, a passing design review needed only a changed file; now it cites a screenshot (an existing .png inside the repository, relative to its root) and DESIGN.md when there is one. */
+function designEvidence(text, root) {
+  const real = realpathSync(root);
+  const shot = (text.match(/[^\s`'"()<>[\]*]+\.png\b/gi) ?? []).some((p) => {
+    if (isAbsolute(p)) return false;
+    try { const f = realpathSync(resolve(root, p)); return !relative(real, f).startsWith('..') && statSync(f).isFile(); } catch { return false; }
+  });
+  const missing = [...(shot ? [] : ['an existing .png screenshot path inside the repository (relative to its root, e.g. docs/make-it-ship/<run>/screens/<flow>-1.png)']),
+    ...(existsSync(join(root, 'DESIGN.md')) && !text.includes('DESIGN.md') ? ['the name DESIGN.md'] : [])];
+  if (missing.length) fail(`a passing design review must cite ${missing.join(' and ')}`);
+}
+
 function review([sub, kind, file], cwd) {
   if (sub !== 'add' || !REVIEW_KINDS.includes(kind) || !file) fail(`usage: mis review add <${REVIEW_KINDS.join('|')}> <md-file|->`);
   const src = resolve(cwd, file);
@@ -495,6 +514,7 @@ function review([sub, kind, file], cwd) {
       const changed = changedFiles(repoRoot(cwd), s.baseCommit, tree).map((c) => c.path.split(' → ').pop()).filter((f) => !f.startsWith(`${REPORT_DIR}/`));
       scope = reviewScope(text, counts, changed);
     }
+    if (kind === 'design' && counts.blocking === 0) designEvidence(text, repoRoot(cwd));
     if (reopen) transition(s, 'VERIFYING');
     const n = s.reviews.length + 1;
     mkdirSync(join(run.dir, 'reviews'), { recursive: true });
@@ -576,7 +596,7 @@ async function check([name], cwd, opts = {}) {
     if (pastDeadline(s)) extendDeadline(run, limits(cwd, cfgRoot));
     s.evidenceSeq = (s.evidenceSeq ?? s.evidence.length) + 1;
     const id = `E${s.evidenceSeq}`;
-    return { event: { type: 'check-start', id, check: name }, result: { id, dir: run.dir } };
+    return { event: { type: 'check-start', id, check: name }, result: { id, dir: run.dir, runId: s.runId } };
   });
   const { id, dir } = pre;
   const marker = join(dir, 'running', `${process.pid}.json`);
@@ -590,6 +610,8 @@ async function check([name], cwd, opts = {}) {
   if (!def) rec.reason = cfg.exists ? `check "${name}" is not defined in .make-it-ship.json` : 'no .make-it-ship.json (run `mis init`)';
   else {
     const env = { CI: '1', ...process.env, MIS_CLI: fileURLToPath(new URL('../mis.mjs', import.meta.url)), MIS_CHECK: name };
+    // G51 (run 20261217-0807-8858): only qa-flow gets a folder for its screenshots, under docs/make-it-ship (outside the tree hash)
+    if (name === 'qa-flow') { env.MIS_SHOTS = join(root, REPORT_DIR, runFolder(pre), 'screens'); mkdirSync(env.MIS_SHOTS, { recursive: true }); }
     // The script's `mis browse` runs the check's own daemon, detached: outside the process group a timeout kills. Stop one a
     // killed check left before, and one the script left or a timeout cut off (even mid-start) after. A submodule or GIT_DIR
     // (another common dir) and a script that runs `mis browse` outside the repo (the per-user dir, which worktrees share) get
@@ -609,6 +631,8 @@ async function check([name], cwd, opts = {}) {
   const masked = maskSecrets(stripVTControlCharacters(`$ ${(def?.argv ?? [name]).join(' ')}\n${output}${rec.reason ? `\n[make-it-ship] BLOCKED: ${rec.reason}\n` : ''}`));
   // G14: a FAIL names the failing tests, from the masked output (a secret in a test name is not stored)
   if (rec.status === 'FAIL') { const t = failingTests(masked); if (t.total) rec.failingTests = t; }
+  // G51 (run 20261217-0807-8858): qa-flow's lines FLOW <id> PASS|FAIL, from the masked output, become evidence flows (the last line for an id wins)
+  if (name === 'qa-flow') rec.flows = Object.fromEntries([...masked.matchAll(/^FLOW ([a-z0-9][a-z0-9-]*) (PASS|FAIL)[ \t]*$/gm)].map((m) => [m[1], m[2]]));
   writeFileSync(join(dir, rec.log), masked);
   return mutate(cwd, (run) => {
     const s = run.state;
@@ -648,9 +672,12 @@ export function verdictContext(run, cwd) {
     // P1, user decision Q1: a ui plan on the web needs accessibility and layout checks, also before they are defined (MISSING)
     if (ui && surfaces.some((p) => p.profile === 'web')) for (const n of UI_CHECKS) if (!required.includes(n)) required.push(n);
   }
+  // G51 (run 20261217-0807-8858): Before, flows were not read; now a run that needs them requires qa-flow unless the plan says none (a Quick plan requires nothing new)
+  const flowsRequired = flowsNeeded(run.state, surfaces);
+  if (cfg.config && flowsRequired && run.state.plan?.flows?.length && !flowsNone(run.state.plan) && !required.includes('qa-flow')) required.push('qa-flow');
   const s = run.state;
   const configChangedUnapproved = s.configHash !== cfg.configHash && !(s.approvals ?? []).some((a) => a.action === 'config' && a.configHash === cfg.configHash);
-  return { treeHash: tree, configHash: cfg.configHash, required, surfaces, configChangedUnapproved,
+  return { treeHash: tree, configHash: cfg.configHash, required, flowsRequired, surfaces, configChangedUnapproved,
     wipOnBranch: wipOnBranch(s, root).map((w) => w.commit), dependencyChanged: changed.length > 0, changedManifests: changed, undeclared3d, undeclared3dError, configErrors: cfg.errors, configExists: cfg.exists };
 }
 
@@ -733,10 +760,12 @@ function report(args, cwd) {
     mkdirSync(join(root, REPORT_DIR, folder), { recursive: true });
     const changes = changedFiles(root, s.baseCommit, ctx.treeHash);
     const gate = gateDecisions(root, s.startedAt);
+    const screens = join(root, REPORT_DIR, folder, 'screens');
+    const shots = existsSync(screens) ? readdirSync(screens) : [];
     // X8 (run 20261211-1105-e734): the plan amends (mis plan set in EXECUTING or VERIFYING), one report line each with its time
     const amends = readEvents(run).filter((e) => e.type === 'plan' && e.amended);
     writeFileSync(join(root, rel), renderReport(TEMPLATE, { state: s, ctx: { ...ctx, parallelMax: parallelMax() }, verdict: v, changes, warnings: uiWarnings(s, () => changes), layout: changedLayoutGaps(root, ctx.treeHash, changes), debt: shortcutDebt(root),
-      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, amends, guardOn: guardOn(), planApprovalOn: planApprovalOn(), generatedAt: new Date().toISOString() }));
+      gateDecisions: gate.decisions, gateUnreadable: gate.unreadable, amends, shots, guardOn: guardOn(), planApprovalOn: planApprovalOn(), generatedAt: new Date().toISOString() }));
     s.lastReport = { path: rel, verdict: v.verdict, treeHash: ctx.treeHash };
     return { event: { type: 'report', verdict: v.verdict, path: rel }, result: { path: rel, verdict: v.verdict, reasons: v.reasons, state: s.state } };
   });

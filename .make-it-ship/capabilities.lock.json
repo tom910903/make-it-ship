@@ -146,6 +146,7 @@
     "code-simplifier",
     "critic",
     "debugger",
+    "design-reviewer",
     "designer",
     "document-specialist",
     "executor",

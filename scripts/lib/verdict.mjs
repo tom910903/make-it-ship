@@ -35,12 +35,14 @@ function planChanged(state) {
 export function requiredReviews(state) {
   const kinds = state.mode === 'quick' ? ['quality'] : ['spec', 'quality'];
   if ((state.riskFlags ?? []).length) kinds.push('security');
+  // G51 (run 20261217-0807-8858): Before, a ui plan needed no design review; now a ui Standard/Full plan does
+  if (state.plan?.ui === true && state.mode !== 'quick') kinds.push('design');
   return kinds;
 }
 
 /**
  * @param state run state
- * @param ctx {treeHash, configHash, required: string[], dependencyChanged: boolean, undeclared3d?: string[], undeclared3dError?: string|null}
+ * @param ctx {treeHash, configHash, required: string[], dependencyChanged: boolean, undeclared3d?: string[], undeclared3dError?: string|null, flowsRequired?: boolean}
  * @returns {{verdict:'VERIFIED'|'PARTIAL'|'BLOCKED'|'FAILED', reasons:string[], checks:Record<string,string>}}
  */
 export function verdict(state, ctx) {
@@ -56,8 +58,19 @@ export function verdict(state, ctx) {
   if (state.state === 'BLOCKED') return { verdict: 'BLOCKED', reasons: [`run blocked: ${state.blockedReason ?? 'unknown'}`], checks };
   if (blocked.length && !failed.length) return { verdict: 'BLOCKED', reasons: blocked.map((n) => `required check ${n} could not run`), checks };
 
+  // G51 (run 20261217-0807-8858): with ctx.flowsRequired the plan names its user flows (id = text before ' (') and the latest
+  // non-stale qa-flow evidence reports each: FLOW <id> FAIL is FAILED (PASS or FAIL status), an unreported id is PARTIAL
+  const flows = state.plan?.flows ?? [];
+  const noFlows = ctx.flowsRequired && !flows.length;
+  const flowIds = ctx.flowsRequired && !String(flows[0]).startsWith('none:') ? flows.map((f) => String(f).split(' (')[0]) : [];
+  const qf = latest.get('qa-flow');
+  const qfStatus = qf && evidenceStatus(qf, ctx);
+  const flowMap = flowIds.length && (qfStatus === 'PASS' || qfStatus === 'FAIL') ? qf.flows ?? {} : null;
+  const flowFails = flowMap ? flowIds.filter((id) => flowMap[id] === 'FAIL').map((id) => `flow ${id} failed in qa-flow`) : [];
+
   const fails = [
     ...failed.map((n) => `required check ${n} failed`),
+    ...flowFails,
     ...blockingReviews.map((r) => `${r.kind} review has ${r.blocking} blocking issue(s)`),
   ];
   if (fails.length) return { verdict: 'FAILED', reasons: fails, checks };
@@ -72,6 +85,8 @@ export function verdict(state, ctx) {
   // whatever its hash (a plan set back to an older approved one included) and its state (a cancelled run included), so it stays PARTIAL
   if (planChanged(state) || state.approvalPending === true) partial.push('plan changed after approval: mis approve plan');
   for (const [n, s] of req) if (s === 'STALE' || s === 'MISSING') partial.push(`required check ${n} is ${s === 'STALE' ? 'stale (code or config changed)' : 'not run'}`);
+  if (noFlows) partial.push('no user flows named in the plan: add "flows" ("<id> (<surface>): <steps>", or ["none: <why>"]) from the acceptance criteria (mis plan set; an amend goes back to approval)');
+  if (flowMap && qfStatus === 'PASS') for (const id of flowIds) if (!Object.hasOwn(flowMap, id)) partial.push(`flow ${id} was not reported by qa-flow (its script prints FLOW ${id} PASS)`);
   for (const k of requiredReviews(state)) if (!reviews.has(k)) partial.push(`${k} review missing for current code`);
   for (const q of state.interview ?? []) if (q.impact === 'HIGH' && !q.answer) partial.push(`HIGH ambiguity ${q.id} unresolved`);
   for (const [id, w] of Object.entries(state.worktrees ?? {})) {

@@ -25,12 +25,14 @@ mis plan set - <<'MIS'
   "plannedFiles": ["src/**", "test/**"],
   "riskFlags": [],
   "howToRun": ["npm test", "node bin/cli.js --help"],
-  "ui": false
+  "ui": false,
+  "flows": ["login (web): open /login, sign in, see the dashboard"]
 }
 MIS
 ```
 
    `riskFlags` ⊆ `auth, payment, pii, migration, security`. `ui: true` when the work builds or changes web, desktop, iOS or Android screens (decided at the run skill's step 2b from the request): before `mis approve plan`, Standard then requires design-explore's light design step and Full the whole design-explore. Tasks may add `"dependsOn": ["T1"]`; `files` is the task's ownership for parallel work. `mis` rejects unknown keys and prints every schema error; fix and resend.
+   **Flows** (`flows`; Standard and Full with `ui: true` or a web, cli, ios or android surface in `mis qa detect`, where `mis approve plan` refuses a plan without it): the 1 to 5 main user flows, taken from the acceptance criteria, each `"<id> (<surface>): <steps>"` with the id in lower-case letters, digits and `-` and the surface `web`, `cli`, `ios`, `android` or `desktop`, such as `"login (web): open /login, sign in, see the dashboard"`. A change that touches no user-facing behavior says `["none: <why>"]` instead (refused with `ui: true`). With questions off the agent picks the flows itself and the plan records them; the approval shows them, and the qa phase turns them into the `qa-flow` check.
    **3D decision** (required with `ui: true`; the rules are design-explore's **3D decision** section): `"3d": false` with `"3dReason"` (why no 3D), or `"3d": true` with `"3dProposal"`, an object with exactly these seven items:
    - `tier`: `{"level": 2 to 6, "belowFails": "<why the level below is not enough>"}`; level 1, a still image, is `"3d": false`. Level 5 is AR: its `qa-3d-model` also runs `mis 3d inspect --arkit` on every .usdz and `mis 3d ar` (qa phase), and AR placement and frame rate on real devices are manual checks 13 and 14, which the report lists as BLOCKED, not counted in the verdict.
    - `tech`: `[{"platform", "name", "docs", "version"}]`, one per target platform: the library, the https URL of the official docs read for it and the version they describe.
@@ -60,6 +62,8 @@ When the plan must outlive this session (Full mode, 4+ tasks, the user asks for 
 - <a screen the work builds or changes, and its platform> (or only: none)
 ## 3D
 <!-- none: <why the screens need no 3D> (or a json code block holding the "3dProposal" object) -->
+## Flows
+- <id> (<surface>): <steps> (or only: none: <why>)
 ## Tasks
 ### T1: <title>
 Files: src/x.ts, test/x.test.ts
@@ -74,7 +78,7 @@ Test command: node --test test/x.test.ts
 - `npm test`
 ```
 
-`mis plan check <file>` must pass; it exits 1 and lists missing sections (goal, tasks, a criterion per task, acceptance criteria, verification, the screens of an empty `## UI`). A `## UI` section that lists screens gives the plan `ui: true`; `none` gives no ui. A `## 3D` section records the 3D decision and is required when `## UI` lists screens: one line `none: <why>` (or `없음: <why>`) gives `"3d": false` with that reason; a fenced code block tagged `json` holding the proposal object gives `"3d": true` with it as `"3dProposal"`. Without it, or in another form, `mis plan check` lists `the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)` as missing. Without screens, delete the `## 3D` section or write `none: <why>` under it: a `## 3D` section that keeps only the template's comment is reported missing too. To execute a plan document later (another session or person): `mis start --plan docs/make-it-ship/plans/<slug>.md` creates the run with its tasks loaded; continue at step 6 (mode) with every gate as usual.
+`mis plan check <file>` must pass; it exits 1 and lists missing sections (goal, tasks, a criterion per task, acceptance criteria, verification, the screens of an empty `## UI`). A `## UI` section that lists screens gives the plan `ui: true`; `none` gives no ui. A `## Flows` section (`## 사용자 흐름`) gives `flows`: one bullet per flow, or the single line `none: <why>`. A `## 3D` section records the 3D decision and is required when `## UI` lists screens: one line `none: <why>` (or `없음: <why>`) gives `"3d": false` with that reason; a fenced code block tagged `json` holding the proposal object gives `"3d": true` with it as `"3dProposal"`. Without it, or in another form, `mis plan check` lists `the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)` as missing. Without screens, delete the `## 3D` section or write `none: <why>` under it: a `## 3D` section that keeps only the template's comment is reported missing too. To execute a plan document later (another session or person): `mis start --plan docs/make-it-ship/plans/<slug>.md` creates the run with its tasks loaded; continue at step 6 (mode) with every gate as usual.
 
 ## Several independent goals (OMC ultragoal)
 

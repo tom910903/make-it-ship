@@ -2,6 +2,12 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head; `v1.4.0`: the commit after the one that set the version, which fixed the release CI).
 
+## 1.7.0 — 2026-12-17
+- A ui plan in Standard and Full needs a design review (the new read-only `design-reviewer` agent, `mis review add design`); without it the verdict is `PARTIAL`. It judges the rendered screens against DESIGN.md, the chosen variant and the acceptance criteria.
+- Plans carry `flows`: the 1 to 5 main user flows taken from the acceptance criteria (`"<id> (<surface>): <steps>"`), or `["none: <why>"]` for a change with no user-facing behavior (refused with `ui: true`). `mis approve plan` refuses a Standard or Full plan that needs flows and has none; the approval and the report show them.
+- `mis qa detect` proposes the `qa-flow` check (`node qa/flows.mjs`) for a web, CLI, iOS or Android surface. It is required in Standard and Full when the plan has flows other than none; the script prints `FLOW <id> PASS` or `FLOW <id> FAIL` per flow, a planned flow it does not print keeps the verdict `PARTIAL` and a FAIL line makes it `FAILED`.
+- `mis check qa-flow` sets `MIS_SHOTS` to `docs/make-it-ship/<run>/screens`, outside the tree hash, so saved screenshots never make evidence stale; the report lists the flows and their screenshots.
+
 ## 1.6.1 — 2026-12-16
 - The 3D spec's plan-stage trials (AC10, after P1) ran in real `claude -p` sessions in synthetic repositories, recorded as manual check 18: 3 of 5 passed (the AR product page with `"3d": true` at tier 5 and all seven items, and both negative controls with `"3d": false` and a reason); the sneaker viewer stopped before planning and the paper-plane game chose a 2D canvas.
 - The interview phase tells a non-interactive session (as in `claude -p`, which has no AskUserQuestion tool and ends with its reply) to ask nothing, leave HIGH items open and plan anyway (`mis plan set` takes a plan with open questions), so it stops at the approval gate; an interactive session without the tool (Codex) asks in text. The sneaker viewer trial still asked before planning.

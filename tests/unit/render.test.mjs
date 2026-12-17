@@ -294,3 +294,38 @@ test('a review note whose provider has no pass or fail on the task still puts it
   const s = { ...s49, notes: [d('T1', 'claude', 'review', { findings: 2 })] };
   assert.match(rep49(s), /\| claude \| 0 \| 0\/0 \| 0 \| 0 \| 2 \| 0 \|/);
 });
+
+// G51 (run 20261217-0807-8858): the user flows block, with the flows' screenshots linked
+const TEMPLATE51 = fileURLToPath(new URL('../../templates/report.md', import.meta.url));
+const flowsOf = (flows, evidence = [], shots) => {
+  const s = { ...s49, plan: { ...s49.plan, flows }, evidence };
+  return renderReport(TEMPLATE51, { state: s, ctx: { ...c49, required: [] }, verdict: verdict(s, c49), changes: [], guardOn: true, planApprovalOn: true, generatedAt: 'now', ...(shots ? { shots } : {}) });
+};
+const FLOWS = ['login (web): sign in', 'export (cli): run export'];
+
+test('flows block: PASS, FAIL and no report per flow with the evidence id and status, and only that flow\'s files linked', () => {
+  const ev = [{ id: 'E7', check: 'qa-flow', status: 'PASS', treeHash: T, configHash: C, flows: { login: 'PASS' } }];
+  const out = flowsOf(FLOWS, ev, ['login-1.png', 'login-2.png', 'export.txt', 'login-x.png', 'logins-1.png', 'evil](x).png', 'Login-1.png', 'export-1.txt']);
+  assert.match(out, /사용자 흐름 \(qa-flow, 스크린샷은 증거\):/);
+  assert.match(out, /login \(web\): sign in.*PASS.*E7/);
+  assert.match(out, /export \(cli\): run export.*보고 없음.*E7/);
+  assert.match(out, /!\[login-1\.png\]\(screens\/login-1\.png\) !\[login-2\.png\]\(screens\/login-2\.png\)/);
+  assert.match(out, /\[export\.txt\]\(screens\/export\.txt\)/);
+  assert.doesNotMatch(out, /login-x|logins-1|evil|Login-1|export-1/);
+  assert.match(flowsOf(['constructor (web): x'], [{ ...ev[0], flows: {} }]), /constructor \(web\): x: 보고 없음/);
+  const bad = flowsOf(FLOWS, [{ ...ev[0], status: 'FAIL', flows: { login: 'FAIL' } }]);
+  assert.match(bad, /login \(web\): sign in.*FAIL/);
+});
+
+test('flows block: STALE evidence is shown, no qa-flow evidence says it did not run', () => {
+  const ev = [{ id: 'E7', check: 'qa-flow', status: 'PASS', treeHash: 'old', configHash: C, flows: { login: 'PASS' } }];
+  assert.match(flowsOf(FLOWS, ev), /login \(web\).*E7.*STALE/);
+  assert.match(flowsOf(FLOWS), /login \(web\): sign in.*\(qa-flow 미실행\)/);
+});
+
+test('flows block: none renders one line, no flows renders nothing', () => {
+  assert.match(flowsOf(['none: no user-facing change']), /^사용자 흐름: none: no user-facing change$/m);
+  assert.doesNotMatch(flowsOf(['none: x']), /사용자 흐름 \(qa-flow/);
+  assert.doesNotMatch(flowsOf(undefined), /사용자 흐름/);
+  assert.doesNotMatch(flowsOf([]), /사용자 흐름/);
+});

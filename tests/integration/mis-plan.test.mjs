@@ -12,7 +12,7 @@ const PLAN = {
   tasks: [{ id: 'T1', title: 'greet', acceptance: ['greet("a") returns "hi a"'] }],
 };
 // G3 (run 20261201-1556-f925): a plan with screens records its 3D decision, so the ui fixtures say "3d": false with a reason.
-const UI_PLAN = { ...PLAN, ui: true, '3d': false, '3dReason': 'a settings form gains nothing from 3D' };
+const UI_PLAN = { ...PLAN, ui: true, '3d': false, '3dReason': 'a settings form gains nothing from 3D', flows: ['settings (web): open the form, change a value, save'] }; // G51: a ui plan names its flows
 const CRITIC_OK = 'VERDICT: ACCEPT\nBLOCKING: 0\nMAJOR: 0\n\nLooks fine.\n';
 const CRITIC_BAD = 'VERDICT: REVISE\nBLOCKING: 1\nMAJOR: 0\n\nMissing tests.\n';
 
@@ -596,4 +596,38 @@ test('plan task fields: design, tests, testCommand validate and parse', async ()
   assert.deepEqual(plan.tasks[0].acceptance, ['does x']);
   assert.deepEqual(plan.tasks[1], { id: 'T2', title: 'b', acceptance: ['y'] });
   assert.deepEqual(validatePlan(plan), []);
+});
+
+// G51 (run 20261217-0807-8858): plan flows, in JSON and in a markdown plan
+test('G51: flows validate (format, surface, duplicate id, none) and parse from ## Flows and ## 사용자 흐름', async () => {
+  const { validatePlan, flowIds, flowsNone, FLOW_RE } = await import('../../scripts/lib/plan.mjs');
+  const { parsePlanDoc } = await import('../../scripts/lib/plandoc.mjs');
+  const withFlows = (flows, x = {}) => ({ ...PLAN, ...x, flows });
+  const good = ['login (web): open /login, sign in', 'tray-menu (desktop): click the tray icon', 'help (cli): run --help'];
+  assert.deepEqual(validatePlan(withFlows(good)), []);
+  assert.deepEqual(flowIds(withFlows(good)), ['login', 'tray-menu', 'help']);
+  assert.deepEqual(validatePlan(withFlows(['none: only an internal refactor'])), []);
+  assert.deepEqual(validatePlan(withFlows(['none-selected (web): pick nothing, see the empty state'])), []);
+  assert.deepEqual([flowIds(withFlows(['none: r'])), flowsNone(withFlows(['none: r'])), flowsNone(withFlows(good)), flowsNone(PLAN), flowIds(PLAN)], [[], true, false, false, []]);
+  assert.ok(FLOW_RE.test('a1 (ios): x'));
+  assert.deepEqual(validatePlan(withFlows(['Login (web): x'])).length, 1);
+  assert.match(validatePlan(withFlows(['Login (web): x']))[0], /Login \(web\): x/);
+  assert.match(validatePlan(withFlows(['a (tv): x']))[0], /a \(tv\): x/);
+  const dup = validatePlan(withFlows(['a (web): x', 'a (cli): y']));
+  assert.equal(dup.length, 1);
+  assert.match(dup[0], /duplicate flow id a/);
+  assert.match(validatePlan(withFlows(['none: ']))[0], /none/);
+  assert.match(validatePlan(withFlows(['none: r', 'a (web): x']))[0], /none/);
+  assert.match(validatePlan(withFlows(['none: r'], { ...UI_PLAN }))[0], /ui: true/);
+  assert.deepEqual(validatePlan(withFlows(good, { ...UI_PLAN })), []);
+  assert.match(validatePlan(withFlows([]))[0], /flows/);
+  assert.match(validatePlan(withFlows('a (web): x'))[0], /flows/);
+  const doc = (h, body) => `## Goal\ng\n## ${h}\n${body}\n## Tasks\n### T1: a\n- x\n## Acceptance criteria\n- z\n## Verification\n- \`x\`\n`;
+  for (const h of ['Flows', '사용자 흐름']) {
+    const { plan, missing } = parsePlanDoc(doc(h, '- login (web): open /login\n- help (cli): run --help'));
+    assert.deepEqual([missing, plan.flows], [[], ['login (web): open /login', 'help (cli): run --help']]);
+    assert.deepEqual(parsePlanDoc(doc(h, 'none: no user-facing change')).plan.flows, ['none: no user-facing change']);
+    assert.deepEqual(parsePlanDoc(doc(h, '- none: no user-facing change')).plan.flows, ['none: no user-facing change']);
+  }
+  assert.equal('flows' in parsePlanDoc(doc('Notes', '- a')).plan, false);
 });

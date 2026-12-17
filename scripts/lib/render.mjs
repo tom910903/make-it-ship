@@ -113,20 +113,38 @@ const list = (items, empty) => (items.length ? items.map((i) => `- ${i}`).join('
 // G14: the failing tests a FAIL record names, in its table cell: | is escaped so a name cannot end the cell
 const failingCell = (t) => (t ? ` — 실패한 테스트: ${t.names.map((n) => `\`${n.replaceAll('|', '\\|')}\``).join(', ')}${t.total > t.names.length ? ` 등 (총 ${t.total}개)` : ''}` : '');
 
+// G51 (run 20261217-0807-8858): Before, the report did not show the plan's user flows; now a block after the checks table gives each flow's
+// qa-flow result and links its screenshots. Only names of the form <id>-<digits>.png or <id>.txt are linked, so a file name cannot break the markdown
+const SHOT_NAME = /^[a-z0-9][a-z0-9.-]*\.(png|txt)$/;
+function flowsBlock(flows, e, ctx, shots) {
+  if (!flows?.length) return '';
+  if (flows[0].startsWith('none:')) return `사용자 흐름: ${flows[0]}`;
+  const lines = ['사용자 흐름 (qa-flow, 스크린샷은 증거):'];
+  for (const f of flows) {
+    const id = f.split(' (')[0];
+    const result = e ? `${e.flows && Object.hasOwn(e.flows, id) ? e.flows[id] : '보고 없음'} (${e.id}, ${evidenceStatus(e, ctx)})` : '(qa-flow 미실행)';
+    const links = shots.filter((n) => SHOT_NAME.test(n) && (n === `${id}.txt` || (n.startsWith(`${id}-`) && /^\d+\.png$/.test(n.slice(id.length + 1)))))
+      .map((n) => (n.endsWith('.png') ? `![${n}](screens/${n})` : `[${n}](screens/${n})`));
+    lines.push(`- ${f}: ${result}`, ...(links.length ? [`  ${links.join(' ')}`] : []));
+  }
+  return lines.join('\n');
+}
+
 /**
  * @param data {state, ctx, verdict, changes: {status,path}[], warnings: string[] (listed in §6, not in the verdict),
  *   gateDecisions: decisions the agent took instead of asking (§8; G41: every run's, before only an unattended run's),
  *   gateUnreadable: numbers of decisions.jsonl lines that could not be read for them (§8), amends: the run's plan amend events (§8, X8),
  *   guardOn: the guard state at report time (§8), planApprovalOn: the questions setting at report time (§8; G41, before the plan-approval
- *   setting), generatedAt}
+ *   setting), shots: file names in the run's screens directory (G51), generatedAt}
  */
-export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], gateDecisions = [], gateUnreadable = [], amends = [], guardOn, planApprovalOn, generatedAt }) {
+export function renderReport(templatePath, { state: s, ctx, verdict: v, changes, warnings = [], layout = [], debt = [], gateDecisions = [], gateUnreadable = [], amends = [], shots = [], guardOn, planApprovalOn, generatedAt }) {
   const latest = latestEvidence(s);
   const tasks = s.plan?.tasks ?? [];
   const evRows = (s.evidence ?? []).map((e) => `| ${e.id} | ${e.check} | \`${(e.argv ?? []).join(' ')}\` | ${e.exitCode ?? '—'} | ${e.status}${e.reason ? ` (${e.reason})` : ''}${failingCell(e.failingTests)} | ${evidenceStatus(e, ctx)} | ${e.endedAt ?? ''} |`);
-  const checks = evRows.length
+  const flowsText = flowsBlock(s.plan?.flows, latest.get('qa-flow'), ctx, shots);
+  const checks = (evRows.length
     ? ['| ID | check | 명령(argv) | exit | 기록 당시 | 현재 코드 기준 | 종료 시각 |', '|---|---|---|---|---|---|---|', ...evRows].join('\n')
-    : '실행된 check가 없다.';
+    : '실행된 check가 없다.') + (flowsText ? `\n\n${flowsText}` : '');
   const opinions = (s.notes ?? []).filter((n) => n.kind === 'second-opinion').map((n) => `second opinion (다른 모델, 판정에 미반영): ${n.text.trim().split('\n')[0]}`);
   // G3 (run 20261201-1556-f925): after an amend a code review of an older plan no longer counts (verdict.mjs currentReviews)
   const basis = (r) => (['plan-critic', 'product'].includes(r.kind) || olderPlan(s, r)

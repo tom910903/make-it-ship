@@ -161,21 +161,24 @@ test('a quick run without risk flags amended keeps its state and needs no approv
 });
 
 test('a quick run with every task DONE amended with "3d": true is raised to standard and is PARTIAL in mis verdict, mis report and mis ship (NOT READY) until mis approve plan (critic round 1 B1)', () => {
-  const dir = makeRepo({ '.make-it-ship.json': CFG });
+  // G51: the amended ui plan names a flow, so qa-flow is defined and run, and the design review cites a screenshot in the repository
+  const dir = makeRepo({ '.make-it-ship.json': { ...CFG, checks: { ...CFG.checks, 'qa-flow': { argv: ['node', '-e', 'console.log("FLOW lamp PASS")'] } } }, 'shot.png': 'x' });
   const plan = { goal: 'Show the lamp', tasks: [task('T1')] };
   ok(m(dir, ['start', '--input', 'x']));
   ok(m(dir, ['plan', 'set', '-'], plan));
   ok(m(dir, ['mode', 'set', 'quick', '--reason', 'small']));
   ok(m(dir, ['task', 'T1', 'start'])); ok(m(dir, ['task', 'T1', 'done']));
   ok(m(dir, ['check', 'unit']));
+  ok(m(dir, ['check', 'qa-flow']));
   ok(m(dir, ['review', 'add', 'quality', '-'], passingReview(dir)));
-  const r = ok(m(dir, ['plan', 'set', '-'], { ...plan, ui: true, '3d': true, '3dProposal': PROPOSAL }));
+  const r = ok(m(dir, ['plan', 'set', '-'], { ...plan, ui: true, '3d': true, '3dProposal': PROPOSAL, flows: ['lamp (cli): run the lamp'] }));
   assert.deepEqual([r.mode, r.state], ['standard', 'AWAITING_APPROVAL']);
   assert.deepEqual([state(dir).modeReasons, state(dir).approvals], [['small', 'raised to standard: a 3D plan ("3d": true)'], []]);
   // the quick run's quality review was of the older plan: after the amend it no longer counts
-  assert.deepEqual(ok(m(dir, ['verdict'])).reasons, [CHANGED, 'spec review missing for current code', 'quality review missing for current code']);
+  assert.deepEqual(ok(m(dir, ['verdict'])).reasons, [CHANGED, 'spec review missing for current code', 'quality review missing for current code', 'design review missing for current code']);
   ok(m(dir, ['review', 'add', 'spec', '-'], passingReview(dir)));
   ok(m(dir, ['review', 'add', 'quality', '-'], passingReview(dir)));
+  ok(m(dir, ['review', 'add', 'design', '-'], passingReview(dir))); // G51: a ui Standard plan needs a design review
   assert.deepEqual(Object.entries(ok(m(dir, ['verdict']))).filter(([k]) => ['verdict', 'reasons', 'state'].includes(k)), [['verdict', 'PARTIAL'], ['reasons', [CHANGED]], ['state', 'AWAITING_APPROVAL']]);
   const rep = ok(m(dir, ['report']));
   assert.deepEqual([rep.verdict, rep.reasons, rep.state], ['PARTIAL', [CHANGED], 'AWAITING_APPROVAL']);

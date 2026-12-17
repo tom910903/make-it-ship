@@ -135,3 +135,44 @@ test('T4: a WIP commit on the branch makes the verdict PARTIAL with one reason p
   assert.deepEqual(judge({ wipOnBranch: [] }), ['VERIFIED', []]);
   assert.deepEqual(judge({}), ['VERIFIED', []]);
 });
+
+// G51 (run 20261217-0807-8858, T1): a ui Standard/Full plan needs a design review; with ctx.flowsRequired the plan must name its flows
+// and the latest qa-flow evidence must report each (FLOW <id> PASS|FAIL)
+test('G51: design review required for ui standard/full only', () => {
+  const judge = (mode, ui, reviews = []) => {
+    const s = base(); s.mode = mode; s.plan.ui = ui; s.reviews = [rev('spec'), rev('quality'), ...reviews];
+    const r = verdict(s, ctx); return [r.verdict, r.reasons];
+  };
+  assert.deepEqual(judge('standard', true), ['PARTIAL', ['design review missing for current code']]);
+  assert.deepEqual(judge('full', true), ['PARTIAL', ['design review missing for current code']]);
+  assert.deepEqual(judge('standard', true, [rev('design')]), ['VERIFIED', []]);
+  assert.deepEqual(judge('standard', false), ['VERIFIED', []]);
+  assert.deepEqual(judge('standard', undefined), ['VERIFIED', []]);
+  const q = base(); q.mode = 'quick'; q.plan.ui = true; q.reviews = [rev('quality')];
+  assert.equal(verdict(q, ctx).verdict, 'VERIFIED');
+});
+
+test('G51: flow rules apply only with ctx.flowsRequired', () => {
+  const judge = (flows, evidence = [], c = { flowsRequired: true }) => {
+    const s = base(); s.plan.flows = flows; s.evidence.push(...evidence);
+    const r = verdict(s, { ...ctx, ...c }); return [r.verdict, r.reasons];
+  };
+  const noFlows = 'no user flows named in the plan: add "flows" ("<id> (<surface>): <steps>", or ["none: <why>"]) from the acceptance criteria (mis plan set; an amend goes back to approval)';
+  assert.deepEqual(judge(undefined), ['PARTIAL', [noFlows]]);
+  assert.deepEqual(judge([]), ['PARTIAL', [noFlows]]);
+  assert.deepEqual(judge(undefined, [], {}), ['VERIFIED', []]);
+  assert.deepEqual(judge(undefined, [], { flowsRequired: false }), ['VERIFIED', []]);
+  assert.deepEqual(judge(['none: refactor only']), ['VERIFIED', []]);
+  const flows = ['login (web): open, sign in', 'export (cli): run export'];
+  const qf = (status, map, over) => ev('qa-flow', status, { flows: map, ...over });
+  assert.deepEqual(judge(flows, [qf('PASS', { login: 'PASS', export: 'PASS' })]), ['VERIFIED', []]);
+  assert.deepEqual(judge(flows, [qf('PASS', { login: 'PASS' })]), ['PARTIAL', ['flow export was not reported by qa-flow (its script prints FLOW export PASS)']]);
+  // a flow id that is a key of every object (constructor) is reported only when the script printed it
+  assert.deepEqual(judge(['constructor (web): x'], [qf('PASS', {})]), ['PARTIAL', ['flow constructor was not reported by qa-flow (its script prints FLOW constructor PASS)']]);
+  assert.deepEqual(judge(flows, [qf('FAIL', { login: 'PASS', export: 'FAIL' })]), ['FAILED', ['flow export failed in qa-flow']]);
+  assert.deepEqual(judge(flows, [qf('PASS', { login: 'FAIL', export: 'PASS' })]), ['FAILED', ['flow login failed in qa-flow']]);
+  // stale evidence counts for nothing: neither reported nor failed
+  assert.deepEqual(judge(flows, [qf('PASS', { login: 'FAIL' }, { treeHash: 'old' })]), ['VERIFIED', []]);
+  // no qa-flow evidence at all: the check's own rules (required list) apply, no flow reason
+  assert.deepEqual(judge(flows), ['VERIFIED', []]);
+});

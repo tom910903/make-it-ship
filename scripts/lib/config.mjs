@@ -106,6 +106,8 @@ export function normalizeConfig(cfg) {
 
 /** Accessibility and layout on the web (P1, user decision Q1): required for a ui: true plan in Standard and Full only, unless a list names them. */
 export const UI_CHECKS = ['qa-a11y', 'qa-layout'];
+/** G51 (run 20261217-0807-8858): the surfaces whose user flows qa-flow drives (detectQa profiles) */
+export const FLOW_SURFACES = ['web', 'cli', 'ios', 'android'];
 /** G3 (run 20261201-1556-f925): the eight 3D checks (3d.md 3.5), named once, in plan.mjs, whose "3d": true plans mark each of them run,
  *  blocked: <reason> or n/a: <reason> (the plan's checks map). */
 export const THREE_D_CHECKS = CHECKS_3D;
@@ -120,12 +122,14 @@ export const THREE_D_CHECKS = CHECKS_3D;
 export function requiredChecks(config, mode, ui = false, threeD = null) {
   const not3d = (n) => !THREE_D_CHECKS.includes(n);
   const run3d = threeD ? THREE_D_CHECKS.filter((n) => Object.hasOwn(threeD, n) && threeD[n] === 'run') : [];
-  const all = Object.keys(config.checks).filter((n) => !UI_CHECKS.includes(n) && not3d(n));
+  // G51 (run 20261217-0807-8858): Before, a defined qa-flow was required like any qa-* check; now the default rules skip it (only
+  // verdictContext adds it, for a run whose plan has flows); a required list that names it keeps it, as for UI_CHECKS.
+  const all = Object.keys(config.checks).filter((n) => !UI_CHECKS.includes(n) && n !== 'qa-flow' && not3d(n));
   if (mode === 'quick') return [...(config.required.quick ?? all).filter(not3d), ...run3d];
   let base = (config.required.standard ?? all).filter(not3d);
   if (mode === 'full') base = [...new Set([...base, ...(config.required.full ?? []).filter(not3d)])];
   // Standard/Full: real-use QA checks (qa-*) are always required when defined.
-  return [...base, ...Object.keys(config.checks).filter((n) => n.startsWith('qa-') && not3d(n) && !base.includes(n) && (ui || !UI_CHECKS.includes(n))), ...run3d];
+  return [...base, ...Object.keys(config.checks).filter((n) => n.startsWith('qa-') && n !== 'qa-flow' && not3d(n) && !base.includes(n) && (ui || !UI_CHECKS.includes(n))), ...run3d];
 }
 
 export function hashConfigText(text) {

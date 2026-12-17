@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { findChrome } from './browse/chrome.mjs';
 import { listDevices } from './android.mjs';
-import { THREE_D_CHECKS } from './config.mjs';
+import { THREE_D_CHECKS, FLOW_SURFACES } from './config.mjs';
 
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 
@@ -105,7 +105,19 @@ export function detectQa(root, probe, threeD = false) {
       : { name: 'qa-a11y', check: { name: 'qa-a11y', argv: ['node', 'qa/android-a11y.mjs'], timeoutSec: 600 }, needsScript: 'qa/android-a11y.mjs', how: a11yHow }];
     profiles.push(blocked ? { ...base, check: null, blocked, uiChecks } : { ...base, check: { name: 'qa-android', argv: ['./gradlew', 'connectedDebugAndroidTest'], timeoutSec: 1800 }, uiChecks });
   }
-  return threeD ? { profiles, threeDChecks: threeDChecks(profiles, device) } : { profiles };
+  const flowCheck = probe?.surfacesOnly ? null : flowProposal(profiles);
+  return { profiles, ...(flowCheck && { flowCheck }), ...(threeD && { threeDChecks: threeDChecks(profiles, device) }) };
+}
+
+// G51 (run 20261217-0807-8858): Before, no check for the user flows of a plan was proposed; now a detected flow surface gets one qa-flow
+// proposal (top level, like threeDChecks), BLOCKED with the reasons when no flow surface has a check.
+const FLOW_HOW = 'Write qa/flows.mjs: one function per plan flow (keep earlier runs\' flows); drive each by surface: web through spawnSync(process.execPath, [process.env.MIS_CLI, \'browse\', ...]) with goto, wait, snapshot -i, click or fill @ref and console --errors (or the project\'s Playwright), Android with mis android launch, ui, tap and type on a device or emulator already online, iOS with UI tests on a simulator already booted plus mis ios shot, a command line through a subprocess (an interactive one as `sh qa/<name>.sh` recorded with mis tty save); take $MIS_SHOTS/<id>-<n>.png at each step that changes the screen (browse screenshot <path>, android shot --out, ios shot --out), for a command line write the transcript to $MIS_SHOTS/<id>.txt, and use os.tmpdir() without MIS_SHOTS; print exactly one line `FLOW <id> PASS` or `FLOW <id> FAIL` per flow and exit non-zero when any fails; always run `browse stop` and close the app. Without a browser or device the defined check FAILS: a check script cannot report BLOCKED. Boot or install only by the existing rules (qa phase steps 3 and 11, the implement phase\'s install rule).';
+function flowProposal(profiles) {
+  const flow = profiles.filter((p) => FLOW_SURFACES.includes(p.profile));
+  if (!flow.length) return null;
+  const name = 'qa-flow';
+  if (flow.some((p) => p.check)) return { name, check: { name, argv: ['node', 'qa/flows.mjs'], timeoutSec: 600 }, needsScript: 'qa/flows.mjs', how: FLOW_HOW };
+  return { name, check: null, blocked: flow.map((p) => `${p.profile}: ${p.blocked}`).join('; '), how: FLOW_HOW };
 }
 
 // G3 (run 20261201-1556-f925), 3d.md 3.5: Before, no 3D checks were proposed; now a 3D run gets one per 3D check, its how naming the method

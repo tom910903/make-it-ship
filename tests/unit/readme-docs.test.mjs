@@ -1332,18 +1332,23 @@ test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it change
   assert.ok(cfg('docs/reference.ko.md').includes('`parallel.max`(`a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once`)'), 'ko: parallel.max in the config line');
 });
 
-test('README.md and README.ko.md name fast mode and say version 1.6.1, package.json and plugin.json are 1.6.1 and CHANGELOG.md keeps the 1.5.0 entry below 1.6.1, 1.6.0 and 1.5.1', () => {
+test('README.md and README.ko.md name fast mode and say version 1.7.0, package.json and plugin.json are 1.7.0 and CHANGELOG.md keeps the 1.5.0 entry below 1.7.0, 1.6.1, 1.6.0 and 1.5.1', () => {
   const read = (f) => readFileSync(join(ROOT, f), 'utf8');
   assert.ok(read('README.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.md names fast mode');
   assert.ok(read('README.ko.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.ko.md names fast mode');
-  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.6.1](https://img.shields.io/badge/version-1.6.1-blue)'), `${f}: the badge`);
-  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.6.1', f); // G50 (run 20261216-1638-5d66): Before, 1.6.0; now 1.6.1
+  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.7.0](https://img.shields.io/badge/version-1.7.0-blue)'), `${f}: the badge`);
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.7.0', f); // G51 (run 20261217-0807-8858): Before, 1.6.1; now 1.7.0
   const log = read('CHANGELOG.md'), i = log.indexOf('## 1.5.0 — 2026-12-15\n');
   const j = log.indexOf('## 1.5.1 — 2026-12-16\n');
   assert.ok(log.indexOf('## 1.6.0 — 2026-12-16\n') > 0 && log.indexOf('## 1.6.0 — 2026-12-16\n') < j && j < i, 'the 1.6.0 entry is on top, above 1.5.1');
   const f = log.slice(log.indexOf('## 1.6.0 — 2026-12-16\n'), j);
   const k = log.indexOf('## 1.6.1 — 2026-12-16\n'); // G50: the plan-stage trials
-  assert.ok(k > 0 && k < log.indexOf('## 1.6.0 — 2026-12-16\n'), 'the 1.6.1 entry is on top, above 1.6.0');
+  const k7 = log.indexOf('## 1.7.0 — 2026-12-17\n'); // G51: the design review, flows, qa-flow, MIS_SHOTS
+  assert.ok(k7 > 0 && k7 < k, 'the 1.7.0 entry is on top, above 1.6.1');
+  for (const s of ['design review', 'flows', '`qa-flow`', '`MIS_SHOTS`']) assert.ok(log.slice(k7, k).includes(s), `the 1.7.0 entry says ${s}`);
+  for (const r of ['README.md', 'README.ko.md']) assert.ok(read(r).includes('`design-reviewer`') && !/21 subagents|서브에이전트 21개/.test(read(r)), `${r} lists design-reviewer in 22 subagents`);
+  assert.ok(read('adapters/codex/AGENTS.md').includes('`design-reviewer`'), 'AGENTS.md lists design-reviewer');
+  assert.ok(k > 0 && k < log.indexOf('## 1.6.0 — 2026-12-16\n'), 'the 1.6.1 entry is above 1.6.0');
   const g = log.slice(k, log.indexOf('## 1.6.0 — 2026-12-16\n'));
   for (const s of ['`claude -p`', 'manual check 18', 'AskUserQuestion']) assert.ok(g.includes(s), `the 1.6.1 entry says ${s}`);
   for (const s of ['`mis setup failover`', '`mis delegate`', '`mis usage`', '`StopFailure`', '`Stop`', 'manual check 17', 'Gemini']) assert.ok(f.includes(s), `the 1.6.0 entry says ${s}`);
@@ -1351,4 +1356,17 @@ test('README.md and README.ko.md name fast mode and say version 1.6.1, package.j
   assert.ok(i > 0 && i < log.indexOf('## 1.4.2 — 2026-12-11'), 'the 1.5.0 entry is above 1.4.2');
   const entry = log.slice(i, log.indexOf('\n## ', i + 1));
   for (const s of ['`mis start --fast`', '`parallel.max`', 'WIP commit', '`mis worktree unwip`', 'linked checkout', '`make-it-ship:implementer`', '69 s', '45 s', '-35%', '+12.9%', '+1.4%']) assert.ok(entry.includes(s), `the entry says ${s}`);
+});
+
+// G51 (run 20261217-0807-8858): the reference names the plan's flows, the qa-flow check with MIS_SHOTS and the required design review, in both languages.
+test('docs/reference (en, ko): the flows field, the qa-flow check and the design-reviewer, with the same code spans', () => {
+  const [ref, refKo] = ['docs/reference.md', 'docs/reference.ko.md'].map((f) => readFileSync(join(ROOT, f), 'utf8'));
+  const row = (t, n) => t.split('\n').find((l) => l.startsWith(`${n}. **`)) ?? '';
+  const spans = (t) => [...t.matchAll(/`[^`\n]+`/g)].map((m) => m[0]).sort();
+  for (const [t, f] of [[ref, 'en'], [refKo, 'ko']]) {
+    for (const s of ['`flows`', '`qa-flow`', '`MIS_SHOTS`', '`FLOW <id> PASS`', '`design-reviewer`', '`docs/make-it-ship/<run>/screens`']) assert.ok(row(t, 6).includes(s), `${f} step 6: ${s}`);
+    assert.ok(t.split('\n').find((l) => l.startsWith('- **') && l.includes('`qa-tester`')).includes('`design-reviewer`'), `${f}: the read-only list has design-reviewer`);
+  }
+  const add = (t) => spans(row(t, 6)).filter((c) => /flows|qa-flow|MIS_SHOTS|FLOW|design-reviewer|screens/.test(c));
+  assert.deepEqual(add(refKo), add(ref), 'the same new code spans in both languages');
 });

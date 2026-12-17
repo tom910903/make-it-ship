@@ -6,6 +6,7 @@
 // ## UI (## 화면)    the screens the work builds or changes (ui: true), or "none"/"없음" (optional; an empty one is missing)
 // ## 3D              the 3D decision, required with screens: one line "none: <why>" or "없음: <why>" ("3d": false), or a ```json
 //                    block with the seven-item proposal ("3d": true); a ## 3D section in neither form is missing
+// ## Flows (## 사용자 흐름)  G51: bullets "<id> (web|cli|ios|android|desktop): <steps>", or one "none: <why>" line (optional)
 // ## Tasks           ### T1: title, then bullets = acceptance criteria;
 //                    optional `Files: a, b` and `Depends on: T1` lines   (required, each task needs a bullet)
 //                    G49: optional `Tests: a, b` (each also in Files), `Test command: node --test x.mjs` (split on whitespace, no shell)
@@ -16,7 +17,7 @@
 const SECTIONS = {
   goal: /^(goal|목표)$/i, constraints: /^(constraints|제약)$/i, nonGoals: /^(non-?goals|out of scope|범위 밖)$/i,
   tasks: /^(tasks|작업)$/i, acceptance: /^(acceptance( criteria)?|수용 기준)$/i, verification: /^(verification( commands)?|how to verify|검증)$/i,
-  riskFlags: /^(risk flags|위험 신호)$/i, ui: /^(ui|화면)$/i, threeD: /^3d$/i,
+  riskFlags: /^(risk flags|위험 신호)$/i, ui: /^(ui|화면)$/i, threeD: /^3d$/i, flows: /^(flows|사용자 흐름)$/i,
 };
 export const REQUIRED_SECTIONS = ['goal', 'tasks', 'acceptance', 'verification'];
 
@@ -67,6 +68,8 @@ export function parsePlanDoc(md) {
     try { threeD = { '3d': true, '3dProposal': JSON.parse(d3.slice(1, -1).join('\n')) }; } catch (e) { broken = `: the json block does not parse: ${e.message}`; }
   }
   if (!threeD && (d3 || screens)) missing.push(`the 3D decision under ## 3D ("none: <why>" or a json block with the seven items)${broken}`);
+  // G51 (run 20261217-0807-8858): ## Flows bullets map to flows as the verification bullets map to howToRun; a bare "none: <why>" line counts too
+  const flows = bullets(body.flows ?? []).length ? bullets(body.flows) : (body.flows ?? []).map((l) => l.trim()).filter(Boolean);
   const plan = {
     goal: (body.goal ?? []).map((l) => l.trim()).filter(Boolean).join(' '),
     ...(bullets(body.constraints ?? []).length ? { constraints: bullets(body.constraints) } : {}),
@@ -76,6 +79,7 @@ export function parsePlanDoc(md) {
     howToRun: bullets(body.verification ?? []).map((c) => c.replace(/^`(.+)`$/, '$1')),
     ...(bullets(body.riskFlags ?? []).length ? { riskFlags: bullets(body.riskFlags).map((x) => x.toLowerCase()) } : {}),
     ...(screens ? { ui: true } : {}),
+    ...(flows.length ? { flows } : {}),
     ...threeD,
   };
   return { plan, missing };
