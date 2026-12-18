@@ -397,8 +397,8 @@ async function runCmd(args, cwd) {
 }
 
 /**
- * Starts the runner detached (hooks and mis delegate run --detach call it): checks the run, a ready task, a connected provider that is not
- * limited, the guard (not for the session's own --detach) and an active runner, then mis detach --lock delegate-<run>. The log is under the user's home, outside every working tree
+ * Starts the runner detached (hooks and mis delegate run --detach call it): checks the run, an active runner, a ready task, a connected
+ * provider that is not limited and the guard (not for the session's own --detach), then mis detach --lock delegate-<run>. The log is under the user's home, outside every working tree
  * (a task merge needs a clean main tree). Never throws. why is kept in the result for the caller's message.
  * @returns {{started: true, log: string, pid: number, why?: string} | {skipped: string}}
  */
@@ -406,11 +406,12 @@ export function startRunner(cwd, { why, pane, skipGuard = false } = {}) {
   try {
     const state = loadRun(cwd)?.state;
     if (!state?.plan || !['EXECUTING', 'VERIFYING'].includes(state.state)) return { skipped: 'no run in EXECUTING or VERIFYING with a plan' };
+    // G56: before the ready check, so a runner that has already taken the ready tasks still makes a second start "active"
+    if (runnerActive(state.runId)) return { skipped: 'a runner is active' };
     if (!state.plan.tasks.some((t) => hasReady(state, t))) return { skipped: 'no ready TODO task' };
     const have = connectedNow(), usage = { codex: codexUsage(), gemini: geminiUsage() };
     if (!have.some((p) => p === 'local' || !usage[p].limited)) return { skipped: have.length ? 'every connected provider is limited' : 'no provider is connected' };
     if (guardOn() && !skipGuard) return { skipped: 'the guard is on' };
-    if (runnerActive(state.runId)) return { skipped: 'a runner is active' };
     const d = opsCommands.detach(['--lock', `delegate-${state.runId}`, '--label', 'delegate', '--timeout', '6h', '--log', join(homeDir(), 'logs', `delegate-${state.runId}.log`),
       '--', process.execPath, MIS_JS, 'delegate', 'run', ...(pane ? ['--pane', pane] : [])], cwd);
     return { started: true, log: d.log, pid: d.pid, ...(why ? { why } : {}) };

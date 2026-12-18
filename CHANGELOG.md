@@ -2,6 +2,9 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head; `v1.4.0`: the commit after the one that set the version, which fixed the release CI).
 
+## 1.9.2 — 2026-12-18
+- A second `mis delegate run --detach` (or a hook's start) while a runner works is skipped as `a runner is active`, also once the runner has taken the ready tasks: the active-runner check now comes before the ready-task check. Before, it was skipped as `no ready TODO task`, and the `--detach` test failed by timing on Linux CI; the test now waits for the lock file and for the task to be taken.
+
 ## 1.9.1 — 2026-12-18
 - A game request that asks for neither 3D nor 2D no longer gets 3D by default: the interview asks which (a HIGH item, `game-3d`, 3D recommended), also with questions off. A session that cannot ask (as in `claude -p`) leaves it open, plans with 3D meanwhile and stops at the approval gate. A game request that asks for 3D or for a flat or 2D look is planned as it asks.
 

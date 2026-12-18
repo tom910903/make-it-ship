@@ -129,10 +129,14 @@ describe('mis delegate run', { concurrency: 4 }, () => {
     const env = { FAKE_ACTION: 'sleep+pass' }; // the stub waits for the release file, so the second start meets the lock
     const first = await s.ok(['delegate', 'run', '--detach'], { env });
     assert.ok(first.started && first.log.startsWith(join(s.h.state, 'logs')) && !first.log.startsWith(s.dir), first.log);
-    const lock = join(s.h.state, 'locks');
-    for (let i = 0; i < 500 && !existsSync(lock); i++) await new Promise((r) => setTimeout(r, 20));
+    // G56 (run 20261218-1756-d32c): Before, this waited for the locks folder, which mis detach makes at once, and a second start made after
+    // the runner took T1 was skipped as "no ready TODO task" (Linux CI run 50251495617); now it waits for the lock file and for T1 to leave
+    // TODO, the order CI met, and startRunner checks the active runner first
+    const lock = join(s.h.state, 'locks', `delegate-${(await s.st()).runId}.lock`);
+    for (let i = 0; i < 500 && !(existsSync(lock) && (await s.state('T1')) !== 'TODO'); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(existsSync(lock) && (await s.state('T1')) !== 'TODO', 'the runner holds the lock and has taken T1');
     const second = await s.ok(['delegate', 'run', '--detach'], { env });
-    assert.match(second.skipped, /active/);
+    assert.equal(second.skipped, 'a runner is active');
     writeFileSync(join(s.h.home, 'release'), '');
     for (let i = 0; i < 1000 && !/mis-detach EXIT=/.test(readFileSync(first.log, 'utf8')); i++) await new Promise((r) => setTimeout(r, 20));
     assert.match(readFileSync(first.log, 'utf8'), /mis-detach EXIT=0/);
