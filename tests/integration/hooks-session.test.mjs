@@ -62,7 +62,7 @@ test('G41: SessionStart with questions off (the default) takes the likeliest rea
   const FORMAT = /restate the decision in one line, give your recommendation and why, then 2-4 concrete options \(AskUserQuestion when available\)\.$/m;
   const off = ctx();
   assert.match(off, /^- Unclear request: take the likeliest reading and state it in one line in the reply; inside a run also record it \(mis interview add, then mis interview resolve\); outside a run nothing is written to the repository\.$/m);
-  assert.match(off, /^- Asking the user \(with questions off, only before what leaves the machine or is hard to undo, unless the user asked for that action\): restate the decision/m);
+  assert.match(off, /^- Asking the user \(with questions off, only before what leaves the machine or is hard to undo, unless the user asked for that action, and about a game request's 3D or 2D when it asks for neither\): restate the decision/m);
   assert.match(off, FORMAT);
   assert.doesNotMatch(off, /ask before building/);
   for (const config of ['{"questions":"on"}', '{"planApproval":"on"}']) {

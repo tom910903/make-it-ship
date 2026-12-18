@@ -1333,19 +1333,22 @@ test('docs/reference (en, ko): the Fast runs paragraph (the flag, what it change
   assert.ok(cfg('docs/reference.ko.md').includes('`parallel.max`(`a positive whole number (default 3): the most tasks one wave of mis parallel plan holds, so at most that many implementers run at once`)'), 'ko: parallel.max in the config line');
 });
 
-test('README.md and README.ko.md name fast mode and say version 1.9.0, package.json and plugin.json are 1.9.0 and CHANGELOG.md keeps the 1.5.0 entry below 1.9.0, 1.8.0, 1.7.0, 1.6.1, 1.6.0 and 1.5.1', () => {
+test('README.md and README.ko.md name fast mode and say version 1.9.1, package.json and plugin.json are 1.9.1 and CHANGELOG.md keeps the 1.5.0 entry below 1.9.1, 1.9.0, 1.8.0, 1.7.0, 1.6.1, 1.6.0 and 1.5.1', () => {
   const read = (f) => readFileSync(join(ROOT, f), 'utf8');
   assert.ok(read('README.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.md names fast mode');
   assert.ok(read('README.ko.md').split('\n').some((l) => l.startsWith('`/make-it-ship:run`') && l.includes('`mis start --fast`')), 'README.ko.md names fast mode');
-  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.9.0](https://img.shields.io/badge/version-1.9.0-blue)'), `${f}: the badge`);
-  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.9.0', f); // G53 (run 20261217-1720-a504): Before, 1.8.0; now 1.9.0
+  for (const f of ['README.md', 'README.ko.md']) assert.ok(read(f).includes('![version 1.9.1](https://img.shields.io/badge/version-1.9.1-blue)'), `${f}: the badge`);
+  for (const f of ['package.json', '.claude-plugin/plugin.json']) assert.equal(JSON.parse(read(f)).version, '1.9.1', f); // G55 (run 20261218-1556-5095): Before, 1.9.0; now 1.9.1
   const log = read('CHANGELOG.md'), i = log.indexOf('## 1.5.0 — 2026-12-15\n');
   const j = log.indexOf('## 1.5.1 — 2026-12-16\n');
   assert.ok(log.indexOf('## 1.6.0 — 2026-12-16\n') > 0 && log.indexOf('## 1.6.0 — 2026-12-16\n') < j && j < i, 'the 1.6.0 entry is on top, above 1.5.1');
   const f = log.slice(log.indexOf('## 1.6.0 — 2026-12-16\n'), j);
   const k = log.indexOf('## 1.6.1 — 2026-12-16\n'); // G50: the plan-stage trials
   const k9 = log.indexOf('## 1.9.0 — 2026-12-17\n'); // G53: codex and gemini HUD parts, update check offline, worktree merge by refs/heads, delegate scope note
-  assert.ok(k9 > 0 && k9 < log.indexOf('## 1.8.0 — 2026-12-17\n'), 'the 1.9.0 entry is on top, above 1.8.0');
+  assert.ok(k9 > 0 && k9 < log.indexOf('## 1.8.0 — 2026-12-17\n'), 'the 1.9.0 entry is above 1.8.0');
+  const k91 = log.indexOf('## 1.9.1 — 2026-12-18\n'); // G55: a game naming neither 3D nor 2D is asked which
+  assert.ok(k91 > 0 && k91 < k9 && log.indexOf('\n## ') === k91 - 1, 'the 1.9.1 entry is on top, above 1.9.0');
+  for (const s of ['`game-3d`', 'questions off', '`claude -p`']) assert.ok(log.slice(k91, k9).includes(s), `the 1.9.1 entry says ${s}`);
   for (const s of ['`codex`', '`gemini`', '`providers`', 'lower bound', '`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`', '`PLAIN_VERSION`', '`refs/heads/<branch>`', 'git rebase --onto', 'git cherry-pick --no-commit', 'scope note']) assert.ok(log.slice(k9, log.indexOf('## 1.8.0 — 2026-12-17\n')).includes(s), `the 1.9.0 entry says ${s}`);
   for (const f of ['docs/reference.md', 'docs/reference.ko.md']) for (const s of ['`codex`', '`gemini`', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'git rebase --onto', 'git cherry-pick --no-commit', 'refs/heads/<', 'owner/repo']) assert.ok(read(f).includes(s), `${f} says ${s}`);
   const k8 = log.indexOf('## 1.8.0 — 2026-12-17\n'); // G52: mis tokens, status --counts, short skill descriptions, test waits

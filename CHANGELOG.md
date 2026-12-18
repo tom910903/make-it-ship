@@ -2,6 +2,9 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head; `v1.4.0`: the commit after the one that set the version, which fixed the release CI).
 
+## 1.9.1 — 2026-12-18
+- A game request that asks for neither 3D nor 2D no longer gets 3D by default: the interview asks which (a HIGH item, `game-3d`, 3D recommended), also with questions off. A session that cannot ask (as in `claude -p`) leaves it open, plans with 3D meanwhile and stops at the approval gate. A game request that asks for 3D or for a flat or 2D look is planned as it asks.
+
 ## 1.9.0 — 2026-12-17
 - A `codex` HUD part shows Codex's 5-hour and weekly usage with reset times (`reset` once the time has passed), the token total and the age of the reading, from the newest local Codex session log, cached by file modification time.
 - A `gemini` HUD part shows today's requests and tokens and the time a limit was hit, from the local session recordings: numbers only, a lower bound, no limit or quota percent is estimated.

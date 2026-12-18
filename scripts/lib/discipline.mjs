@@ -17,7 +17,7 @@ Always, in every task (not only inside a run):
 - Done / passing / fixed: run the verification command and read its output first; report failures with the output.
 - Review feedback: check each point against the code before applying it; push back with evidence when it is wrong.
 - Independent work: hand separate tasks to subagents in parallel; keep authoring and reviewing in separate passes.
-- Asking the user${questions ? '' : ' (with questions off, only before what leaves the machine or is hard to undo, unless the user asked for that action)'}: restate the decision in one line, give your recommendation and why, then 2-4 concrete options (AskUserQuestion when available).${proactive ? `
+- Asking the user${questions ? '' : ' (with questions off, only before what leaves the machine or is hard to undo, unless the user asked for that action, and about a game request\'s 3D or 2D when it asks for neither)'}: restate the decision in one line, give your recommendation and why, then 2-4 concrete options (AskUserQuestion when available).${proactive ? `
 - Next step: when a piece of work ends, suggest in one line the one skill that fits next (after a fix /make-it-ship:review, before merging /make-it-ship:ship, a failing test /make-it-ship:debug); do not run it unasked.` : ''}
 </MAKE_IT_SHIP>`;
 }
