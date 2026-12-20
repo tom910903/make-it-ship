@@ -167,7 +167,7 @@ test('gemini: a .jsonl-only home counts today, a duplicated id once with its las
   });
   const u = geminiUsage({ home, now: NOW });
   assert.deepEqual([u.unknown, u.limited, u.reason, u.windows, u.today], [undefined, false, null, [], { requests: 3, tokens: 120, limitAt: null }]);
-  assert.equal(u.at, NOW - 1000);
+  assert.equal(u.at, T0); // G57: a .jsonl session's at is its last message's time (m3), not the file's
   assert.ok(!JSON.stringify(cacheOf()).includes('SECRET-TEXT') && !JSON.stringify(u).includes('SECRET-TEXT'));
 });
 test('gemini: .json sessions, a files not written today are not counted, fallback info and quota error give limitAt', () => {
@@ -191,13 +191,45 @@ test('gemini: nothing recorded is unknown, a cache hit gives the same numbers', 
 test('gemini: a torn session .json never puts its text in a result, an error or the cache', () => {
   state(null);
   const torn = '{"messages":[{"content":"MARKERWORD', good = jl(gmsg('m1', 'gemini', T0, { tokens: { total: 4 } }));
-  const only = geminiUsage({ home: gHome({ 'session-1.json': torn, 'session-2.jsonl': good }), now: NOW });
+  const tornHome = gHome({ 'session-1.json': torn, 'session-2.jsonl': good });
+  touch(join(tornHome, 'tmp', 'p', 'chats', 'session-1.json'), NOW - 500); // G57: the torn .json is the newest session record
+  const only = geminiUsage({ home: tornHome, now: NOW });
   assert.ok(only.unknown); assert.ok(!JSON.stringify(only).includes('MARKERWORD'));
   const home = gHome({ 'session-1.json': torn, 'session-2.jsonl': good }), f = join(home, 'tmp', 'p', 'chats', 'session-3.json');
   writeFileSync(f, JSON.stringify({ lastUpdated: ISO(NOW), messages: [] })); touch(f, NOW - 500);
   const u = geminiUsage({ home, now: NOW });
   assert.deepEqual(u.today, { requests: 1, tokens: 4, limitAt: null });
   const txt = JSON.stringify([u, cacheOf()]); assert.ok(!txt.includes('MARKERWORD'));
+});
+
+// G57 (run 20261221-0820-f28e): Before, limited read only the newest session .json, and Gemini CLI writes .jsonl since v0.39, so a home with
+// .jsonl records only was never limited; now the newest session record of either kind decides (of two written at once, the later name),
+// by its last record ($ records and a torn line skipped), and a subagent's record is not the session's
+test('gemini: the newest session record of either kind decides limited', () => {
+  state(null);
+  const lim = (files, times = {}) => {
+    const home = gHome(files);
+    for (const [rel, t] of Object.entries(times)) touch(join(home, 'tmp', 'p', 'chats', rel), t);
+    return geminiUsage({ home, now: NOW }).limited;
+  };
+  const quota = gmsg('e1', 'error', T0 + 1000, { content: '429 quota' }), fallback = gmsg('i1', 'info', T0 + 1000, { content: 'Switched to fallback model x' });
+  const ok = gmsg('m2', 'gemini', T0 + 2000, { tokens: { total: 1 } }), asJson = (...m) => JSON.stringify({ lastUpdated: ISO(NOW - 1000), messages: m });
+  assert.deepEqual([
+    lim({ 'session-1.jsonl': jl(gmsg('u1', 'user', T0), quota) }),
+    lim({ 'session-1.jsonl': jl(gmsg('u1', 'user', T0), fallback) }),
+    lim({ 'session-1.jsonl': jl(quota, { $set: { lastUpdated: ISO(NOW) } }) + '{"id":"m9","type":"gem' }),
+    lim({ 'session-1.jsonl': jl(quota, ok, gmsg('m2', 'gemini', T0 + 2000)) }),
+    lim({ 'session-1.json': asJson(quota), 'session-2.jsonl': jl(ok) }, { 'session-1.json': NOW - 5000 }),
+    lim({ 'session-1.json': asJson(ok), 'session-2.jsonl': jl(quota) }, { 'session-1.json': NOW - 5000 }),
+    lim({ 'session-1.jsonl': jl(quota), 'session-2.jsonl': jl(ok) }),
+    lim({ 'session-1.jsonl': jl(ok), 'session-2.jsonl': jl(quota) }),
+    lim({ 'session-1.jsonl': jl(ok), 'sub1/agent.jsonl': jl(quota) }, { 'session-1.jsonl': NOW - 5000 }),
+    // review round 1: the error's own time decides, not the file's, and an earlier message appended again keeps its place
+    lim({ 'session-1.jsonl': jl(gmsg('e1', 'error', YDAY, { content: '429 quota' }), { $set: { lastUpdated: ISO(NOW) } }) }),
+    lim({ 'session-1.jsonl': jl(gmsg('m1', 'gemini', T0), quota, gmsg('m1', 'gemini', T0, { tokens: { total: 2 } })) }),
+  ], [true, true, true, false, false, true, false, true, false, false, true],
+  'quota error, fallback switch, quota then $set and a torn line, a later answer, older .json, newer .jsonl, same time twice, subagent, yesterday\'s error with a $set today, re-appended earlier message');
+  assert.equal(geminiUsage({ home: gHome({ 'session-1.jsonl': jl(gmsg('e1', 'error', YDAY, { content: '429 quota' })) }, YDAY), now: NOW }).limited, false, 'written yesterday');
 });
 
 // G53 review round 1: the last record of an id wins (a later record without tokens counts 0), and an entry of chats/ that cannot be stat'ed is skipped

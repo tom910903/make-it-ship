@@ -107,27 +107,28 @@ export function codexUsage({ home = process.env.CODEX_HOME || join(homedir(), '.
 
 const day = (t) => new Date(t).toLocaleDateString('en-CA');
 
-/** Gemini: limited only when its newest session record ends in a quota error written today (local date); today counts the requests and tokens written today. */
+/** Gemini: limited only when its newest session record (.json or .jsonl) ends in a quota error written today (local date); today counts the requests and tokens written today. */
 // shortcut: Gemini keeps no quota numbers locally, so only a quota error today counts; upgrade when gemini writes usage to its records.
 export function geminiUsage({ home = join(homedir(), '.gemini'), now = Date.now() } = {}) {
   try {
-    const tmp = join(home, 'tmp'), rec = []; // every recording: { f, m, size, json }
+    const tmp = join(home, 'tmp'), rec = []; // every recording: { f, m, size, json, main } (main: a session-* file, not a subagent's)
     for (const proj of readdirSync(tmp)) {
       const chats = join(tmp, proj, 'chats');
       let names; try { names = readdirSync(chats); } catch { continue; }
-      const add = (f, json) => { const s = statSync(f); rec.push({ f, m: s.mtimeMs, size: s.size, json }); };
+      const add = (f, json, main) => { const s = statSync(f); rec.push({ f, m: s.mtimeMs, size: s.size, json, main }); };
       // G53 (review round 1): an entry that cannot be stat'ed (a dangling link, a file deleted after readdir) is skipped, not the whole reader
       for (const n of names) {
         try {
-          if (/^session-.*\.jsonl?$/.test(n)) add(join(chats, n), n.endsWith('.json'));
+          if (/^session-.*\.jsonl?$/.test(n)) add(join(chats, n), n.endsWith('.json'), true);
           else if (statSync(join(chats, n)).isDirectory()) for (const s of sorted(join(chats, n), /\.jsonl$/)) add(join(chats, n, s), false);
         } catch { /* gone or dangling */ }
       }
     }
     if (!rec.length) return unknown('gemini', 'no session record');
     const d = day(now), todays = rec.filter((r) => day(r.m) === d).sort((a, b) => (a.f < b.f ? -1 : 1));
+    // G57: the newest session record of either kind (Gemini CLI writes .jsonl since v0.39), not the newest .json; of two written at once, the later name
     let best = null;
-    for (const r of rec) if (r.json && (!best || r.m > best.m)) best = r;
+    for (const r of rec) if (r.main && (!best || r.m > best.m || (r.m === best.m && r.f > best.f))) best = r;
     const newest = Math.max(...rec.map((r) => r.m)), at0 = (r) => [r.f, r.m, r.size];
     const key = { day: d, today: todays.map(at0), best: best && at0(best), newest: best ? null : newest };
     let r = cached('gemini', key);
@@ -152,9 +153,16 @@ export function geminiUsage({ home = join(homedir(), '.gemini'), now = Date.now(
       }
       let at = newest, hit = false;
       if (best) {
-        let s; try { s = JSON.parse(readFileSync(best.f, 'utf8')); } catch { return unknown('gemini', 'unreadable session record'); } // never e.message: a SyntaxError quotes the log
-        const last = s.messages?.at(-1), body = JSON.stringify(last?.content ?? '');
-        at = Date.parse(s.lastUpdated) || best.m;
+        let last;
+        if (best.json) {
+          let s; try { s = JSON.parse(readFileSync(best.f, 'utf8')); } catch { return unknown('gemini', 'unreadable session record'); } // never e.message: a SyntaxError quotes the log
+          last = s.messages?.at(-1); at = Date.parse(s.lastUpdated) || best.m;
+        } else { // the last message as the today count keeps them (by id, in first place, $ records and a torn line skipped), at its own time, not the file's
+          const byId = new Map();
+          msgs(best.f, false).forEach((m, i) => { if (m && typeof m === 'object' && !Object.keys(m).some((k) => k.startsWith('$'))) byId.set(m.id ?? i, m); });
+          last = [...byId.values()].at(-1); at = Date.parse(last?.timestamp) || best.m;
+        }
+        const body = JSON.stringify(last?.content ?? '');
         hit = !!last && ((last.type === 'error' && QUOTA.test(body)) || (last.type === 'info' && /Switched to fallback model/i.test(body)));
       }
       r = { today, at, hit };

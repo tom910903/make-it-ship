@@ -2,6 +2,9 @@
 
 Each version is tagged `v<version>` on the commit that set it (`v0.9.0`: the release head; `v1.4.0`: the commit after the one that set the version, which fixed the release CI).
 
+## 1.9.3 — 2026-12-21
+- Failover sees Gemini's limit again: whether Gemini is limited now comes from its newest session record of either kind, `.json` or `.jsonl`, by its last record. Gemini CLI writes `.jsonl` since v0.39, and before this only the newest `.json` was read, so a current Gemini install was never limited and an older `.json` could decide over a newer `.jsonl`. Of two records written at the same time the later name counts; a subagent's record is not the session's.
+
 ## 1.9.2 — 2026-12-18
 - A second `mis delegate run --detach` (or a hook's start) while a runner works is skipped as `a runner is active`, also once the runner has taken the ready tasks: the active-runner check now comes before the ready-task check. Before, it was skipped as `no ready TODO task`, and the `--detach` test failed by timing on Linux CI; the test now waits for the lock file and for the task to be taken.
 
